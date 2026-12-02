@@ -394,18 +394,18 @@ a fondos originales de `ALL_DATA.BIN` (Archivo 1):
   informa que no estan implementadas.
 - **Opciones:** (fondo opaco `scr2`, .sin 50051; el .sin original de esta pantalla no esta localizado en el ELF) la pantalla abre desde el menu principal con volumen de sonido y de musica, mono/estereo, velocidad de scroll y taunts de audio (cadenas y ayudas del ELF). Los valores se guardan en `dc_options_get()`; la velocidad de scroll se aplica a la camara y los volumenes de sonido/musica controlan sus buses durante la partida. Las intros siguen el orden MSLOGO, ESLOGO, AGE2 y START/A/B/X saltan solo la actual. El cursor con joystick va a ~420 px/s independiente de los fps (valor estimado, no verificado contra el ELF). Pendientes: hotkeys, ajuste de pantalla, validacion completa del disco/tablas Genie y creditos.
 La integracion actual enlaza 506 unidades reales de
-[samuelcaldas/age-of-empires-2-decomp](https://github.com/samuelcaldas/age-of-empires-2-decomp)
+`samuelcaldas/age-of-empires-2-decomp`
 (entre ellas `drs_parser`, `resfile_stream`, `render_clip_math`, `render_blit_converter`,
 `hud_*`, `screen_manager`, `tribe_app`, `game_window`) mediante
 [dc_kcet_hal.c](../src/dc_kcet_hal.c). Son archivos fuente enlazados, no modulos
 completos verificados ni una medida de cobertura del juego.
 
-Tambien se consulta [aoe2-ps2-recomp](https://github.com/samuelcaldas/aoe2-ps2-recomp)
+Tambien se consulta `samuelcaldas/aoe2-ps2-recomp`
 como referencia para limites KCET, carga de overlays y puntos de dibujo.
 Su README declara que aun no es jugable; su runtime de escritorio/Switch
 no se integra directamente en los16 MiB de RAM de Dreamcast.
 
-[FreeAoE](https://github.com/sandsmark/freeaoe) se consulta para recursos
+FreeAoE se consulta para recursos
 Genie, sprites y separacion del render. Es una reimplementacion GPLv3
 con C++20/SFML, no codigo original PS2; sus acciones no sustituyen las
 rutinas del ELF en este port.
@@ -1784,7 +1784,7 @@ Origen y hash: `third_party/kos_aica/SOURCE.txt`.
 | `ALL_DATA.BIN` | `b52712eb1e04da7fac9310a3469ef673dc2f98c5` |
 
 Es la variante inglesa usada por
-[aoe2-ps2-recomp](https://github.com/samuelcaldas/aoe2-ps2-recomp).
+`samuelcaldas/aoe2-ps2-recomp`.
 Los ejecutables de otros idiomas tienen hashes distintos.
 Las intros proceden de `PPS_PAL/ESLOGO_2.PSS`, `MSLOGO_2.PSS` y `AGE2_2.PSS`.
 Los fuentes no incluyen contenido del juego: ISO, videos, datos extraidos

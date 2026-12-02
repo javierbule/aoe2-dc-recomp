@@ -8,7 +8,7 @@ original PlayStation 2 engine.
 `aoe2-dc-recomp` is a static recompilation of the original PS2 game engine:
 the MIPS R5900 code, recovered through a public decompilation, is rebuilt as
 native Hitachi SH-4 code and runs on the Dreamcast through a compatibility
-layer for [KallistiOS](https://github.com/KallistiOS/KallistiOS). That layer
+layer for KallistiOS. That layer
 replaces the PS2 hardware services with Dreamcast equivalents:
 
 | PS2 subsystem                  | Dreamcast replacement                       |
@@ -115,7 +115,7 @@ Without `--cli`, the same command opens the GUI (Python with Tk 8.6 or later).
 
 ## Building from source (developers)
 
-Requirements: the [KallistiOS](https://github.com/KallistiOS/KallistiOS)
+Requirements: the KallistiOS
 toolchain (by default in `~/dctools`), `python3`, `ffmpeg`, and, for the
 `make disc` target, `mkisofs` and `cdi4dc`.
 
@@ -161,14 +161,14 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 ## Credits
 
 - **Author:** Javier Bule ([@javierbule](https://github.com/javierbule)).
-- [age-of-empires-2-decomp](https://github.com/samuelcaldas/age-of-empires-2-decomp):
+- age-of-empires-2-decomp:
   the public decompilation of the PS2 engine.
-- [KallistiOS](https://github.com/KallistiOS/KallistiOS) and its contributors.
-- [pl_mpeg](https://github.com/phoboslab/pl_mpeg) by Dominic Szablewski (MIT).
+- KallistiOS and its contributors.
+- pl_mpeg by Dominic Szablewski (MIT).
 - The CDI writer in the Builder is a Python port of `cdi4dc` from
-  [img4dc](https://github.com/sizious/img4dc) by SiZiOUS (GPLv3).
-- [FFmpeg](https://ffmpeg.org/), bundled in the Builder through
-  [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) for the intro
+  img4dc by SiZiOUS (GPLv3).
+- FFmpeg, bundled in the Builder through
+  imageio-ffmpeg for the intro
   movie conversion.
 
 ## License

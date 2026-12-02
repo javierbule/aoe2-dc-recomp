@@ -76,7 +76,7 @@ con sectores de 2048 bytes) que cubre el **100% de los 45,721 sectores**
 3. **Rasterizador software incompatible en CPU:** El motor de PS2 rasteriza por CPU un playfield de 8 bits de `640x262` en `0x1f98c80`; el SH-4 a 200 MHz no tiene el ancho de banda de RDRAM del Emotion Engine para replicar eso mas emulacion 64/128-bit a framerate estable.
 
 Se consulta tambien
-[aoe2-ps2-recomp, revision824f035cb2ff8f5820f78af8faf0bb7c39497c78](https://github.com/samuelcaldas/aoe2-ps2-recomp/tree/824f035cb2ff8f5820f78af8faf0bb7c39497c78):
+aoe2-ps2-recomp, revision `824f035cb2ff8f5820f78af8faf0bb7c39497c78`:
 su README declara que el bring-up de escritorio aun no alcanza un menu
 verificado ni gameplay. Su ADR KCET y el analisis de puntos de dibujo
 orientan la investigacion, no certifican ABI ni comportamiento en DC.
@@ -86,7 +86,7 @@ mapa, sprites y UI. No se importa el runtime PS2Recomp ni sus asignaciones
 guest: la restriccion de memoria anterior sigue vigente.
 
 Otra referencia es
-[FreeAoE, revisionf5e46da59761868aa1814037f712f277c71b5bb3](https://github.com/sandsmark/freeaoe/tree/f5e46da59761868aa1814037f712f277c71b5bb3).
+FreeAoE, revision `f5e46da59761868aa1814037f712f277c71b5bb3`.
 Su README describe escenarios, movimiento, ataque y construccion, pero
 declara un motor nuevo, no una decompilacion. DataManager usa genieutils;
 Sprite distingue frame, angulo, color de jugador, espejo y capas.
@@ -97,7 +97,7 @@ pathfinding y no sustituye la cadena original de ordenes. No se importa
 codigo ni se cambia la simulacion: portar el motor completo C++20/SFML
 seria otro proyecto y cualquier reutilizacion debe respetar GPLv3.
 
-[OpenAoK, revision95cb8a059d960549a61e1e6eb0a0e0c96ebb9f6a](https://github.com/Zaydme/openaok/tree/95cb8a059d960549a61e1e6eb0a0e0c96ebb9f6a)
+OpenAoK, revision `95cb8a059d960549a61e1e6eb0a0e0c96ebb9f6a`
 es otra reimplementacion, con nucleo MIT y componentes bajo otras licencias.
 Publica builds de escritorio/movil/Switch y documenta economia, produccion,
 IA, escenarios y victoria; no se ha ejecutado ni certificado aqui.
@@ -3374,7 +3374,7 @@ diagonal low8, comparaciones signed y aritmetica wrapped. SQRT.S de EE
 calcula la magnitud aun cuando la suma squared entera desborda a negativa;
 se reprodujo el NaN incorrecto del primer port antes de corregirlo.
 El verificador ejecuta ese opcode con su semantica EE, no un hook de motor;
-su referencia publica es [PCSX2 FPU](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/FPU.cpp).
+su referencia publica es PCSX2, archivo `pcsx2/FPU.cpp`.
 No se certifican los flags FCR31 ni todos los redondeos del hardware.
 Los sifts conservan el sentinel0, igualdad que promueve, limite de repair
 cursor<(count>>1) y padding: promociones copian ocho bytes, el restore
