@@ -1,0 +1,83 @@
+import io
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from aoe2dc_builder.cdi import SECTOR, write_cdi  # noqa: E402
+from aoe2dc_builder.iso9660 import IsoImage  # noqa: E402
+from aoe2dc_builder.ps2disc import DiscError, PS2Disc  # noqa: E402
+from aoe2dc_builder.pss import PssError, extract_audio  # noqa: E402
+
+
+def make_ps2_iso(path, serial, raw=False):
+    cnf = b'BOOT2 = cdrom0:\\%s;1\r\nVER = 1.00\r\n' % serial.encode()
+    files = {'SYSTEM.CNF': cnf, 'EN/AGE2_PS2.ELF': b'\x7fELF' + bytes(5000)}
+    image = b''.join(IsoImage(files, b'', base_lba=0, timestamp=0).chunks())
+    if raw:
+        sectors = [image[i:i + 2048] for i in range(0, len(image), 2048)]
+        image = b''.join(bytes(24) + s + bytes(280) for s in sectors)
+    with open(path, 'wb') as f:
+        f.write(image)
+
+
+class BuilderTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def test_reads_iso_and_raw_bin(self):
+        for raw in (False, True):
+            make_ps2_iso(self.path('game'), 'SLES_502.82', raw)
+            with PS2Disc(self.path('game')) as disc:
+                self.assertEqual(disc.check_supported(), 'SLES_502.82')
+                self.assertEqual(disc.read_file('en/age2_ps2.elf'), b'\x7fELF' + bytes(5000))
+
+    def test_rejects_ntsc_release(self):
+        make_ps2_iso(self.path('game.iso'), 'SLUS_200.90')
+        with PS2Disc(self.path('game.iso')) as disc, self.assertRaisesRegex(DiscError, 'NTSC-U'):
+            disc.check_supported()
+
+    def test_session_offset_is_applied_to_every_lba(self):
+        image = IsoImage({'1ST_READ.BIN': b'x' * 3000, 'UI/A.BIN': b'y'}, b'SEGA', base_lba=11702)
+        data = b''.join(image.chunks())
+        self.assertEqual(len(data), image.total_sectors * 2048)
+        self.assertEqual(data[:4], b'SEGA')
+        root_lba = struct.unpack_from('<I', data, 16 * 2048 + 156 + 2)[0]
+        self.assertGreaterEqual(root_lba, 11702 + 18)
+        record = data[(root_lba - 11702) * 2048:]
+        at = record[0] + record[record[0]]
+        extent, size = struct.unpack_from('<I4xI', record, at + 2)
+        self.assertEqual(record[at + 33:at + 33 + record[at + 32]], b'1ST_READ.BIN;1')
+        self.assertEqual(size, 3000)
+        self.assertEqual(data[(extent - 11702) * 2048:][:3000], b'x' * 3000)
+
+    def test_small_cdi_layout(self):
+        iso = IsoImage({'A.BIN': b'a'}, b'SEGA SEGAKATANA', base_lba=11702).chunks()
+        out = io.BytesIO()
+        blocks = write_cdi(out, iso, 'disc.cdi')
+        self.assertEqual(blocks, 302)
+        data = out.getvalue()
+        header = struct.unpack('<I', data[-4:])[0]
+        self.assertEqual(len(data) - header, 1413504 + blocks * SECTOR)
+        self.assertEqual(data[1413504 + 8:1413504 + 23], b'SEGA SEGAKATANA')
+
+    def test_pss_audio_requires_ps2_adpcm_header(self):
+        payload = b'SShd' + bytes(28) + b'SSbd' + bytes(8)
+        pes = bytes([0x81, 0x80, 0]) + b'\xa0\0\0' + payload
+        pss = b'\0\0\1\xbd' + struct.pack('>H', len(pes)) + pes + b'\0\0\1\xb9'
+        self.assertEqual(extract_audio(pss), payload)
+        with self.assertRaises(PssError):
+            extract_audio(pss.replace(b'SShd', b'XXXX'))
+
+
+if __name__ == '__main__':
+    unittest.main()

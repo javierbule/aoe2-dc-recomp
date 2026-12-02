@@ -1,0 +1,77 @@
+# --- Copyrighted game data: NEVER commit (Bring Your Own Game) ---
+# Disc images and dumps of the original PS2 game or of generated Dreamcast discs
+*.iso
+*.ISO
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.gdi
+*.GDI
+*.cdi
+*.CDI
+*.chd
+*.CHD
+*.img
+*.IMG
+*.mds
+*.mdf
+*.nrg
+# Executables from the original disc or produced by the build
+*.elf
+*.ELF
+1ST_READ.BIN
+IP.BIN
+SLES_*
+SLUS_*
+SLPM_*
+# Extracted or converted game resources
+*.PSS
+*.pss
+*.ads
+*.MPG
+*.mpg
+*.DRS
+*.drs
+DATA.CAT
+assets/
+extracted/
+ps2_data/
+dc_data/
+/PS2/
+
+# --- Third-party code fetched locally (see third_party/*-SOURCE.txt) ---
+# The upstream decompilation checkout ships the original AOK.ELF and
+# proprietary Metrowerks compilers: it must never be vendored here.
+/third_party/age-of-empires-2-decomp/
+
+# --- Build outputs ---
+build/
+dist/
+*.o
+*.d
+*.a
+src/aica_fw_data.h
+builder/payload/
+*.spec.bak
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+*.url
+.vscode/
+.idea/
+
+# --- Internal development material (kept locally, not published) ---
+/scripts/*.java
+/docs/ps2-decomp-inventory.md
+/src/mainmenu.c
+/src/mainmenu.h
+/tools/fbdump_to_png.py
+/tools/kcet_sprites.py

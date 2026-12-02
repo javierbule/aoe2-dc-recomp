@@ -1,3 +1,178 @@
 # aoe2-dc-recomp
+
 <img width="1200" height="896" alt="image" src="https://github.com/user-attachments/assets/898e5e1a-c061-4104-ad69-facdc7588bd7" />
-Static recompilation toolchain and Dreamcast compatibility layer (KallistiOS / PowerVR2 / AICA) for Age of Empires II: The Age of Kings (PS2). Requires original game assets.
+
+**Age of Empires II: The Age of Kings for the Sega Dreamcast**, built from the
+original PlayStation 2 engine.
+
+`aoe2-dc-recomp` is a static recompilation of the original PS2 game engine:
+the MIPS R5900 code, recovered through a public decompilation, is rebuilt as
+native Hitachi SH-4 code and runs on the Dreamcast through a compatibility
+layer for [KallistiOS](https://github.com/KallistiOS/KallistiOS). That layer
+replaces the PS2 hardware services with Dreamcast equivalents:
+
+| PS2 subsystem                  | Dreamcast replacement                       |
+| ------------------------------ | ------------------------------------------- |
+| Emotion Engine (MIPS R5900)    | SH-4 code generated from the decompilation  |
+| GS / GIF rendering             | PowerVR2 (CLX2) through KOS `pvr`           |
+| SPU2 / IOP sound               | AICA streaming through KOS `snd_stream`     |
+| PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
+| Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
+
+Status: **Beta 0.1.0**. The menus, the campaign flow and the William Wallace
+tutorial run in the Flycast emulator; testing on real hardware is welcome.
+Bugs and missing features remain; see
+[docs/TECHNICAL-NOTES.es.md](docs/TECHNICAL-NOTES.es.md) (Spanish).
+
+## Historical context
+
+A Dreamcast version of Age of Empires II was planned around 2000, with Konami
+as publisher, but it never shipped. This project aims to fill that gap with
+the game as it was released on PS2 (2001), running natively on Dreamcast
+hardware.
+
+## Legal disclaimer (Bring Your Own Game)
+
+> [!IMPORTANT]
+> This repository **does not contain or distribute any copyrighted file** from
+> Microsoft, Ensemble Studios, Konami or any other rights holder: no disc
+> images, executables, graphics, sounds, movies or game data.
+>
+> To play, you need **your own original copy** of *Age of Empires II: The Age
+> of Kings* for PlayStation 2. The Builder reads that copy **on your own
+> computer** and generates a Dreamcast disc image for personal use. Do not share
+> the generated `disc.cdi`: it contains the game's copyrighted data.
+>
+> Age of Empires is a trademark of Microsoft Corporation. This is an
+> unofficial fan project, with no affiliation with or endorsement by Microsoft,
+> Ensemble Studios, Konami or Sega. Use it at your own risk.
+
+## Supported disc
+
+Only the **PAL release (SLES-50282)** is supported at the moment. The Builder
+checks the SHA-1 of every file it needs and refuses other versions (such as
+NTSC-U SLUS or NTSC-J SLPM) with a clear message.
+
+Accepted image formats: `.iso` (2048-byte sectors) or raw `.bin` (2352-byte
+Mode 2 sectors), as made by common disc-dumping tools.
+
+## Using the Builder
+
+Download the Builder for your system from the
+[Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
+
+### Windows
+
+1. Download `AoE2DC-Builder-Windows.exe` and run it. The app is not signed, so
+   SmartScreen may warn you: choose **More info → Run anyway**.
+2. Click **Browse…** and select your PS2 `.iso` or `.bin`. The disc is checked
+   automatically.
+3. Choose where to save the image (the default name is `disc.cdi`).
+4. Click **Build disc.cdi** and wait one or two minutes.
+
+### macOS
+
+1. Download `AoE2DC-Builder-macOS.dmg`, open it and drag **AoE2DC-Builder** to
+   *Applications*.
+2. The app is not notarised. On the first launch, right-click it and choose
+   **Open**; on recent macOS versions, go to **System Settings → Privacy &
+   Security → Open Anyway**.
+3. Follow steps 2–4 of the Windows instructions.
+
+### What the Builder does
+
+Everything happens locally; nothing is downloaded or uploaded.
+
+1. Reads the ISO9660 file system of your PS2 image and verifies the game files.
+2. Extracts the game data (`AGE2.ELF`, `ALL_DATA.BIN`, `DATA.CAT`), builds the
+   menu cursors and converts the three PSS intro movies to MPEG-1 with ffmpeg
+   (included in the app). Untick *Include intro movies* to skip them.
+3. Adds the Dreamcast port: the scrambled `1ST_READ.BIN` and the `IP.BIN`
+   bootstrap.
+4. Writes a bootable, self-booting `.cdi` image (audio + data session, the
+   same layout as `cdi4dc`).
+
+### Playing
+
+- **GDEMU / MODE / USB-GDROM:** copy `disc.cdi` into a numbered folder on the
+  SD card (for example `02/disc.cdi`).
+- **CD-R:** burn the `.cdi` with a tool that supports DiscJuggler images
+  (ImgBurn on Windows, or DiscJuggler).
+- **Emulators:** open the `.cdi` in Flycast.
+
+### Command-line mode
+
+The Builder also runs without a GUI, which is useful from source:
+
+```sh
+cd builder
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m aoe2dc_builder --cli "/path/to/AoE2.iso" -o disc.cdi
+.venv/bin/python -m aoe2dc_builder --cli "/path/to/AoE2.iso" --verify-only
+```
+
+Without `--cli`, the same command opens the GUI (Python with Tk 8.6 or later).
+
+## Building from source (developers)
+
+Requirements: the [KallistiOS](https://github.com/KallistiOS/KallistiOS)
+toolchain (by default in `~/dctools`), `python3`, `ffmpeg`, and, for the
+`make disc` target, `mkisofs` and `cdi4dc`.
+
+```sh
+# Public decompilation the engine is recompiled from (not vendored)
+git clone https://github.com/samuelcaldas/age-of-empires-2-decomp \
+    third_party/age-of-empires-2-decomp
+git -C third_party/age-of-empires-2-decomp checkout 505de76dfcb1f3a2eab081a4370d517cb16025ee
+
+source ~/dctools/kos/environ.sh
+make                  # builds aoe2dc.elf
+make builder-payload  # builder/payload/ + build/aoe2dc-payload.zip (no game data)
+```
+
+To build a test disc from your own dump, put the image in `PS2/` and run
+`bash build.sh` (this runs `make disc`). Host-side tests run with targets such
+as `make test-hal test-live-world`. Builder tests run with
+`cd builder && .venv/bin/python -m unittest discover -s tests`.
+
+### Releases
+
+The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
+
+1. `make builder-payload`.
+2. Create a GitHub release and attach `build/aoe2dc-payload.zip`.
+3. The [build-release](.github/workflows/build-release.yml) workflow verifies
+   the payload checksums, runs the tests and attaches
+   `AoE2DC-Builder-Windows.exe` and `AoE2DC-Builder-macOS.dmg`, built with
+   PyInstaller.
+
+## Repository layout
+
+| Path         | Contents                                                       |
+| ------------ | -------------------------------------------------------------- |
+| `src/`       | Dreamcast HAL, ported engine code and runtime bridges          |
+| `tests/`     | Host-side tests                                                |
+| `tools/`     | Data extraction and analysis tools                             |
+| `scripts/`   | Disc and payload build scripts                                 |
+| `builder/`   | Cross-platform Builder app (Python + Tkinter)                  |
+| `docs/`      | Architecture and technical notes                               |
+| `third_party/` | `pl_mpeg`, AICA driver and decompilation source reference    |
+
+## Credits
+
+- **Author:** Javier Bule ([@javierbule](https://github.com/javierbule)).
+- [age-of-empires-2-decomp](https://github.com/samuelcaldas/age-of-empires-2-decomp):
+  the public decompilation of the PS2 engine.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) and its contributors.
+- [pl_mpeg](https://github.com/phoboslab/pl_mpeg) by Dominic Szablewski (MIT).
+- The CDI writer in the Builder is a Python port of `cdi4dc` from
+  [img4dc](https://github.com/sizious/img4dc) by SiZiOUS (GPLv3).
+- [FFmpeg](https://ffmpeg.org/), bundled in the Builder through
+  [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) for the intro
+  movie conversion.
+
+## License
+
+The source code in this repository is released under the
+[GNU GPL v3](LICENSE). Third-party components keep their own licences. Game
+assets are **not** covered by this license and are not included.

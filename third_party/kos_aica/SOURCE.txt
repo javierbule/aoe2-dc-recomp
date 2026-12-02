@@ -1,0 +1,10 @@
+KallistiOS AICA streaming driver binary (KOS License, see KOS-LICENSE.TXT on the disc).
+https://github.com/KallistiOS/KallistiOS
+Revision: 84a66f8d4a06b071365c637a10efd3ac41e90c9f
+File: kernel/arch/dreamcast/sound/arm/stream.drv.prebuilt (unmodified)
+SHA-256: e7361fb5c616f2358c4ca9c180d80f1eeac4dae6592e319b1a7bc7b691b62422
+
+Why: the driver in the installed KOS revision (9926b70, after commit 8690c6d)
+enables AICA Timer A FIQ during init. In the local Flycast build its channels
+never start (verified with a minimal stream test: position stays 0). This
+earlier driver uses the same SH-4/AICA command protocol and plays correctly.

@@ -1,0 +1,596 @@
+#include "menu_layout.h"
+
+#include <stddef.h>
+
+#include "ps2_ui.h"
+
+/* main1 picture buttons (func_002569A0 rects via vt+0x24; frames set with
+ * func_002E7FF0 and focus frames with func_002E7F70, SLP 56282). Order is the
+ * text list order: Single Player, Multiplayer, Learn to Play, History, Player,
+ * Options. */
+const ps2_picture_t ps2_main_pictures[PS2_MAIN_PICTURES] = {
+    {250, 5, 100, 158, 0, 1},
+    {213, 159, 84, 109, 4, 5},
+    {20, 2, 100, 150, 12, 13},
+    {95, 120, 87, 82, 16, 17},
+    {221, 272, 59, 56, 8, 9},
+    {93, 257, 80, 84, 20, 21}
+};
+
+typedef struct {
+    unsigned label_id;
+    const char *label_text;
+    unsigned help_id;
+} list_row_t;
+
+/* func_002587C0: labels via func_002094A0, help via func_001FBEE0. */
+static const list_row_t main_rows[] = {
+    {9500, NULL, 31000}, {9501, NULL, 31001}, {9503, NULL, 31003},
+    {9505, NULL, 31005}, {9507, NULL, 31002}, {9506, NULL, 31006}
+};
+/* func_002580F0 (Single Player). */
+static const list_row_t single_rows[] = {
+    {9224, NULL, 31030}, {9226, NULL, 31031}, {9228, NULL, 31032},
+    {9227, NULL, 31033}, {9223, NULL, 31036}, {9275, NULL, 31037}
+};
+/* Player list built after 0x258558: Save, Load/New, Delete, Change Name, Cancel. */
+static const list_row_t player_rows[] = {
+    {9290, NULL, 0}, {9291, NULL, 0}, {9216, NULL, 0}, {9294, NULL, 0}, {9275, NULL, 31037}
+};
+static const unsigned settings_labels[] = {
+    0, 0x25db, 0x25da, 0x25b7, 0x25d1, 0x25d1, 0x25d1, 0x25d1,
+    0x25ee, 0x0fa2
+};
+/* scr3_1 panes: title tab (188,10,264,30), player table (24,40,366,149) with
+ * rows every 27 pixels from y=72 (func_003752D0), settings pane (390,40). */
+static const int settings_rects[][4] = {
+    {188, 10, 264, 30}, {390, 40, 229, 352}, {390, 40, 0, 0},
+    {390, 40, 0, 0}, {28, 72, 253, 24}, {28, 99, 253, 24},
+    {28, 126, 253, 24}, {28, 153, 253, 24}, {170, 398, 140, 30},
+    {330, 398, 140, 30}
+};
+static const unsigned settings_dialog_labels[] = {
+    0x34c9, 0x34e5, 0x34c7, 0x34c8, 0x34ca, 0x34cc, 0x34d2,
+    0x34cb, 0x34ce, 0x34cf, 0x34d0, 0x34d1, 0x34d4, 0x34d3,
+    0x0fa1, 0x0fa2
+};
+static const int settings_dialog_rects[][4] = {
+    {318, 48, 234, 26}, {318, 74, 234, 26}, {318, 100, 234, 26},
+    {318, 126, 234, 26}, {318, 152, 234, 26}, {318, 178, 234, 26},
+    {318, 204, 234, 26}, {318, 230, 234, 26}, {318, 256, 234, 26},
+    {318, 282, 234, 26}, {318, 308, 234, 26}, {301, 334, 20, 20},
+    {301, 360, 20, 20}, {512, 334, 20, 20},
+    {196, 397, 110, 30}, {334, 397, 110, 30}
+};
+/* Class 0x900 constructor (0x3802E0): title (230,14,180,32), column headers
+ * at y=94, rows every 33 pixels from y=139 with Name 90, Civilization 245,
+ * colour 423 and team 507, Technology Tree icon (158,397) and OK/Cancel at
+ * (235,397)/(372,397) with width 110. */
+static const int civ_dialog_cols[3][2] = {{245, 140}, {423, 24}, {507, 24}};
+static const unsigned civ_dialog_help[3] = {0x75fa, 0x7604, 0x7603};
+#define CIV_DIALOG_COUNT 15
+#define CIV_DIALOG_TECH 12
+/* Options rows (string ids 9514/9515/9516/9518/9526) and Back (9306). */
+static const unsigned options_labels[] = {9514, 9515, 9516, 9518, 9526, 9306};
+static const unsigned options_help[] = {31151, 31150, 31156, 31153, 31152, 31037};
+static const int options_rects[][4] = {
+    {92, 80, 456, 28}, {92, 114, 456, 28}, {92, 148, 456, 28},
+    {92, 182, 456, 28}, {92, 216, 456, 28}, {250, 330, 140, 30}
+};
+#define OPTIONS_COUNT ((int)(sizeof(options_labels) / sizeof(options_labels[0])))
+#define SETTINGS_COUNT ((int)(sizeof(settings_labels) / sizeof(settings_labels[0])))
+#define SETTINGS_DIALOG_COUNT ((int)(sizeof(settings_dialog_labels) / sizeof(settings_dialog_labels[0])))
+
+/* func_00254BB0: campaign slot hotspots and label rects; slots 4..6 are
+ * unused (0,0,1,1). Slot s shows frames 1+4s of SLP 50232, label
+ * 34928+30s and description 35928+30s (func_002550A0). */
+typedef struct {
+    int slot;
+    int x, y, w, h;
+    int lx, ly, lw, lh;
+    dc_screen_t target;
+} slot_t;
+static const slot_t slots[] = {
+    {0, 141, 115, 71, 64, 60, 170, 90, 38, DC_SCREEN_CAM_JOAN},
+    {1, 408, 340, 71, 59, 400, 316, 108, 18, DC_SCREEN_CAM_SALADIN},
+    {2, 466, 167, 77, 89, 420, 244, 90, 38, DC_SCREEN_CAM_GENGHIS},
+    {3, 288, 181, 66, 61, 254, 160, 126, 18, DC_SCREEN_CAM_BARBAROSSA},
+    {7, 194, 45, 59, 64, 245, 76, 252, 40, DC_SCREEN_TUTORIAL}
+};
+#define SLOT_COUNT ((int)(sizeof(slots) / sizeof(slots[0])))
+
+/* func_002553E4 stores whether cam8 was opened from the campaign screen at
+ * +0x82C; it then shows "Campaign Menu" (11251) instead of "Main Menu". */
+static int tutorial_from_campaigns;
+static int game_settings_focus = 1;
+static int settings_dialog_victory;
+static int civ_dialog_players = 2;
+
+static const char *scenario_names[PS2_MENU_CAMPAIGNS][PS2_MENU_MAX_SCENARIOS];
+static int scenario_counts[PS2_MENU_CAMPAIGNS];
+static unsigned scenario_completed[PS2_MENU_CAMPAIGNS];
+
+#define ROWS(a) ((int)(sizeof(a) / sizeof(a[0])))
+
+void ps2_menu_set_dialog_victory(int victory) {
+    settings_dialog_victory = victory;
+}
+
+void ps2_menu_set_dialog_players(int count) {
+    civ_dialog_players = count < 2 ? 2 : count > 4 ? 4 : count;
+}
+
+static int civ_dialog_item_visible(int choice) {
+    return choice >= 12 || choice % 4 < civ_dialog_players;
+}
+
+static int settings_dialog_item_visible(int choice) {
+    if(choice >= 11 && choice <= 13)
+        return 0;
+    if(choice == 9)
+        return settings_dialog_victory == 7;
+    if(choice == 10)
+        return settings_dialog_victory == 8;
+    return 1;
+}
+
+int ps2_menu_campaign_index(dc_screen_t screen) {
+    switch(screen) {
+        case DC_SCREEN_CAM_JOAN: return 0;
+        case DC_SCREEN_CAM_SALADIN: return 1;
+        case DC_SCREEN_CAM_GENGHIS: return 2;
+        case DC_SCREEN_CAM_BARBAROSSA: return 3;
+        case DC_SCREEN_TUTORIAL: return 4;
+        default: return -1;
+    }
+}
+
+int ps2_menu_campaign_number(dc_screen_t screen) {
+    static const int numbers[PS2_MENU_CAMPAIGNS] = {1, 2, 3, 4, 8};
+    int c = ps2_menu_campaign_index(screen);
+    return c < 0 ? 0 : numbers[c];
+}
+
+void ps2_menu_set_scenarios(dc_screen_t screen, const char *const *names, int count) {
+    int c = ps2_menu_campaign_index(screen), i;
+    if(c < 0)
+        return;
+    if(names == NULL || count < 0)
+        count = 0;
+    if(count > PS2_MENU_MAX_SCENARIOS)
+        count = PS2_MENU_MAX_SCENARIOS;
+    for(i = 0; i < count; ++i)
+        scenario_names[c][i] = names[i];
+    scenario_counts[c] = count;
+}
+
+void ps2_menu_set_completed(dc_screen_t screen, unsigned mask) {
+    int c = ps2_menu_campaign_index(screen);
+    if(c >= 0)
+        scenario_completed[c] = mask;
+}
+
+/* func_002561F0: the flag count is func_00344760 (func_00342B60, unlocked
+ * scenarios + 1); cam8 always creates 7 flags when that count is positive. */
+int ps2_menu_scenario_count(dc_screen_t screen) {
+    int c = ps2_menu_campaign_index(screen);
+    int number = ps2_menu_campaign_number(screen);
+    int cap = ps2_ui_flag_capacity(number);
+    int n;
+    if(c < 0 || scenario_counts[c] <= 0)
+        return 0;
+    n = number == 8 ? 7 : scenario_counts[c];
+    return n < cap ? n : cap;
+}
+
+const char *ps2_menu_scenario_name(dc_screen_t screen, int index) {
+    int c = ps2_menu_campaign_index(screen);
+    if(c < 0 || index < 0 || index >= scenario_counts[c])
+        return NULL;
+    return scenario_names[c][index];
+}
+
+static const list_row_t *list_rows(dc_screen_t screen, int *count) {
+    switch(screen) {
+        case DC_SCREEN_MAIN: *count = ROWS(main_rows); return main_rows;
+        case DC_SCREEN_MAIN_SINGLE: *count = ROWS(single_rows); return single_rows;
+        case DC_SCREEN_MAIN_PLAYER: *count = ROWS(player_rows); return player_rows;
+        default: *count = 0; return NULL;
+    }
+}
+
+int ps2_menu_is_main(dc_screen_t screen) {
+    int count;
+    return list_rows(screen, &count) != NULL;
+}
+
+unsigned ps2_menu_list_title(dc_screen_t screen) {
+    switch(screen) {
+        case DC_SCREEN_MAIN_SINGLE: return 9500; /* 0x258130 */
+        case DC_SCREEN_MAIN_PLAYER: return 9507; /* 0x258558 */
+        default: return 0;
+    }
+}
+
+int ps2_menu_count(dc_screen_t screen) {
+    int count;
+    if(list_rows(screen, &count) != NULL)
+        return count;
+    if(screen == DC_SCREEN_GAME_SETTINGS)
+        return SETTINGS_COUNT;
+    if(screen == DC_SCREEN_SETTINGS_DIALOG)
+        return SETTINGS_DIALOG_COUNT;
+    if(screen == DC_SCREEN_CIV_DIALOG)
+        return CIV_DIALOG_COUNT;
+    if(screen == DC_SCREEN_OPTIONS)
+        return OPTIONS_COUNT;
+    if(screen == DC_SCREEN_CAMPAIGNS)
+        return SLOT_COUNT + 1;
+    if(ps2_menu_campaign_index(screen) >= 0)
+        return ps2_menu_scenario_count(screen) + 2;
+    return 0;
+}
+
+static void set_rect(int *r, int x, int y, int w, int h) {
+    r[0] = x;
+    r[1] = y;
+    r[2] = w;
+    r[3] = h;
+}
+
+static void button(ps2_item_t *out, int x, int y, int w, int h, unsigned label_id) {
+    out->kind = PS2_ITEM_BUTTON;
+    out->x = x;
+    out->y = y;
+    out->w = w;
+    out->h = h;
+    out->label_id = label_id;
+    set_rect(out->label, x, y, w, h);
+}
+
+int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
+    int count = ps2_menu_count(screen);
+    const list_row_t *rows;
+    if(out == NULL || choice < 0 || choice >= count)
+        return -1;
+    out->frame = -1;
+    out->label_id = 0;
+    out->label_text = NULL;
+    out->help_id = 0;
+    if(screen == DC_SCREEN_OPTIONS) {
+        out->kind = PS2_ITEM_BUTTON;
+        out->x = options_rects[choice][0];
+        out->y = options_rects[choice][1];
+        out->w = options_rects[choice][2];
+        out->h = options_rects[choice][3];
+        out->label_id = options_labels[choice];
+        out->help_id = options_help[choice];
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_GAME_SETTINGS) {
+        out->kind = PS2_ITEM_BUTTON;
+        out->x = settings_rects[choice][0];
+        out->y = settings_rects[choice][1];
+        out->w = settings_rects[choice][2];
+        out->h = settings_rects[choice][3];
+        out->label_id = settings_labels[choice];
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_SETTINGS_DIALOG) {
+        out->kind = PS2_ITEM_BUTTON;
+        out->x = settings_dialog_rects[choice][0];
+        out->y = settings_dialog_rects[choice][1];
+        out->w = settings_dialog_rects[choice][2];
+        out->h = settings_dialog_rects[choice][3];
+        out->label_id = settings_dialog_labels[choice];
+        if(!settings_dialog_item_visible(choice))
+            out->x = out->y = out->w = out->h = 0;
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_CIV_DIALOG) {
+        out->kind = PS2_ITEM_BUTTON;
+        if(choice < 12) {
+            out->x = civ_dialog_cols[choice / 4][0];
+            out->y = 139 + 33 * (choice % 4);
+            out->w = civ_dialog_cols[choice / 4][1];
+            out->h = 24;
+            out->help_id = civ_dialog_help[choice / 4];
+            if(!civ_dialog_item_visible(choice))
+                out->x = out->y = out->w = out->h = 0;
+        } else if(choice == CIV_DIALOG_TECH) {
+            out->x = 158;
+            out->y = 397;
+            out->w = 49;
+            out->h = 30;
+            out->help_id = 0x7606;
+        } else {
+            out->x = choice == 13 ? 235 : 372;
+            out->y = 397;
+            out->w = 110;
+            out->h = 30;
+            out->label_id = choice == 13 ? 0x0fa1 : 0x0fa2;
+            out->help_id = choice == 13 ? 0 : 0x7596;
+        }
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    rows = list_rows(screen, &count);
+    if(rows != NULL) {
+        /* func_002587C0/func_002580F0: vt+0x24(367, 70 + 38i, 224, 34). */
+        out->kind = PS2_ITEM_LIST;
+        out->x = 367;
+        out->y = 70 + 38 * choice;
+        out->w = 224;
+        out->h = 34;
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        out->label_id = rows[choice].label_id;
+        out->label_text = rows[choice].label_text;
+        out->help_id = rows[choice].help_id;
+        return 0;
+    }
+    if(screen == DC_SCREEN_CAMPAIGNS) {
+        if(choice == SLOT_COUNT) {
+            button(out, 240, 388, 160, 30, 11241); /* "Main Menu", ESC (0x2CC = 27) */
+            return 0;
+        }
+        out->kind = PS2_ITEM_SLOT;
+        out->x = slots[choice].x;
+        out->y = slots[choice].y;
+        out->w = slots[choice].w;
+        out->h = slots[choice].h;
+        out->frame = 1 + 4 * slots[choice].slot;
+        out->focus_frame = out->frame + 1;
+        set_rect(out->label, slots[choice].lx, slots[choice].ly, slots[choice].lw,
+                 slots[choice].lh);
+        out->label_id = 34928u + 30u * (unsigned)slots[choice].slot;
+        out->help_id = 35928u + 30u * (unsigned)slots[choice].slot;
+        return 0;
+    } else {
+        /* func_002553E4: flags, then "Campaign Menu" / "Main Menu" and "Save". */
+        int c = ps2_menu_campaign_number(screen);
+        int n = ps2_menu_scenario_count(screen);
+        if(choice == n) {
+            button(out, 220, 388, 200, 30,
+                   c == 8 && !tutorial_from_campaigns ? 11252 : 11251);
+        } else if(choice == n + 1) {
+            button(out, 32, 388, 100, 30, 9290);
+        } else {
+            int r[8];
+            if(ps2_ui_flag_rect(c, choice, r) != 0)
+                return -1;
+            out->kind = PS2_ITEM_FLAG;
+            out->x = r[0];
+            out->y = r[1];
+            out->w = r[2];
+            out->h = r[3];
+            /* func_002E7FF0 (frame) / func_002E7F70 (focus frame): cam1..4
+             * keep 1+4i; cam8 uses 2+4i for both when func_00342CD0(i) is
+             * set, else 1+4i and focus 2+4i. */
+            out->frame = 1 + 4 * choice;
+            out->focus_frame = out->frame;
+            if(c == 8) {
+                int ci = ps2_menu_campaign_index(screen);
+                if(scenario_completed[ci] & (1u << choice))
+                    out->frame += 1;
+                out->focus_frame = 2 + 4 * choice;
+            }
+            set_rect(out->label, r[4], r[5], r[6], r[7]);
+            /* create_text with string 0x7FFF + 0x872 + 30 (c - 1) + i. */
+            out->label_id = 34929u + 30u * (unsigned)(c - 1) + (unsigned)choice;
+        }
+        return 0;
+    }
+}
+
+static int main_row_of(dc_screen_t screen) {
+    switch(screen) {
+        case DC_SCREEN_MAIN_SINGLE: return 0;
+        case DC_SCREEN_TUTORIAL: return 2;
+        case DC_SCREEN_HISTORY: return 3;
+        case DC_SCREEN_MAIN_PLAYER: return 4;
+        case DC_SCREEN_OPTIONS: return 5;
+        default: return 0;
+    }
+}
+
+int ps2_menu_default_focus(dc_screen_t screen) {
+    if(screen == DC_SCREEN_CAMPAIGNS)
+        return SLOT_COUNT; /* func_00254BB0: func_001F6750(this, 0x96C) */
+    if(ps2_menu_campaign_index(screen) >= 0)
+        return 0; /* First campaign mission is the initial selection. */
+    if(screen == DC_SCREEN_GAME_SETTINGS)
+        return 1; /* The title tab is text, not an interactive setting. */
+    return 0;
+}
+
+int ps2_menu_back(dc_screen_t *screen) {
+    dc_screen_t from = *screen;
+    if(from == DC_SCREEN_MAIN)
+        return 0;
+    if(from == DC_SCREEN_GAME_SETTINGS) {
+        *screen = DC_SCREEN_MAIN_SINGLE;
+        return game_settings_focus;
+    }
+    if(from == DC_SCREEN_SETTINGS_DIALOG) {
+        *screen = DC_SCREEN_GAME_SETTINGS;
+        return 1;
+    }
+    if(from == DC_SCREEN_CIV_DIALOG) {
+        *screen = DC_SCREEN_GAME_SETTINGS;
+        return 4;
+    }
+    if(ps2_menu_campaign_index(from) >= 0 &&
+       (from != DC_SCREEN_TUTORIAL || tutorial_from_campaigns)) {
+        *screen = DC_SCREEN_CAMPAIGNS;
+        return ps2_menu_default_focus(*screen);
+    }
+    *screen = DC_SCREEN_MAIN;
+    return main_row_of(from);
+}
+
+ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *request) {
+    int count = ps2_menu_count(*screen);
+    if(request != NULL)
+        *request = DC_REQUEST_NONE;
+    if(choice < 0 || choice >= count)
+        return PS2_MENU_INVALID;
+    switch(*screen) {
+        case DC_SCREEN_MAIN: {
+            static const dc_screen_t targets[] = {
+                DC_SCREEN_MAIN_SINGLE, DC_SCREEN_COUNT, DC_SCREEN_TUTORIAL,
+                DC_SCREEN_HISTORY, DC_SCREEN_MAIN_PLAYER, DC_SCREEN_OPTIONS};
+            if(targets[choice] == DC_SCREEN_COUNT ||
+               targets[choice] == DC_SCREEN_HISTORY ||
+               targets[choice] == DC_SCREEN_MAIN_PLAYER)
+                return PS2_MENU_NOT_PORTED;
+            if(targets[choice] == DC_SCREEN_TUTORIAL)
+                tutorial_from_campaigns = 0;
+            *screen = targets[choice];
+            return PS2_MENU_NAVIGATE;
+        }
+        case DC_SCREEN_MAIN_SINGLE:
+            if(choice == 0) {
+                *screen = DC_SCREEN_CAMPAIGNS;
+                return PS2_MENU_NAVIGATE;
+            }
+            if(choice == count - 1) {
+                ps2_menu_back(screen);
+                return PS2_MENU_NAVIGATE;
+            }
+            if(choice >= 1 && choice <= 3) {
+                game_settings_focus = choice;
+                *screen = DC_SCREEN_GAME_SETTINGS;
+                return PS2_MENU_GAME_MODE;
+            }
+            return PS2_MENU_NOT_PORTED; /* Saved Game */
+        case DC_SCREEN_GAME_SETTINGS:
+            if(choice > 0 && choice < 4)
+                return PS2_MENU_OPEN_SETTINGS;
+            if(choice >= 4 && choice < 8) {
+                if(choice - 4 >= civ_dialog_players)
+                    return PS2_MENU_INVALID;
+                *screen = DC_SCREEN_CIV_DIALOG;
+                return PS2_MENU_OPEN_CIVS;
+            }
+            if(choice > 0 && choice < SETTINGS_COUNT - 2)
+                return PS2_MENU_SETTING;
+            if(choice == 0)
+                return PS2_MENU_INVALID;
+            if(choice == SETTINGS_COUNT - 2)
+                return PS2_MENU_START_GAME;
+            ps2_menu_back(screen);
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_SETTINGS_DIALOG:
+            if(choice < SETTINGS_DIALOG_COUNT - 2 &&
+               settings_dialog_item_visible(choice))
+                return PS2_MENU_SETTING;
+            if(choice < SETTINGS_DIALOG_COUNT - 2)
+                return PS2_MENU_INVALID;
+            ps2_menu_back(screen);
+            return choice == SETTINGS_DIALOG_COUNT - 2
+                       ? PS2_MENU_APPLY_SETTINGS
+                       : PS2_MENU_CANCEL_SETTINGS;
+        case DC_SCREEN_CIV_DIALOG:
+            if(choice < CIV_DIALOG_TECH)
+                return civ_dialog_item_visible(choice) ? PS2_MENU_SETTING
+                                                       : PS2_MENU_INVALID;
+            if(choice == CIV_DIALOG_TECH)
+                return PS2_MENU_NOT_PORTED;
+            ps2_menu_back(screen);
+            return choice == 13 ? PS2_MENU_APPLY_SETTINGS
+                                : PS2_MENU_CANCEL_SETTINGS;
+        case DC_SCREEN_OPTIONS:
+            if(choice < OPTIONS_COUNT - 1)
+                return PS2_MENU_SETTING;
+            ps2_menu_back(screen);
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_MAIN_PLAYER:
+            if(choice == count - 1) {
+                ps2_menu_back(screen);
+                return PS2_MENU_NAVIGATE;
+            }
+            return PS2_MENU_NOT_PORTED;
+        case DC_SCREEN_CAMPAIGNS:
+            if(choice == SLOT_COUNT) {
+                ps2_menu_back(screen);
+            } else {
+                *screen = slots[choice].target;
+                if(*screen == DC_SCREEN_TUTORIAL)
+                    tutorial_from_campaigns = 1;
+            }
+            return PS2_MENU_NAVIGATE;
+        default: {
+            int n = ps2_menu_scenario_count(*screen);
+            if(choice < n)
+                return PS2_MENU_SCENARIO;
+            if(choice == n) {
+                ps2_menu_back(screen);
+                return PS2_MENU_NAVIGATE;
+            }
+            return PS2_MENU_NOT_PORTED; /* Save */
+        }
+    }
+}
+
+static int inside(int x, int y, int rx, int ry, int rw, int rh) {
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+int ps2_menu_hit(dc_screen_t screen, int x, int y) {
+    int i, count = ps2_menu_count(screen);
+    ps2_item_t item;
+    for(i = 0; i < count; ++i)
+        if(!(screen == DC_SCREEN_GAME_SETTINGS && (i == 0 || i == 2 || i == 3)) &&
+           ps2_menu_item(screen, i, &item) == 0 &&
+           inside(x, y, item.x, item.y, item.w, item.h))
+            return i;
+    if(screen == DC_SCREEN_MAIN)
+        for(i = 0; i < PS2_MAIN_PICTURES; ++i) {
+            const ps2_picture_t *p = &ps2_main_pictures[i];
+            if(inside(x, y, p->x, p->y, p->w, p->h))
+                return i;
+        }
+    return -1;
+}
+
+int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
+    int best = current, best_score = 0x7fffffff, i, count = ps2_menu_count(screen);
+    ps2_item_t from, to;
+    if((screen == DC_SCREEN_GAME_SETTINGS && current == 0) ||
+       (screen == DC_SCREEN_SETTINGS_DIALOG &&
+        !settings_dialog_item_visible(current)) ||
+       (screen == DC_SCREEN_CIV_DIALOG && !civ_dialog_item_visible(current)))
+        return ps2_menu_default_focus(screen);
+    if(ps2_menu_item(screen, current, &from) != 0)
+        return count > 0 ? 0 : current;
+    for(i = 0; i < count; ++i) {
+        int dx, dy, along, across, score;
+        if(i == current ||
+           (screen == DC_SCREEN_GAME_SETTINGS &&
+            (i == 0 || i == 2 || i == 3)) ||
+           (screen == DC_SCREEN_SETTINGS_DIALOG &&
+            !settings_dialog_item_visible(i)) ||
+           (screen == DC_SCREEN_CIV_DIALOG && !civ_dialog_item_visible(i)) ||
+           ps2_menu_item(screen, i, &to) != 0)
+            continue;
+        dx = (to.x + to.w / 2) - (from.x + from.w / 2);
+        dy = (to.y + to.h / 2) - (from.y + from.h / 2);
+        switch(direction) {
+            case MENU_UP: along = -dy; across = dx; break;
+            case MENU_DOWN: along = dy; across = dx; break;
+            case MENU_LEFT: along = -dx; across = dy; break;
+            default: along = dx; across = dy; break;
+        }
+        if(along <= 0)
+            continue;
+        score = along + 2 * (across < 0 ? -across : across);
+        if(score < best_score) {
+            best_score = score;
+            best = i;
+        }
+    }
+    return best;
+}

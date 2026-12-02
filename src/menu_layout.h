@@ -1,0 +1,87 @@
+#ifndef AOE2DC_MENU_LAYOUT_H
+#define AOE2DC_MENU_LAYOUT_H
+
+#include "dc_kcet_hal.h"
+
+/* Screen model of the original PS2 menus, rebuilt from the constructors in
+ * SLES-50282 (addresses cited in menu_layout.c). Geometry is in 640x448
+ * framebuffer coordinates; labels are string-table ids (func_00225660). */
+
+typedef enum {
+    PS2_ITEM_LIST,   /* text button of the main1 list, 367,70+38i,224x34 */
+    PS2_ITEM_SLOT,   /* campaign picture button on the cam screen */
+    PS2_ITEM_FLAG,   /* scenario flag on a cam1..cam8 screen */
+    PS2_ITEM_BUTTON  /* bevelled text button */
+} ps2_item_kind_t;
+
+typedef struct {
+    ps2_item_kind_t kind;
+    int x, y, w, h;      /* hit and draw rect */
+    int frame;           /* SLP frame for SLOT/FLAG */
+    int focus_frame;     /* SLP frame while focused */
+    int label[4];        /* label rect for SLOT/FLAG */
+    unsigned label_id;   /* 0: use label_text */
+    const char *label_text;
+    unsigned help_id;    /* description shown while focused, 0 for none */
+} ps2_item_t;
+
+/* Picture buttons of main1 (SLP 56282), linked to the root list rows. */
+typedef struct {
+    int x, y, w, h;
+    int frame, focus_frame;
+} ps2_picture_t;
+#define PS2_MAIN_PICTURES 6
+extern const ps2_picture_t ps2_main_pictures[PS2_MAIN_PICTURES];
+
+#define PS2_MENU_CAMPAIGNS 5
+#define PS2_MENU_MAX_SCENARIOS 7
+
+/* Campaign index (D_391CF0 order cam1, cam2, cam3, cam4, cam8) or -1. */
+int ps2_menu_campaign_index(dc_screen_t screen);
+/* Campaign number used by the cam .sin and flag tables (1..4, 8) or 0. */
+int ps2_menu_campaign_number(dc_screen_t screen);
+/* Scenario names of a campaign screen; the strings must outlive the menu. */
+void ps2_menu_set_scenarios(dc_screen_t screen, const char *const *names, int count);
+const char *ps2_menu_scenario_name(dc_screen_t screen, int index);
+/* Bit i set when func_00342CD0(record, i) is non-zero (cam8 flag frames). */
+void ps2_menu_set_completed(dc_screen_t screen, unsigned mask);
+int ps2_menu_scenario_count(dc_screen_t screen);
+
+int ps2_menu_count(dc_screen_t screen);
+/* Fills *out; returns 0, or -1 for an invalid choice. */
+int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out);
+/* Plaque title of the main1 sub-lists (0x8BC at 382,16,193,24), 0 for none. */
+unsigned ps2_menu_list_title(dc_screen_t screen);
+int ps2_menu_is_main(dc_screen_t screen);
+void ps2_menu_set_dialog_victory(int victory);
+/* Number of occupied slots (2..4) of the Civilization Setting dialog. */
+void ps2_menu_set_dialog_players(int count);
+
+typedef enum {
+    PS2_MENU_INVALID = -1,
+    PS2_MENU_NAVIGATE,
+    PS2_MENU_SCENARIO,
+    PS2_MENU_NOT_PORTED,
+    PS2_MENU_GAME_MODE, /* Single Player rows 1..3: Random Map, Regicide, Death Match */
+    PS2_MENU_SETTING,
+    PS2_MENU_OPEN_SETTINGS,
+    PS2_MENU_OPEN_CIVS,
+    PS2_MENU_APPLY_SETTINGS,
+    PS2_MENU_CANCEL_SETTINGS,
+    PS2_MENU_START_GAME,
+    PS2_MENU_REQUEST
+} ps2_menu_action_t;
+/* *request receives a dc_request_t for PS2_MENU_REQUEST. */
+ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *request);
+/* Focus set by the screen constructor. */
+int ps2_menu_default_focus(dc_screen_t screen);
+/* ESC/B; returns the choice to focus on the new screen. */
+int ps2_menu_back(dc_screen_t *screen);
+/* Item under a framebuffer point, or -1 (main1 pictures map to list rows). */
+int ps2_menu_hit(dc_screen_t screen, int x, int y);
+
+typedef enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT } menu_direction_t;
+/* Nearest item in a direction; returns current if there is none. */
+int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction);
+
+#endif

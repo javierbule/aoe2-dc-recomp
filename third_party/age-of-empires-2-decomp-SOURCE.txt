@@ -1,0 +1,3 @@
+Upstream source: https://github.com/samuelcaldas/age-of-empires-2-decomp
+Commit: 505de76dfcb1f3a2eab081a4370d517cb16025ee
+Cloned shallowly into third_party/age-of-empires-2-decomp (excluded from git via .gitignore).
