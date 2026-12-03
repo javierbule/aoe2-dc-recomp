@@ -134,6 +134,6 @@ jobs:
           root = pathlib.Path('out')
           for asset in [*root.glob('*.exe'), *root.glob('*.dmg')]:
               digest = hashlib.sha256(asset.read_bytes()).hexdigest()
-              pathlib.Path(str(asset) + '.sha256').write_text(f'{digest}  {asset.name}\n')
+              pathlib.Path(str(asset) + '.sha256').write_bytes(f'{digest}  {asset.name}\n'.encode())
           EOF
           gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
