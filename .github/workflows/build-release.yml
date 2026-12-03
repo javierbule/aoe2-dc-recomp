@@ -37,10 +37,23 @@ jobs:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Check release version
+        run: |
+          PYTHONPATH=builder python - <<'EOF'
+          import os
+          from aoe2dc_builder import __version__
+          expected = 'v' + __version__
+          if os.environ['TAG'] != expected:
+              raise SystemExit(f"Release tag must be {expected}, got {os.environ['TAG']}")
+          print(f'Building {expected}')
+          EOF
 
       - name: Download payload
         run: |
@@ -70,6 +83,30 @@ jobs:
         working-directory: builder
         run: pyinstaller --noconfirm aoe2dc_builder.spec
 
+      - name: Smoke test frozen application
+        run: |
+          python - <<'EOF'
+          import pathlib
+          import subprocess
+          import sys
+          import tempfile
+          sys.path.insert(0, 'builder/tests')
+          from test_builder import make_ps2_iso
+          executable = pathlib.Path(
+              'builder/dist/AoE2DC-Builder.app/Contents/MacOS/AoE2DC-Builder'
+              if sys.platform == 'darwin' else 'builder/dist/AoE2DC-Builder.exe'
+          ).resolve()
+          with tempfile.TemporaryDirectory() as work:
+              image = pathlib.Path(work) / 'synthetic.iso'
+              make_ps2_iso(image, 'SLES_502.82')
+              command = [str(executable), '--cli', str(image), '--verify-only']
+              subprocess.run(command, check=True, timeout=120)
+              make_ps2_iso(image, 'SLUS_200.90')
+              result = subprocess.run(command, timeout=120)
+              if result.returncode != 1:
+                  raise SystemExit(f'Expected rejection exit 1, got {result.returncode}')
+          EOF
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -91,4 +128,12 @@ jobs:
           path: out/${{ matrix.asset }}
 
       - name: Attach to release
-        run: gh release upload "$TAG" "out/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          python - <<'EOF'
+          import hashlib, pathlib
+          root = pathlib.Path('out')
+          for asset in [*root.glob('*.exe'), *root.glob('*.dmg')]:
+              digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+              pathlib.Path(str(asset) + '.sha256').write_text(f'{digest}  {asset.name}\n')
+          EOF
+          gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber

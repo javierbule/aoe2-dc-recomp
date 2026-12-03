@@ -19,10 +19,12 @@ replaces the PS2 hardware services with Dreamcast equivalents:
 | PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
 | Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
 
-Status: **Beta 0.1.0**. The menus, the campaign flow and the William Wallace
+Status: **Beta 0.1.0 (development version; no packaged release published yet)**.
+The menus, the campaign flow and the William Wallace
 tutorial run in the Flycast emulator; testing on real hardware is welcome.
 Bugs and missing features remain; see
-[docs/TECHNICAL-NOTES.es.md](docs/TECHNICAL-NOTES.es.md) (Spanish).
+the [documentation index](docs/README.md) for the current developer guide and
+the historical investigation notes (Spanish).
 
 ## Historical context
 
@@ -58,8 +60,9 @@ Mode 2 sectors), as made by common disc-dumping tools.
 
 ## Using the Builder
 
-Download the Builder for your system from the
-[Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
+When a packaged release is available, download the Builder for your system
+from the [Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
+For local setup and packaging, see the [Builder guide](builder/README.md).
 
 ### Windows
 
@@ -115,9 +118,8 @@ Without `--cli`, the same command opens the GUI (Python with Tk 8.6 or later).
 
 ## Building from source (developers)
 
-Requirements: the KallistiOS
-toolchain (by default in `~/dctools`), `python3`, `ffmpeg`, and, for the
-`make disc` target, `mkisofs` and `cdi4dc`.
+The [development guide](docs/DEVELOPMENT.md) describes the prerequisites,
+source layout, test targets and generated files. The usual first build is:
 
 ```sh
 # Public decompilation the engine is recompiled from (not vendored)
@@ -126,25 +128,33 @@ git clone https://github.com/samuelcaldas/age-of-empires-2-decomp \
 git -C third_party/age-of-empires-2-decomp checkout 505de76dfcb1f3a2eab081a4370d517cb16025ee
 
 source ~/dctools/kos/environ.sh
-make                  # builds aoe2dc.elf
-make builder-payload  # builder/payload/ + build/aoe2dc-payload.zip (no game data)
+# Set up builder/.venv first, as described in builder/README.md.
+bash build.sh "/absolute/path/to/your/PS2.iso"
 ```
 
-To build a test disc from your own dump, put the image in `PS2/` and run
-`bash build.sh` (this runs `make disc`). Host-side tests run with targets such
-as `make test-hal test-live-world`. Builder tests run with
-`cd builder && .venv/bin/python -m unittest discover -s tests`.
+This verifies and prepares your own disc data, compiles
+`build/aoe2dc.elf`, prepares the payload and uses the Python Builder to write
+`build/disc.cdi`. Later builds can use `make` and `make builder-payload`,
+then the Builder. For release acceptance, use the packaged application rather
+than the legacy `make disc` path. Run `make help`
+to list the main commands; host-only test targets do not need a KallistiOS
+environment.
 
 ### Releases
 
 The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 
 1. `make builder-payload`.
-2. Create a GitHub release and attach `build/aoe2dc-payload.zip`.
-3. The [build-release](.github/workflows/build-release.yml) workflow verifies
+2. Follow the [release checklist](builder/README.md#release-checklist), including
+   the runtime redistribution review. The tag must match the Builder version
+   (`v0.1.0` for version `0.1.0`).
+3. Create a draft GitHub release and attach `build/aoe2dc-payload.zip`
+   before publishing the release.
+4. The [build-release](.github/workflows/build-release.yml) workflow verifies
    the payload checksums, runs the tests and attaches
    `AoE2DC-Builder-Windows.exe` and `AoE2DC-Builder-macOS.dmg`, built with
-   PyInstaller.
+   PyInstaller, plus SHA-256 checksum files. It builds the tagged source and
+   smoke-tests each frozen application with synthetic disc headers.
 
 ## Repository layout
 
@@ -155,8 +165,14 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 | `tools/`     | Data extraction and analysis tools                             |
 | `scripts/`   | Disc and payload build scripts                                 |
 | `builder/`   | Cross-platform Builder app (Python + Tkinter)                  |
-| `docs/`      | Architecture and technical notes                               |
+| `config/`    | Dreamcast bootstrap configuration                              |
+| `mk/`        | Host test rules and the generated engine source manifest        |
+| `docs/`      | Current guides and a separate historical archive                |
 | `third_party/` | `pl_mpeg`, AICA driver and decompilation source reference    |
+
+`PS2/`, `assets/`, `build/`, `.local/` and the Builder's environment and
+outputs are local-only and ignored by Git. Compiler outputs are never written
+into `src/`. See the [directory policy](docs/DEVELOPMENT.md#directory-policy).
 
 ## Credits
 

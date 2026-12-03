@@ -69,6 +69,7 @@ Thumbs.db
 .idea/
 
 # --- Internal development material (kept locally, not published) ---
+/.local/
 /scripts/*.java
 /docs/ps2-decomp-inventory.md
 /src/mainmenu.c

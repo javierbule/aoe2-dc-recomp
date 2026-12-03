@@ -11,7 +11,7 @@ import sys
 ELF_PATH = 'build/disc/AGE2.ELF'
 SYM_PATH = 'third_party/age-of-empires-2-decomp/config/SLES-50282/symbols.txt'
 DECOMP_ROOT = 'third_party/age-of-empires-2-decomp'
-OUT_C = 'build/elf_globals.c'
+OUT_C = 'build/generated/elf_globals.c'
 
 # Native globals owned by port modules or visible_map.cpp.
 SKIP_SYMS = {

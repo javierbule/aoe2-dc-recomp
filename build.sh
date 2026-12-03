@@ -11,9 +11,15 @@ if [ -z "${KOS_BASE:-}" ]; then
     source "$DCTOOLS/kos/environ.sh"
 fi
 
-sh scripts/prepare-disc.sh "${1:-PS2/SLES_502.82.Age of Empires II.iso}" build/disc
-mkdir -p build/disc/UI
-python3 tools/export_menu.py build/disc/ALL_DATA.BIN build/disc/UI/MAIN.BIN build/disc/UI/CURSOR.BIN build/disc/UI/CURSORS.BIN
-bash scripts/prepare-media.sh "${1:-PS2/SLES_502.82.Age of Empires II.iso}"
-make all
-make disc
+PYTHON="${PYTHON:-$PWD/builder/.venv/bin/python}"
+[ -x "$PYTHON" ] || {
+    echo "ERROR: crea el entorno de builder/README.md o define PYTHON con la ruta absoluta de su interprete." >&2
+    exit 1
+}
+SOURCE="${1:-PS2/SLES_502.82.Age of Empires II.iso}"
+SOURCE="$(cd "$(dirname "$SOURCE")" && pwd)/$(basename "$SOURCE")"
+sh scripts/prepare-disc.sh "$SOURCE" build/disc
+make all builder-payload PYTHON="$PYTHON"
+OUTPUT="$PWD/build/disc.cdi"
+cd builder
+"$PYTHON" -m aoe2dc_builder --cli "$SOURCE" -o "$OUTPUT"

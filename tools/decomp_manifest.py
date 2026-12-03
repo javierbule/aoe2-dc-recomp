@@ -115,7 +115,7 @@ def parse_nm(nm_exe, obj_path):
 
 
 def main():
-    # Step 0: regenerate build/elf_globals.c from AGE2.ELF
+    # Step 0: regenerate build/generated/elf_globals.c from AGE2.ELF
     subprocess.check_call([sys.executable, 'tools/extract_elf_globals.py'])
 
     tmpdir = tempfile.mkdtemp(prefix='aoe2_manifest_')
@@ -156,7 +156,7 @@ def main():
             'kos-c++', '-std=gnu++14', '-fno-exceptions', '-fno-rtti', '-O2', '-I' + INC_DIR,
             '-c', 'src/ps2_abi_bridge.cpp', '-o', bridge_sh4,
         ])
-        subprocess.check_call(['kos-cc', '-std=gnu11', '-O2', '-c', 'build/elf_globals.c', '-o', glob_sh4])
+        subprocess.check_call(['kos-cc', '-std=gnu11', '-O2', '-Isrc', '-c', 'build/generated/elf_globals.c', '-o', glob_sh4])
 
         hal_s, hal_w, _ = parse_nm('sh-elf-nm', hal_sh4)
         br_s, br_w, _ = parse_nm('sh-elf-nm', bridge_sh4)
@@ -274,7 +274,7 @@ def main():
         subprocess.check_call(['cc', '-std=c11', '-O2', '-Isrc', '-c', 'src/menu_layout.c', '-o', menu_host])
         subprocess.check_call(['c++', '-std=c++14', '-O2', '-c', 'src/ps2_app_data.cpp', '-o', app_data_host])
         subprocess.check_call(['c++', '-std=gnu++14', '-fno-exceptions', '-fno-rtti', '-O2', '-I' + INC_DIR, '-c', 'src/ps2_abi_bridge.cpp', '-o', bridge_host])
-        subprocess.check_call(['cc', '-std=c11', '-O2', '-c', 'build/elf_globals.c', '-o', glob_host])
+        subprocess.check_call(['cc', '-std=c11', '-O2', '-Isrc', '-c', 'build/generated/elf_globals.c', '-o', glob_host])
         hhal_s, hhal_w, _ = parse_nm('nm', hal_host)
         hbr_s, hbr_w, _ = parse_nm('nm', bridge_host)
         hgl_s, hgl_w, _ = parse_nm('nm', glob_host)
@@ -411,7 +411,7 @@ def main():
         for i, r in enumerate(sorted_rels):
             suffix = ' \\' if i + 1 < len(sorted_rels) else ''
             mk_lines.append(f'\t$(DECOMP_DIR)/src/{r}{suffix}\n')
-        with open('decomp_units.mk', 'w') as fh:
+        with open('mk/decomp_units.mk', 'w') as fh:
             fh.writelines(mk_lines)
 
         hdr = f"""#ifndef AOE2DC_DECOMP_MANIFEST_INFO_H
@@ -438,7 +438,7 @@ def main():
         shutil.copyfile(host_a, 'build/libaoe2decomp_host.a.tmp')
         os.replace('build/libaoe2decomp_host.a.tmp', 'build/libaoe2decomp_host.a')
 
-        print(f'=== GENERATED decomp_units.mk: {len(sorted_rels)} UNITS ===', flush=True)
+        print(f'=== GENERATED mk/decomp_units.mk: {len(sorted_rels)} UNITS ===', flush=True)
         for s in SUBDIRS:
             if by_sub[s]:
                 print(f'  src/{s:8s}: {by_sub[s]:3d}')

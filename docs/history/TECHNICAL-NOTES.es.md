@@ -1,18 +1,20 @@
-> Notas técnicas detalladas del port (en español). El resumen en inglés está en el [README](../README.md).
+> Archivo historico del port. Contiene resultados y comandos de distintas
+> etapas; algunas rutas y limitaciones ya no describen la estructura actual.
+> Para trabajar en el repositorio, consulta la [guia de desarrollo](../DEVELOPMENT.md).
 
 # AoE2DC: port parcial PS2 -> Dreamcast (Hito C jugable en campanas)
 
 **Estado real:** Los escenarios de **Tutorial** y **Campanas** ya se ejecutan en vivo desde
 el menu original de Dreamcast usando los subsistemas PS2 portados
-([ps2_campaign.c](../src/ps2_campaign.c), [ps2_scenario.c](../src/ps2_scenario.c),
-[ps2_object.c](../src/ps2_object.c), [ps2_object_update.c](../src/ps2_object_update.c),
-`ps2_action*.c`, [ps2_path.c](../src/ps2_path.c), [ps2_spatial.c](../src/ps2_spatial.c),
-[ps2_visibility.c](../src/ps2_visibility.c), [ps2_sprite.c](../src/ps2_sprite.c),
-[ps2_behavior.c](../src/ps2_behavior.c), [ps2_combat.c](../src/ps2_combat.c),
-[ps2_triggers.c](../src/ps2_triggers.c) y [ps2_live_world.c](../src/ps2_live_world.c)), con
+([ps2_campaign.c](../../src/ps2_campaign.c), [ps2_scenario.c](../../src/ps2_scenario.c),
+[ps2_object.c](../../src/ps2_object.c), [ps2_object_update.c](../../src/ps2_object_update.c),
+`ps2_action*.c`, [ps2_path.c](../../src/ps2_path.c), [ps2_spatial.c](../../src/ps2_spatial.c),
+[ps2_visibility.c](../../src/ps2_visibility.c), [ps2_sprite.c](../../src/ps2_sprite.c),
+[ps2_behavior.c](../../src/ps2_behavior.c), [ps2_combat.c](../../src/ps2_combat.c),
+[ps2_triggers.c](../../src/ps2_triggers.c) y [ps2_live_world.c](../../src/ps2_live_world.c)), con
 render isometrico PowerVR, niebla LOS, sprites SLP, triggers reales de campana,
 minimap interactivo, produccion/construccion, combate automatico por LOS y
-controles de mando/raton en [dc_live_play.c](../src/dc_live_play.c).
+controles de mando/raton en [dc_live_play.c](../../src/dc_live_play.c).
 Las intros, la navegacion y la presentacion usan adaptadores nativos y recursos
 del disco. Como personalizacion solicitada, el bootstrap muestra debajo del
 logo SEGA el credito "Desarrollado por @JavierBule" junto a la foto facilitada
@@ -21,7 +23,7 @@ solo existe en su copia local). No modifica el logo SEGA.
 La BIOS/emulador debe mostrar el logo de licencia;
 si omite el arranque BIOS, tambien omite esta imagen. El MR ocupa 7936 bytes
 (limite 8192, comprobado al construir el disco).
-El [generador](../tools/make_boot_logo.swift) usa un bitmap fijo de 320x90,
+El [generador](../../tools/make_boot_logo.swift) usa un bitmap fijo de 320x90,
 independiente de la escala Retina; su PNG se reduce a 128 colores con
 `palettegen`/`paletteuse` de FFmpeg, sin dithering, antes de llamar a `makeip`.
 
@@ -50,7 +52,7 @@ a fondos originales de `ALL_DATA.BIN` (Archivo 1):
   siguiente escenario al ganar). Al confirmar un escenario carga (`vt+0x50`)
   el mapa con casillas de 28 bytes, regiones, jugadores, unidades y
   civilizaciones, y lanza una simulacion parcial jugable con triggers en tiempo real
-  ([ps2_triggers.c](../src/ps2_triggers.c)), dialogo de objetivos (instrucciones
+  ([ps2_triggers.c](../../src/ps2_triggers.c)), dialogo de objetivos (instrucciones
   del escenario), dialogos de **Victoria/Derrota**, seleccion
   simple/caja/multiple, ordenes contextuales `ps2_func_13A280`, entrenamiento en
   edificios (`ps2_func_270660`), colocacion y construccion de edificios
@@ -397,7 +399,7 @@ La integracion actual enlaza 506 unidades reales de
 `samuelcaldas/age-of-empires-2-decomp`
 (entre ellas `drs_parser`, `resfile_stream`, `render_clip_math`, `render_blit_converter`,
 `hud_*`, `screen_manager`, `tribe_app`, `game_window`) mediante
-[dc_kcet_hal.c](../src/dc_kcet_hal.c). Son archivos fuente enlazados, no modulos
+[dc_kcet_hal.c](../../src/dc_kcet_hal.c). Son archivos fuente enlazados, no modulos
 completos verificados ni una medida de cobertura del juego.
 
 Tambien se consulta `samuelcaldas/aoe2-ps2-recomp`
@@ -424,7 +426,7 @@ llamadas virtuales relean la vtable si un callback la cambia.
 La cadena de campanas (`0x0021BC30`, ficheros en memoria `0x00219FB0`..,
 informacion de campana `0x00188C20`.., registro de progreso
 `0x00342820`..`0x00342D20` y puerta de version de `0x003322F0`) esta
-portada en [ps2_campaign.c](../src/ps2_campaign.c) y probada con los 31
+portada en [ps2_campaign.c](../../src/ps2_campaign.c) y probada con los 31
 escenarios del disco.
 
 La UI usa callbacks nativos explicitos: no se presenta como una aplicacion
@@ -531,7 +533,7 @@ Las pruebas nativas, ASan/UBSan y la compilacion SH-4 pasan.
 **No se ha instalado una clase ni conectado estos servicios a una partida.**
 
 La retirada original de grupos (`333B30`, `1B8910` y sus dependencias)
-esta portada en [ps2_group.c](../src/ps2_group.c): 4824 casos MIPS verifican
+esta portada en [ps2_group.c](../../src/ps2_group.c): 4824 casos MIPS verifican
 clasificacion, listas, registros de40 bytes, scratch compartido y vt+23C
 real. El destructor base `2637C0` y su wrapper `2639D0` ya componen esos
 servicios, sprites, seleccion y registros en pruebas nativas sanitizadas;
@@ -551,14 +553,14 @@ incluyen borrar dos objetos heap consecutivos por swap-last.
 Siguen pendientes los inicializadores/clases completos de edificio80.
 
 Los eventos originales `27B6B0`/`27B700`/`27B950` estan portados en
-[ps2_event.c](../src/ps2_event.c): 13501 snapshots MIPS/C, cuatro shards
+[ps2_event.c](../../src/ps2_event.c): 13501 snapshots MIPS/C, cuatro shards
 disjuntos y ningun hook. El allocator busca timestamp0; solo kind11
 activa la poda, no kind12. Se conserva incluso la reutilizacion de un
 registro enlazado con reloj0; no se normaliza el comportamiento original.
 Las pruebas estrictas, ASan/UBSan y SH-4 pasan, sin clase de jugador instalada.
 
 El control de tecnologias y sus programas de efectos estan portados en
-[ps2_technology.c](../src/ps2_technology.c):34073 casos MIPS/C, cuatro shards
+[ps2_technology.c](../../src/ps2_technology.c):34073 casos MIPS/C, cuatro shards
 disjuntos y cero hooks. Incluye la cadena real `1AED60`/`1AEAE0`,
 deshabilitado de investigaciones antes del segundo pase, recursos,
 los selectores originales de los opcodes0/4/5, veinticuatro metodos de
@@ -611,7 +613,7 @@ padre; el agotamiento se diagnostica, sin simular una lista valida.
 Esto aun no ejecuta acciones, ordenes ni combate.
 El vaciado `139580`/`138D10`/`138AB0`/`139E10`, la limpieza base `13B820`,
 sus referencias `13BF50`/`13C010`, los contadores `269030`/`269060` y las
-liberaciones de pools ya estan portados en [ps2_action.c](../src/ps2_action.c).
+liberaciones de pools ya estan portados en [ps2_action.c](../../src/ps2_action.c).
 Coinciden1264 casos MIPS compuestos en ocho shards disjuntos, sin hooks,
 con listas anidadas, objetivos vivos y los metodos RGE reales.
 Se conservan los enlaces de nodos liberados, los ids almacenados y el
@@ -800,7 +802,7 @@ los flags no booleanos y coordenadas signed16, sin resolver el alias.
 Son vistas de almacenamiento real prestado, no un constructor de mapa
 ni un renderer. El cambio completo `1CF9B0`, su notificacion `1CDF30`,
 los wrappers de edificio `270A20`/`270BA0` y el validador `1C7860`
-ya estan portados en [ps2_terrain.c](../src/ps2_terrain.c): 18300 snapshots
+ya estan portados en [ps2_terrain.c](../../src/ps2_terrain.c): 18300 snapshots
 ELF/C coinciden en ocho procesos independientes. Conservan poblacion,
 RNG, creacion/eliminacion reales, overlays, clipping, niebla y terreno
 diferido. El vt+3C de colocacion debe ser el real de cada master: el

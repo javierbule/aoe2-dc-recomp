@@ -16,7 +16,7 @@ for tool in "$OBJCOPY" "$SCRAMBLE" "$MAKEIP" "$CDI4DC" "$ISO"; do
         exit 1
     }
 done
-for input in aoe2dc.elf build/disc/AGE2.ELF build/disc/ALL_DATA.BIN build/disc/DATA.CAT \
+for input in build/aoe2dc.elf build/disc/AGE2.ELF build/disc/ALL_DATA.BIN build/disc/DATA.CAT \
     build/disc/MEDIA/MSLOGO.MPG build/disc/MEDIA/ESLOGO.MPG build/disc/MEDIA/AGE2.MPG \
     build/disc/UI/CURSOR.BIN build/disc/UI/CURSORS.BIN \
     "$KOS_BASE/doc/license/LICENSE.KOS" "$KOS_BASE/AUTHORS"; do
@@ -27,7 +27,7 @@ for input in aoe2dc.elf build/disc/AGE2.ELF build/disc/ALL_DATA.BIN build/disc/D
 done
 
 mkdir -p build/cd_root
-"$OBJCOPY" -R .stack -O binary aoe2dc.elf build/aoe2dc.bin
+"$OBJCOPY" -R .stack -O binary build/aoe2dc.elf build/aoe2dc.bin
 "$SCRAMBLE" build/aoe2dc.bin build/cd_root/1ST_READ.BIN
 # makeip rejects existing output; generate at a new temporary path on each build.
 temporary="$(mktemp -d build/ip.XXXXXX)"
@@ -39,9 +39,9 @@ if [ -f assets/boot-credit.png ]; then
         echo "ERROR: la imagen de credito excede los 8192 bytes del bootstrap." >&2
         exit 1
     fi
-    "$MAKEIP" -l "$temporary/credit.mr" ip.txt "$temporary/IP.BIN"
+    "$MAKEIP" -l "$temporary/credit.mr" config/ip.txt "$temporary/IP.BIN"
 else
-    "$MAKEIP" ip.txt "$temporary/IP.BIN"
+    "$MAKEIP" config/ip.txt "$temporary/IP.BIN"
 fi
 mv "$temporary/IP.BIN" build/IP.BIN
 cp build/disc/AGE2.ELF build/cd_root/AGE2.ELF

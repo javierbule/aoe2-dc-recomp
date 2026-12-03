@@ -1,5 +1,9 @@
 # Analisis de arquitectura y viabilidad: PS2 (`AGE2.ELF`) hacia Dreamcast
 
+> Archivo historico de investigacion y verificaciones. No es una guia de
+> compilacion ni una certificacion del estado actual del port. Consulta la
+> [guia de desarrollo](../DEVELOPMENT.md) para las rutas y comandos vigentes.
+
 Este documento recoge las mediciones reales sobre el binario de PS2
 (`build/iso/AGE2.ELF`, variante PAL inglesa `SLES-50282` v2.00) y el archivo
 maestro de recursos (`build/disc/ALL_DATA.BIN`), junto con la evaluacion tecnica

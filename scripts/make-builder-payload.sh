@@ -14,18 +14,18 @@ OUT=builder/payload
 for tool in "$OBJCOPY" "$SCRAMBLE" "$MAKEIP"; do
     [ -x "$tool" ] || { echo "ERROR: missing $tool" >&2; exit 1; }
 done
-[ -f aoe2dc.elf ] || { echo "ERROR: aoe2dc.elf not found; run make first." >&2; exit 1; }
+[ -f build/aoe2dc.elf ] || { echo "ERROR: build/aoe2dc.elf not found; run make first." >&2; exit 1; }
 
 mkdir -p "$OUT"
 temporary="$(mktemp -d build/payload.XXXXXX)"
 trap 'rm -rf "$temporary"' EXIT
-"$OBJCOPY" -R .stack -O binary aoe2dc.elf "$temporary/aoe2dc.bin"
+"$OBJCOPY" -R .stack -O binary build/aoe2dc.elf "$temporary/aoe2dc.bin"
 "$SCRAMBLE" "$temporary/aoe2dc.bin" "$OUT/1ST_READ.BIN"
 if [ -f assets/boot-credit.png ]; then
     "$MAKEIP" -l assets/boot-credit.png -s "$temporary/credit.mr"
-    "$MAKEIP" -l "$temporary/credit.mr" ip.txt "$temporary/IP.BIN"
+    "$MAKEIP" -l "$temporary/credit.mr" config/ip.txt "$temporary/IP.BIN"
 else
-    "$MAKEIP" ip.txt "$temporary/IP.BIN"
+    "$MAKEIP" config/ip.txt "$temporary/IP.BIN"
 fi
 mv "$temporary/IP.BIN" "$OUT/IP.BIN"
 cp third_party/pl_mpeg/LICENSE.txt "$OUT/PLM-LICENSE.TXT"

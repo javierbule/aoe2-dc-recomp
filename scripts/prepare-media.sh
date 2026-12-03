@@ -9,16 +9,16 @@ for tool in cc 7z ffmpeg ffprobe; do
         exit 1
     }
 done
-mkdir -p build/source-media build/disc/MEDIA
-cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/pss-audio.c -o build/pss-audio
+mkdir -p build/source-media build/disc/MEDIA build/tools build/tests
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/pss-audio.c -o build/tools/pss-audio
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic src/media.c src/media_reader.c \
-    tests/media_test.c -lm -o build/media_test
+    tests/media_test.c -lm -o build/tests/media_test
 for name in MSLOGO ESLOGO AGE2; do
     source="build/source-media/$name.PSS"
     audio="build/source-media/$name.ads"
     output="build/disc/MEDIA/$name.MPG"
     7z x -so "$iso" "PPS_PAL/${name}_2.PSS" > "$source"
-    ./build/pss-audio "$source" "$audio"
+    ./build/tools/pss-audio "$source" "$audio"
     video_filter='scale=320:240,setsar=1'
     audio_filter='apad'
     if [ "$name" = AGE2 ]; then
@@ -34,5 +34,5 @@ for name in MSLOGO ESLOGO AGE2; do
         -f mpeg "$output"
     frames=$(ffprobe -v error -select_streams v:0 -count_frames \
         -show_entries stream=nb_read_frames -of csv=p=0 "$output" | head -1 | tr -d ',')
-    ./build/media_test "$output" "$frames"
+    ./build/tests/media_test "$output" "$frames"
 done
