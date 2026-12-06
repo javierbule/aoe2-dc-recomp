@@ -21,6 +21,8 @@
 #include <kos/mutex.h>
 #include <kos/thread.h>
 #include <kos/timer.h>
+
+#include "player.h"
 #endif
 
 /* Original in-game HUD art in interfac.drs: a 640x57 resource bar
@@ -5313,14 +5315,14 @@ static void lp_show_error(const lp_cache_t *cache, const char *error) {
     fprintf(stderr, "live play: fatal error notice unavailable: %s\n", error);
   for (;;) {
     maple_device_t *controller = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    maple_device_t *mouse = maple_enum_type(0, MAPLE_FUNC_MOUSE);
     cont_state_t *pad = controller != NULL ? maple_dev_status(controller) : NULL;
-    mouse_state_t *pointer = mouse != NULL ? maple_dev_status(mouse) : NULL;
+    int mdx, mdy;
+    uint32_t mouse_held = 0;
+    int pointer = mouse_read(&mdx, &mdy, &mouse_held, NULL);
     uint32_t held = pad != NULL ? pad->buttons : 0;
-    uint32_t mouse_held = pointer != NULL ? pointer->buttons : 0;
-    if (pointer != NULL) {
-      ui.cur_x += pointer->dx;
-      ui.cur_y += pointer->dy;
+    if (pointer) {
+      ui.cur_x += mdx;
+      ui.cur_y += mdy;
       if (ui.cur_x < 0) ui.cur_x = 0;
       if (ui.cur_x >= DC_LIVE_SCREEN_W) ui.cur_x = DC_LIVE_SCREEN_W - 1;
       if (ui.cur_y < 0) ui.cur_y = 0;
@@ -5332,7 +5334,7 @@ static void lp_show_error(const lp_cache_t *cache, const char *error) {
                                                    ui.cur_y)) ==
         DC_LIVE_MENU_ERROR_EXIT)
       break;
-    if (pointer != NULL) {
+    if (pointer) {
       (void)dc_live_play_render_error(fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W,
                                       DC_LIVE_SCREEN_H, error);
       render_cursor(cache, &ui, fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W,
@@ -5421,7 +5423,7 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
   pvr_poly_hdr_t header;
   lp_ui_state_t ui;
   float cam_x, cam_y;
-  uint32_t prev_buttons = 0, prev_mouse_buttons = 0;
+  uint32_t prev_buttons = 0;
   int prev_ltrigger = 0, prev_rtrigger = 0;
   int prev_cur_x = -1, prev_cur_y = -1;
   float joy_accum_x = 0.0f, joy_accum_y = 0.0f;
@@ -5540,7 +5542,6 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
 
   for (;;) {
     maple_device_t *controller = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    maple_device_t *mouse = maple_enum_type(0, MAPLE_FUNC_MOUSE);
     uint64_t now_ms = timer_ms_gettime64();
     uint32_t dt_ms = (uint32_t)(now_ms - last_ms);
     uint32_t audio_dt_ms = dt_ms;
@@ -5581,15 +5582,12 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
         rtrigger = state->rtrig > 64;
       }
     }
-    if (mouse != NULL) {
-      mouse_state_t *state = (mouse_state_t *)maple_dev_status(mouse);
-      if (state != NULL) {
-        ui.cur_x += state->dx;
-        ui.cur_y += state->dy;
-        mouse_held = state->buttons;
-        mouse_pressed = mouse_held & ~prev_mouse_buttons;
-        mouse_released = prev_mouse_buttons & ~mouse_held;
-        prev_mouse_buttons = mouse_held;
+    {
+      int mdx, mdy;
+      if (mouse_read_edges(&mdx, &mdy, &mouse_held, &mouse_pressed,
+                           &mouse_released)) {
+        ui.cur_x += mdx;
+        ui.cur_y += mdy;
       }
     }
     if (ui.cur_x < 4)

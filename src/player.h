@@ -29,6 +29,9 @@ uint32_t game_hotkeys_pressed(void);
 int input_analog(int *jx, int *jy);
 /* Mouse movement and buttons; returns 0 when no mouse is attached. */
 int mouse_read(int *dx, int *dy, uint32_t *held, uint32_t *pressed);
+/* Motion and button edges accumulated since the previous read. */
+int mouse_read_edges(int *dx, int *dy, uint32_t *held, uint32_t *pressed,
+                     uint32_t *released);
 /* Mouse movement since the last call; returns 0 when no mouse is attached. */
 int mouse_poll(int *dx, int *dy, uint32_t *pressed);
 /* Plays the movies in order, keeping video and audio initialized between them.

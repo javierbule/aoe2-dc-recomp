@@ -3,6 +3,14 @@
 Main changes per release. The [development guide](docs/DEVELOPMENT.md)
 documents each ported routine, its original address and its current limits.
 
+## Unreleased
+
+- Mouse: clicking a mission or campaign name now starts it, as clicking its
+  flag or portrait already did (before, only Enter/A worked there).
+- Mouse: motion and clicks are accumulated from every 60 Hz Maple poll, so
+  quick clicks are no longer lost and the cursor no longer skips or drifts
+  when the frame rate drops.
+
 ## 0.1.1 (beta)
 
 Experimental pre-release. Discs generated with the 0.1.1 Builder boot and play

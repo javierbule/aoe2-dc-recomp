@@ -124,25 +124,136 @@ void input_sync(void) {
     previous_buttons = input_held();
 }
 
-int mouse_read(int *dx, int *dy, uint32_t *held, uint32_t *pressed) {
+/* The KOS mouse driver overwrites dx/dy/buttons on every 60 Hz Maple reply.
+ * Reading that status from a loop running at a different rate drops or
+ * repeats motion and misses short clicks. The driver's periodic poll is
+ * replaced by an equivalent GETCOND poll whose reply also accumulates the
+ * motion and button edges in the Maple IRQ; mouse_read() drains them. */
+#define MOUSE_RAW_CENTER 0x200
+
+typedef struct {
+    uint16_t buttons;
+    uint16_t dummy1;
+    int16_t dx;
+    int16_t dy;
+    int16_t dz;
+    uint16_t dummy2;
+    uint32_t dummy3;
+    uint32_t dummy4;
+} mouse_raw_cond_t;
+
+static int mouse_hooked;
+static int mouse_acc_dx, mouse_acc_dy;
+static uint32_t mouse_acc_buttons, mouse_acc_pressed, mouse_acc_released;
+
+static void mouse_acc_reply(maple_state_t *st, maple_frame_t *frm) {
+    maple_response_t *resp = (maple_response_t *)frm->recv_buf;
+    uint32_t *data = (uint32_t *)resp->data;
+    const mouse_raw_cond_t *raw;
+    mouse_state_t *state;
+    (void)st;
+    maple_frame_unlock(frm);
+    if(resp->response != MAPLE_RESPONSE_DATATRF || data[0] != MAPLE_FUNC_MOUSE ||
+       frm->dev == NULL ||
+       (resp->data_len - 1) * sizeof(uint32_t) != sizeof(mouse_raw_cond_t))
+        return;
+    raw = (const mouse_raw_cond_t *)(data + 1);
+    state = (mouse_state_t *)maple_dev_status(frm->dev);
+    state->buttons = (~raw->buttons) & MOUSE_BUTTONS;
+    state->dx = raw->dx - MOUSE_RAW_CENTER;
+    state->dy = raw->dy - MOUSE_RAW_CENTER;
+    state->dz = raw->dz - MOUSE_RAW_CENTER;
+    mouse_acc_dx += state->dx;
+    mouse_acc_dy += state->dy;
+    mouse_acc_pressed |= state->buttons & ~mouse_acc_buttons;
+    mouse_acc_released |= mouse_acc_buttons & ~state->buttons;
+    mouse_acc_buttons = state->buttons;
+}
+
+static int mouse_acc_poll(maple_device_t *dev) {
+    if(maple_frame_trylock(&dev->frame) < 0)
+        return 0;
+    maple_frame_init(&dev->frame);
+    dev->frame.send_buf[0] = MAPLE_FUNC_MOUSE;
+    dev->frame.cmd = MAPLE_COMMAND_GETCOND;
+    dev->frame.dst_port = dev->port;
+    dev->frame.dst_unit = dev->unit;
+    dev->frame.length = 1;
+    dev->frame.callback = mouse_acc_reply;
+    maple_queue_frame(&dev->frame);
+    return 0;
+}
+
+static void mouse_acc_periodic(maple_driver_t *drv) {
+    maple_driver_foreach(drv, mouse_acc_poll);
+}
+
+static int mouse_hook(maple_device_t *device) {
+    if(!mouse_hooked && device->drv != NULL &&
+       device->drv->functions == MAPLE_FUNC_MOUSE) {
+        irq_mask_t mask = irq_disable();
+        device->drv->periodic = mouse_acc_periodic;
+        mouse_hooked = 1;
+        irq_restore(mask);
+    }
+    return mouse_hooked;
+}
+
+int mouse_read_edges(int *dx, int *dy, uint32_t *held, uint32_t *pressed,
+                     uint32_t *released) {
     static uint32_t previous;
     maple_device_t *device = maple_enum_type(0, MAPLE_FUNC_MOUSE);
     mouse_state_t *state = device == NULL ? NULL : maple_dev_status(device);
+    uint32_t buttons, down, up;
     *dx = *dy = 0;
     if(held != NULL)
         *held = 0;
     if(pressed != NULL)
         *pressed = 0;
+    if(released != NULL)
+        *released = 0;
     if(state == NULL)
         return 0;
-    *dx = state->dx;
-    *dy = state->dy;
-    if(held != NULL)
-        *held = state->buttons;
+    if(mouse_hook(device)) {
+        static uint64_t last_read;
+        uint64_t now = timer_ms_gettime64();
+        irq_mask_t mask = irq_disable();
+        /* Input left unread across a movie or load is stale, not a click. */
+        if(last_read == 0 || now - last_read > 500) {
+            mouse_acc_dx = mouse_acc_dy = 0;
+            mouse_acc_pressed = mouse_acc_released = 0;
+        }
+        last_read = now;
+        *dx = mouse_acc_dx;
+        *dy = mouse_acc_dy;
+        buttons = mouse_acc_buttons;
+        down = mouse_acc_pressed;
+        up = mouse_acc_released;
+        mouse_acc_dx = mouse_acc_dy = 0;
+        mouse_acc_pressed = mouse_acc_released = 0;
+        irq_restore(mask);
+        /* A click shorter than one read still reports as held once. */
+        if(held != NULL)
+            *held = buttons | (down & ~buttons);
+    } else {
+        *dx = state->dx;
+        *dy = state->dy;
+        buttons = state->buttons;
+        down = buttons & ~previous;
+        up = previous & ~buttons;
+        if(held != NULL)
+            *held = buttons;
+    }
+    previous = buttons;
     if(pressed != NULL)
-        *pressed = state->buttons & ~previous;
-    previous = state->buttons;
+        *pressed = down;
+    if(released != NULL)
+        *released = up;
     return 1;
+}
+
+int mouse_read(int *dx, int *dy, uint32_t *held, uint32_t *pressed) {
+    return mouse_read_edges(dx, dy, held, pressed, NULL);
 }
 
 int mouse_poll(int *dx, int *dy, uint32_t *pressed) {

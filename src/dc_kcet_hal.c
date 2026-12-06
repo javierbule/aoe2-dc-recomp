@@ -3432,6 +3432,38 @@ static void hal_compose_instructions(hal_ui_t *u, const hal_sin_t *s,
   }
 }
 
+/* Map labels drawn beside campaign portraits and scenario flags. Their text
+ * turns to the focus colour with the flag, so a click on the drawn lines
+ * activates the same entry as a click on the flag. */
+#define HAL_LABEL_SLOTS 16
+static struct {
+  dc_screen_t screen;
+  int x, y, w, h;
+} hal_labels[HAL_LABEL_SLOTS];
+
+static void hal_note_label(const hal_ui_t *u, int index, const ps2_item_t *it,
+                           int lines) {
+  if (index < 0 || index >= HAL_LABEL_SLOTS)
+    return;
+  hal_labels[index].screen = u->screen;
+  hal_labels[index].x = it->label[0];
+  hal_labels[index].y = it->label[1];
+  hal_labels[index].w = it->label[2];
+  hal_labels[index].h = lines > 0 ? lines * ps2_ui_font_height(2) : 0;
+}
+
+static int hal_label_hit(dc_screen_t screen, int x, int y) {
+  int i, count = ps2_menu_count(screen);
+  if (screen != DC_SCREEN_CAMPAIGNS && ps2_menu_campaign_index(screen) < 0)
+    return -1;
+  for (i = 0; i < count && i < HAL_LABEL_SLOTS; ++i)
+    if (hal_labels[i].screen == screen && hal_labels[i].h > 0 &&
+        x >= hal_labels[i].x && x < hal_labels[i].x + hal_labels[i].w &&
+        y >= hal_labels[i].y && y < hal_labels[i].y + hal_labels[i].h)
+      return i;
+  return -1;
+}
+
 static void hal_compose(hal_ui_t *u) {
   hal_sin_t s;
   ps2_surface_t surf;
@@ -3735,9 +3767,11 @@ static void hal_compose(hal_ui_t *u) {
       hal_draw_sprite(u, s.bg_slp, i == u->selected ? it.focus_frame : it.frame, it.x, it.y);
       /* create_text(font 2, 0, 0, 0): single line unless the label rect
        * holds two lines (approximation of the text panel layout). */
-      ps2_ui_draw_text_box(&surf, 2, it.label[0], it.label[1], it.label[2],
-                           it.label[3], hal_item_text(&it), PS2_ALIGN_LEFT, 0,
-                           it.label[3] >= 2 * ps2_ui_font_height(2), fg, shade);
+      hal_note_label(u, i, &it,
+          ps2_ui_draw_text_box(&surf, 2, it.label[0], it.label[1], it.label[2],
+                               it.label[3], hal_item_text(&it), PS2_ALIGN_LEFT, 0,
+                               it.label[3] >= 2 * ps2_ui_font_height(2), fg,
+                               shade));
       if (i == u->selected && desc[0] == '\0')
         desc = ps2_ui_string(it.help_id);
     }
@@ -3776,10 +3810,11 @@ static void hal_compose(hal_ui_t *u) {
         continue;
       }
       hal_draw_sprite(u, s.bg_slp, i == u->selected ? it.focus_frame : it.frame, it.x, it.y);
-      ps2_ui_draw_text_box(&surf, 2, it.label[0], it.label[1], it.label[2],
-                           it.label[3], hal_item_text(&it), PS2_ALIGN_CENTER, 0,
-                           1, i == u->selected ? rgb565(s.focus1) : white,
-                           label_shade);
+      hal_note_label(u, i, &it,
+          ps2_ui_draw_text_box(&surf, 2, it.label[0], it.label[1], it.label[2],
+                               it.label[3], hal_item_text(&it), PS2_ALIGN_CENTER,
+                               0, 1, i == u->selected ? rgb565(s.focus1) : white,
+                               label_shade));
     }
     if (u->status[0] != '\0')
       ps2_ui_draw_text_box(&surf, 2, 150, 352, 340, 30, u->status,
@@ -5493,6 +5528,8 @@ static void poll_interactive_ui(hal_ui_t *u) {
                   : u->screen == DC_SCREEN_ACHIEVEMENTS
                   ? hal_ach_hit(u->cur_x, u->cur_y - 16)
                   : ps2_menu_hit(u->screen, u->cur_x, u->cur_y - 16);
+    if (hovered < 0)
+      hovered = hal_label_hit(u->screen, u->cur_x, u->cur_y - 16);
     if (hovered >= 0 && hovered != u->selected &&
         (mdx != 0 || mdy != 0 || (mpress & MOUSE_LEFTBUTTON))) {
       u->selected = hovered;
