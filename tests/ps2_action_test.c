@@ -1419,7 +1419,64 @@ static void check_playable_milestone_a(void) {
     free(out_act->k6C_f64);
 }
 
+static void work_state_queries(void) {
+    float resources[63] = {0};
+    ps2_object_master_t trained = {.build_time = 20};
+    ps2_object_master_t master = {.build_time = 40};
+    const ps2_object_master_t *masters[1] = {&trained};
+    ps2_object_player_t player = {.master = masters, .master_count = 1,
+        .resources = resources, .resource_count = 63};
+    ps2_object_action_list_t regular = {0}, research = {0}, production = {0};
+    ps2_object_t building = {.owner = &player, .master = &master,
+        .fCC = &regular, .f12C = &research, .f14C = &production};
+    ps2_action_state_t action = {.owner = &building, .kind = 0x66,
+        .f0C = 6, .make_f60 = 0, .make_f58 = 30};
+    ps2_action_node_t node = {.action = &action};
+    int16_t kind = -8, id = -9, pct = -10;
+    uint8_t flag = 9;
+    assert(ps2_func_26EC90(&building, &kind, &id, &pct, &flag, 7) == 0 &&
+           kind == 0 && id == -1 && pct == 0 && flag == 9);
+    regular.head = &node;
+    assert(ps2_func_26EC90(&building, &kind, &id, &pct, &flag, 0) == 1 &&
+           kind == 0x66 && id == 0 && pct == 150 && flag == 9);
+    action.make_f58 = 7000;
+    assert(ps2_func_35E400(&action, &id, &pct) == 1 && pct == -30536);
+    action.f0C = 10;
+    assert(ps2_func_35E400(&action, &id, &pct) == 1 && pct == 100);
+    action.f0C = 6;
+    action.kind = 0x7C;
+    float timer = 15;
+    memcpy(&action.f2C, &timer, sizeof timer);
+    assert(ps2_func_26EC90(&building, &kind, &id, &pct, &flag, 0) == 1 &&
+           kind == 0x7C && id == -1 && pct == 37 && flag == 9);
+    action.kind = 0x7D;
+    assert(ps2_func_2794A0(&building, &kind, &id, &pct) == 1 && pct == 37);
+    action.kind = 0x7B;
+    resources[62] = 20;
+    timer = 5;
+    memcpy(&action.f2C, &timer, sizeof timer);
+    assert(ps2_func_2794A0(&building, &kind, &id, &pct) == 1 && pct == 75);
+    player.resource_f00 = 1;
+    ps2_object_production_t queued = {.id = 8, .count = 1};
+    building.f150 = &queued;
+    building.f157 = 1;
+    assert(ps2_func_26EC90(&building, &kind, &id, &pct, &flag, 0) == 1 &&
+           kind == 0x66 && id == 8 && pct == 0 && flag == 0);
+    flag = 9;
+    action.kind = 0x67;
+    action.f0C = 1;
+    action.research_f58 = 22;
+    research.head = &node;
+    building.owner = NULL;
+    assert(ps2_func_26EC90(&building, &kind, &id, &pct, &flag, 0) == 1 &&
+           kind == 0x67 && id == 22 && pct == 100 && flag == 9);
+    action.f0C = 6;
+    pct = -10;
+    assert(ps2_func_3638E0(&action, &id, &pct) == -1 && id == 22 && pct == -10);
+}
+
 int main(void) {
+    work_state_queries();
     check_allocation();
     check_unit_order();
     check_target_dispatch();

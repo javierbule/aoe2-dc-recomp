@@ -6,10 +6,12 @@
  *   func_00239410  RGE scenario constructor (vptr 0x4DAFC0)
  * Field comments give the PS2 object offset. */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define PS2_SCN_PLAYERS 16
 #define PS2_SCN_TEXT 0xE0 /* func_00239E90 buffer size */
+enum { PS2_SCN_SCALE_X = 30, PS2_SCN_SCALE_Y = 15 }; /* 1C93C0 */
 
 /* Returns the localized string for an id, or NULL (gp-0x7640 vt+0x28). */
 typedef const char *(*ps2_string_lookup_t)(int32_t id);
@@ -326,6 +328,16 @@ typedef struct {
     int32_t *order;              /* +0x14 */
 } ps2_scn_triggers_t;
 
+/* Original 303640/302BE0/301970/300DE0 trigger block, little endian.
+ * Not a complete game save. Encoded data are caller-owned.
+ * Decode replaces a zero-initialized/owned destination only on success and
+ * reports the exact block length; trailing bytes belong to the enclosing file.
+ * Failure leaves destination, output pointer/size and consumed unchanged. */
+int ps2_scn_triggers_encode(const ps2_scn_triggers_t *s, uint8_t **data, size_t *size);
+int ps2_scn_triggers_decode(const uint8_t *data, size_t size,
+                             ps2_scn_triggers_t *out, size_t *consumed);
+void ps2_scn_triggers_release(ps2_scn_triggers_t *s);
+
 typedef struct {
     int32_t next_object_id;      /* sp+0xC4 -> world+0x88 */
     ps2_scenario_t scenario;     /* world+0x74, vt+0x90 */
@@ -340,8 +352,9 @@ typedef struct {
 /* TRIBE func_00314710 -> RGE func_00332450 + func_003033E0. version_word is
  * the 4 bytes func_3322F0 read; world_players stands for world+0x50 and
  * player_slot for a2+0x270 (NULL = identity). Consumes the fd up to the
- * trigger block and closes it (func_226BF0). Returns 1 when the header was
- * read. Terrain geometry is rebuilt; engine object creation, full map
+ * trigger block and closes it (func_226BF0). Returns 1 when the world and
+ * trigger block were read; an invalid trigger block releases the partial world.
+ * Terrain geometry is rebuilt; engine object creation, full map
  * manager construction and game setup are not supplied. */
 int ps2_func_314710(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
                     int world_players, const char version_word[4],

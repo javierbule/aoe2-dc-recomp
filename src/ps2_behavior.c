@@ -239,6 +239,146 @@ int ps2_func_14C7F0(ps2_behavior_state_t *self, uint8_t mode, ps2_behavior_vt5C_
     return 1;
 }
 
+static void behavior_order_store(uint8_t *rec, const float pos[4], int16_t issuer,
+                                 int16_t order, int16_t target, int16_t word) {
+    memcpy(rec + 0, &issuer, 2);
+    memcpy(rec + 2, &order, 2);
+    memcpy(rec + 4, &word, 2);
+    memcpy(rec + 6, &target, 2);
+    memcpy(rec + 8, pos, 16);
+}
+
+int ps2_func_150920(ps2_behavior_state_t *self, const float pos[4], int16_t issuer,
+                    int16_t order, int16_t target, int32_t front, int16_t word) {
+    if(self == NULL || pos == NULL || (self->f31 != 0 && self->f3C == NULL))
+        return behavior_error("invalid func_150920 state/orders");
+    if(self->f33 == self->f31) {
+        int32_t capacity = self->f33 + 1;
+        uint8_t (*grown)[24] = malloc((size_t)capacity * sizeof(*grown));
+        if(grown == NULL)
+            return 0;
+        for(int32_t i = 0; i < self->f31; ++i)
+            memcpy(grown[i], self->f3C[i], 24);
+        free(self->f3C);
+        self->f3C = grown;
+        self->f33 = (uint8_t)capacity;
+    }
+    if(front == 0 || self->f31 == 0) {
+        behavior_order_store(self->f3C[self->f31], pos, issuer, order, target, word);
+    } else {
+        /* The original moves each record i to i+1 in ascending order, so
+         * every slot after index0 receives a copy of the first record. */
+        for(int32_t i = 0; i < self->f31; ++i)
+            memcpy(self->f3C[i + 1], self->f3C[i], 24);
+        behavior_order_store(self->f3C[0], pos, issuer, order, target, word);
+    }
+    ++self->f31;
+    return 1;
+}
+
+int ps2_func_149E30(ps2_behavior_state_t *self, int32_t value,
+                    ps2_behavior_owner_1AC_t owner_1AC) {
+    if(self == NULL || self->owner == NULL || self->owner->master == NULL)
+        return behavior_error("invalid func_149E30 state/owner");
+    self->f60[1] = self->f44[2];
+    if(value == 0 || self->f44[2] + 100 == self->f44[0] || self->f44[0] == 0x2C7) {
+        self->f60[0] = self->f44[0];
+        self->f44[0] = -1;
+        self->f44[1] = -1;
+        if(self->owner->master->unit_class != 0x12) {
+            self->f154 = self->owner->x;
+            self->f158 = self->owner->y;
+        }
+    }
+    if(owner_1AC == NULL)
+        return behavior_error("unbound func_149E30 owner vt+1AC");
+    if(owner_1AC(self->owner) < 0)
+        return -1;
+    self->f44[2] = -1;
+    return 1;
+}
+
+int ps2_func_14CAC0(ps2_behavior_state_t *self, uint8_t (*record)[24], int32_t index,
+                    ps2_behavior_vt5C_t vt5C) {
+    int16_t order, word;
+    int handled = 0;
+    if(self == NULL || record == NULL)
+        return behavior_error("invalid func_14CAC0 state/record");
+    memcpy(&order, record[0] + 2, 2);
+    memcpy(&word, record[0] + 4, 2);
+    switch(order) {
+    case 0x2C2:
+        ps2_func_14BCE0(self);
+        if(vt5C == NULL)
+            return behavior_error("func_14CAC0 vt+5C not bound");
+        if(vt5C(self, 1) < 0)
+            return -1;
+        handled = 1;
+        break;
+    case 0x2C7: case 0x2C4: case 0x2CB: case 0x2CC: case 0x2CF: case 0x2D0:
+    case 0x2D5: case 0x2D6: case 0x2D7:
+        break; /* original jump-table entries 14CE60/14CE80: no handler */
+    case 0x2D8:
+        self->f44[2] = 0x274;
+        self->f44[0] = 0x2D8;
+        handled = 1;
+        break;
+    default: {
+        char message[64];
+        if(order < 700 || order > 0x2DA)
+            break; /* outside the original jump table: result 0 */
+        snprintf(message, sizeof message, "func_14CAC0 order 0x%X subtype vt not ported",
+                 (unsigned)(uint16_t)order);
+        return behavior_error(message);
+    }
+    }
+    if(handled) {
+        if(order == 0x2C2) {
+            self->f44[0] = -1;
+            self->f44[1] = -1;
+        } else {
+            self->f44[0] = order;
+            self->f44[1] = word;
+        }
+    }
+    if(index >= 0 && index < self->f31 && self->f3C != NULL) {
+        /* The original shift copies +0..+0x13 only; +0x14 keeps its value. */
+        for(; index < self->f31 - 1; ++index)
+            memcpy(self->f3C[index], self->f3C[index + 1], 0x14);
+        --self->f31;
+    }
+    return 1;
+}
+
+int ps2_func_147A50(ps2_behavior_state_t *self, int16_t issuer, int16_t order,
+                    int16_t target, int32_t immediate, int32_t save, int16_t word,
+                    const float pos[4], ps2_behavior_vt5C_t vt5C) {
+    if(self == NULL || self->owner == NULL || pos == NULL)
+        return behavior_error("invalid func_147A50 state/owner");
+    if(self->owner->state >= 3)
+        return 0;
+    if(immediate == 0)
+        return ps2_func_150920(self, pos, issuer, order, target, save, word) < 0 ? -1 : 1;
+    if(save == 1) {
+        float current[4] = {self->f50[0], self->f50[1], self->f50[2], self->f5C};
+        if(ps2_func_150920(self, current, (int16_t)self->owner->id, self->f44[0],
+                           self->f44[3], 1, self->f44[1]) < 0)
+            return -1;
+    }
+    if(ps2_func_150920(self, pos, issuer, order, target, 1, word) < 0)
+        return -1;
+    if(order != 0x2D9) {
+        ps2_func_14BCE0(self);
+        if(vt5C == NULL)
+            return behavior_error("func_147A50 vt+5C not bound");
+        if(vt5C(self, 1) < 0)
+            return -1;
+    }
+    if(ps2_func_150F50(self, 0, vt5C) < 0)
+        return -1;
+    return ps2_func_14CAC0(self, self->f3C, 0, vt5C) < 0 ? -1 : 1;
+}
+
 int ps2_func_150F50(ps2_behavior_state_t *self, uint32_t value,
                     ps2_behavior_vt5C_t vt5C) {
     int32_t count, i;

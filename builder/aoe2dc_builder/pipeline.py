@@ -8,7 +8,7 @@ from . import media
 from .assets import export_cursors
 from .cdi import MSINFO_LBA, write_cdi
 from .iso9660 import IsoImage
-from .ps2disc import PS2Disc
+from .ps2disc import PS2Disc, REQUIRED
 
 PAYLOAD_FILES = ('1ST_READ.BIN', 'IP.BIN', 'PLM-LICENSE.TXT', 'KOS-LICENSE.TXT', 'KOS-AUTHORS.TXT')
 
@@ -48,11 +48,11 @@ def build(source, output, payload_dir=None, intros=True, log=print, progress=Non
         with PS2Disc(source) as disc:
             log('Disc: %s' % disc.check_supported())
             log('Extracting and verifying game data...')
-            steps = iter((0.08, 0.14, 0.25))
+            steps = iter(0.25 * (i + 1) / len(REQUIRED) for i in range(len(REQUIRED)))
             disc.extract_verified(work, lambda name: (log('  %s OK' % name),
                                                       progress(next(steps))))
-            files = {name: os.path.join(work, name)
-                     for name in ('AGE2.ELF', 'ALL_DATA.BIN', 'DATA.CAT')}
+            files = {name: os.path.join(work, name) for name, _ in REQUIRED.values()}
+            files['LANG/EN.ELF'] = files['AGE2.ELF']
 
             log('Exporting cursors...')
             pointer, cursors = export_cursors(files['ALL_DATA.BIN'])

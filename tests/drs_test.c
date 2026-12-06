@@ -31,6 +31,52 @@ static unsigned diff_pixels(const drs_bitmap_t *a, const drs_bitmap_t *b) {
     return d;
 }
 
+static void check_kind4(void) {
+    uint8_t blob[40] = {
+        0, 0, 0, 0, 1, 0, 4, 0,
+        1, 0, 1, 0, 24, 0, 1, 0,
+        5, 0, 2, 0, 254, 255, 253, 255
+    };
+    uint8_t atlas[1027] = {0}, pal[256][3] = {{0}};
+    drs_bitmap_t bm;
+    pal[16][2] = 255;
+    pal[32][0] = 255;
+    pal[33][1] = 255;
+    blob[24] = blob[32] = 16;
+    blob[33] = blob[38] = blob[39] = 33;
+    atlas[512] = 0x80;
+    atlas[513] = 0xE0;
+    atlas[514] = 0xF9;
+    atlas[1024] = 0xE0;
+    atlas[1025] = 0x98;
+    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+                          pal, DRS_TEAM_RED, &bm) == 0);
+    assert(bm.w == 5 && bm.h == 2 && bm.hx == -2 && bm.hy == -3);
+    const uint16_t expected[16] = {
+        0xFF00, 0xF00F, 0, 0xF0F0, 0, 0, 0, 0,
+        0, 0xFF00, 0xF0F0, 0xF00F, 0xF00F, 0, 0, 0
+    };
+    assert(bm.tex_w == 8 && bm.tex_h == 8 &&
+           memcmp(bm.pixels, expected, sizeof expected) == 0);
+    for(unsigned i = 16; i < 64; ++i)
+        assert(bm.pixels[i] == 0);
+    drs_bitmap_free(&bm);
+    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+                          pal, 0, &bm) == 0);
+    assert(bm.pixels[0] == 0xF00F && bm.pixels[1] == 0xF00F);
+    drs_bitmap_free(&bm);
+    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas - 1,
+                          pal, DRS_TEAM_RED, &bm) == -1);
+    assert(drs_decode_k4(blob, sizeof blob - 1, 0, atlas, sizeof atlas,
+                          pal, DRS_TEAM_RED, &bm) == -1);
+    assert(drs_decode_k4(blob, sizeof blob, 1, atlas, sizeof atlas,
+                          pal, DRS_TEAM_RED, &bm) == -1);
+    blob[8] = 255;
+    blob[9] = 3;
+    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+                          pal, DRS_TEAM_RED, &bm) == -1);
+}
+
 int main(int argc, char **argv) {
     FILE *f;
     drs_archive_t ar0, ar1, ar2;
@@ -40,6 +86,7 @@ int main(int argc, char **argv) {
     static const int32_t unit_ids[] = { 1484, 1473, 1048, 1038, 12, 2, 2089, 2079, 3634 };
     unsigned i;
 
+    check_kind4();
     if(argc < 2) {
         puts("drs_test: skipped (no ALL_DATA.BIN arg)");
         return 0;
@@ -106,6 +153,7 @@ int main(int argc, char **argv) {
     drs_close_archive(&ar1);
     drs_close_archive(&ar2);
     fclose(f);
-    puts("drs_test: OK (terrains 4.1k, buildings 4.2k, units kind=3 decoded & verified)");
+    puts("drs_test: OK (terrains 4.1k, buildings 4.2k, units kind3; "
+         "kind4 odd atlas columns, native LUT/team gates, transparency and bounds)");
     return 0;
 }

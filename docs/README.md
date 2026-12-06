@@ -6,7 +6,8 @@
 - [Development](DEVELOPMENT.md): directory policy, prerequisites, build steps,
   tests, tools and generated files. Use this for current commands and paths.
 - [Builder](../builder/README.md): Python environment, GUI/CLI, tests and
-  standalone application packaging for macOS and Windows.
+  standalone application packaging for macOS, Windows and Linux.
+- [Changelog](../CHANGELOG.md): main changes per release.
 
 ## Code map
 

@@ -17,7 +17,7 @@ typedef struct ps2_action_factory_view {
     int (*game_2FEAA0)(void *game, int32_t *map_size);
 } ps2_action_factory_view_t;
 
-/* Complete RGE and TRIBE action constructors (35 total). Return 1 on success,
+/* Complete RGE and TRIBE action constructors (36 total). Return 1 on success,
  * -1 on diagnosed invalid input or missing borrowed virtual/service. */
 int ps2_func_347DE0(ps2_action_state_t *self, ps2_object_t *owner,
                     ps2_object_t *target, const struct ps2_graphic *g64,
@@ -115,6 +115,8 @@ int ps2_func_360110(ps2_action_state_t *self, ps2_object_t *owner,
 int ps2_func_361370(ps2_action_state_t *self, ps2_object_t *owner,
                     const ps2_object_task_t *command, ps2_object_t *target,
                     const ps2_action_queue_view_t *view);
+int ps2_func_363410(ps2_action_state_t *self, ps2_object_t *owner,
+                    int16_t tech, int32_t value, const ps2_action_queue_view_t *view);
 int ps2_func_363A00(ps2_action_state_t *self, ps2_object_t *owner,
                     const ps2_object_task_t *command, ps2_object_t *target,
                     const ps2_action_queue_view_t *view);

@@ -49,6 +49,18 @@ typedef struct {
     size_t item_count;                 /* native physical pointer-table size */
 } ps2_path_cache_view_t;
 
+typedef struct ps2_path_cache_owned ps2_path_cache_owned_t;
+/* Builds one hierarchy per distinct terrain-cost profile. The map, costs and
+ * obstruction words remain borrowed and must outlive the cache. NULL on error. */
+ps2_path_cache_owned_t *ps2_path_cache_create(
+    const ps2_scn_map_t *map, ps2_obstruction_grid_t *obstructions,
+    const struct ps2_object_region_view *terrain);
+const ps2_path_cache_view_t *ps2_path_cache_view(const ps2_path_cache_owned_t *cache);
+/* Callback for the obstruction grid's changed hook (1EE700). */
+int ps2_path_cache_changed(void *context, int32_t x0, int32_t y0,
+                           int32_t x1, int32_t y1);
+void ps2_path_cache_release(ps2_path_cache_owned_t *cache);
+
 /* Complete original path-cost comparison/selection, not a grid constructor.
  * 1D20D0 accepts DIFFERENT full-word counts without reading arrays.
  * Equal counts compare float VALUES, unlike regional334F00's passability

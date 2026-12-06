@@ -361,15 +361,23 @@ int genie_parse_task_data(const uint8_t *buf, size_t size,
     return 0;
 }
 
-static void read_attrs(cur_t *c, genie_attr_t *dst, uint8_t *count) {
+static void read_attrs(cur_t *c, genie_attr_t *dst, uint8_t *count,
+                       const uint8_t **data, uint16_t *record_count) {
     uint16_t n = u16(c), i;
+    size_t start = c->o;
     *count = 0;
+    *data = NULL;
+    *record_count = 0;
     for(i = 0; i < n && !c->bad; ++i) {
         genie_attr_t a;
         a.type = s16(c);
         a.amount = s16(c);
         if(*count < 4)
             dst[(*count)++] = a;
+    }
+    if(!c->bad && n != 0) {
+        *data = c->b + start;
+        *record_count = n;
     }
 }
 
@@ -532,8 +540,10 @@ static void parse_unit(cur_t *c, genie_unit_t *u) {
     }
     if(u->type >= 50) {
         u->base_armor = u8(c);
-        read_attrs(c, u->attacks, &u->attack_count);
-        read_attrs(c, u->armours, &u->armour_count);
+        read_attrs(c, u->attacks, &u->attack_count,
+                   &u->attack_data, &u->attack_record_count);
+        read_attrs(c, u->armours, &u->armour_count,
+                   &u->armour_data, &u->armour_record_count);
         u->fF6 = s16(c);
         u->range = f32(c);
         u->blast_radius = f32(c);
@@ -549,7 +559,10 @@ static void parse_unit(cur_t *c, genie_unit_t *u) {
         u->min_range = f32(c);
         u->accuracy_dispersion = f32(c);
         u->attack_graphic = s16(c);
-        skip(c, 4 + 8);
+        u->displayed_melee_armour = s16(c);
+        u->displayed_attack = s16(c);
+        u->displayed_range = f32(c);
+        u->displayed_reload = f32(c);
     }
     if(u->type == GENIE_UNIT_PROJECTILE) {
         skip(c, 1);
@@ -564,18 +577,21 @@ static void parse_unit(cur_t *c, genie_unit_t *u) {
             u->costs[i].type = s16(c);
             u->costs[i].amount = s16(c);
             u->cost_mode[i] = u8(c);
-            skip(c, 1);
+            u->cost_reserved[i] = u8(c);
         }
         u->train_time = s16(c);
         u->train_location = s16(c);
-        skip(c, 10);
+        u->f144 = u8(c);
+        skip(c, 9);
         u->f160 = u8(c);
-        skip(c, 4);
+        u->f164_id = (int32_t)u32(c);
         u->f148 = f32(c);
-        skip(c, 1 + 4 + 4 + 4);
+        u->max_projectiles = u8(c);
+        u->f14C = f32(c); u->f150 = f32(c); u->f154 = f32(c);
         u->f158 = (int32_t)u32(c);
         u->f15C = (int32_t)u32(c);
-        skip(c, 1 + 2);
+        skip(c, 1);
+        u->displayed_pierce_armour = s16(c);
     }
     if(u->type == 80) {
         u->construction_graphic = s16(c);
@@ -594,9 +610,13 @@ static void parse_unit(cur_t *c, genie_unit_t *u) {
         }
         u->building_f1A0 = s16(c);
         u->building_f1A2 = s16(c);
-        skip(c, 2);
+        u->building_f1A4_id = s16(c);
         u->building_sound_id = s16(c);
-        skip(c, 1 + 8 + 2 + 6);
+        u->building_f1A8 = u8(c);
+        u->building_f1AC = f32(c);
+        skip(c, 4 + 2);
+        for(i = 0; i < 6; ++i)
+            u->building_f1B2[i] = u8(c);
     }
     u->present = (uint8_t)!c->bad;
 }

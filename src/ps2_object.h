@@ -35,9 +35,11 @@ struct ps2_action_node;
 struct ps2_action_queue_view;
 struct ps2_action_state;
 struct ps2_tribe_resource_view;
+struct ps2_technology_view;
 struct ps2_group_view;
 struct ps2_object_destruction_view;
 struct ps2_object_master_methods;
+struct ps2_technology_attack;
 struct ps2_object_point_query_view;
 struct ps2_terrain_placement;
 struct ps2_terrain_update_view;
@@ -66,6 +68,7 @@ typedef struct {
     /* TRIBE-only vt+0x158 (2E1870); the RGE player table has no such slot. */
     int (*notify_location)(ps2_object_player_t *self, int32_t event, int32_t a2,
                            int32_t a3, int32_t value, int32_t t1, float x, float y);
+    int (*upgrade)(ps2_object_player_t *self, int16_t from_id, int16_t to_id); /* vt+0xA0 */
 } ps2_object_player_vtable_t;
 
 /* RGE vt+58 really is the empty 137E90 body. Never use it for TRIBE,
@@ -289,8 +292,25 @@ int ps2_func_13B6F0(const ps2_object_t *self, int32_t player);
 /* Original building override, including BOTH live player vt+24 calls.
  * Never substitute13B6F0 for this method. Returns0/1 or diagnosed-1. */
 int ps2_func_271500(const ps2_object_t *self, int32_t player);
+/* 270F80's draw gate only: untouched state0 foundations require BOTH
+ * player vt+24 alliance queries. Other states/progress bypass the queries.
+ * Does not flush deferred terrain or invoke base264450. 0/1 or diagnosed-1. */
+int ps2_object_building_draw_visible(const ps2_object_t *self,
+                                     const ps2_object_player_t *current);
 
 typedef struct {
+    const ps2_object_color_t *color;
+    uint8_t sprite, selection, clear_queue_mask, visibility;
+} ps2_object_draw_plan_t;
+
+/* 1D1150's per-object dispatch/color decisions, not tile traversal or its
+ * 326A80 queue-range changes. tile_visibility is the unmodified tile byte.
+ * Returns1 or diagnosed-1, leaving output unchanged on error. */
+int ps2_object_draw_plan(const ps2_object_t *self,
+                          const ps2_object_player_t *current,
+                          uint8_t tile_visibility, ps2_object_draw_plan_t *out);
+
+typedef struct ps2_object_damage_graphic {
     const struct ps2_graphic *graphic; /* loaded reference, never its archive id */
     int16_t graphic_id;                /* serialized lookup key only */
     uint8_t f04, f05, padding06[2];    /* original remaining bytes of stride8 */
@@ -472,6 +492,17 @@ struct ps2_object_master {
     float f130;                 /* +0x130, missile gravity gate */
     float f1AC;                 /* +0x1AC, type80 garrison heal rate */
     uint8_t f1B2[6];            /* +0x1B2..+0x1B7, kind0x7A per-resource flags (==1) */
+    struct ps2_technology_attack *attacks, *armor; /* +F0/+EC, table-owned */
+    int16_t attack_count, armor_count; /* +F4/+EA */
+    size_t attack_capacity, armor_capacity;
+    uint8_t native_attributes, dynamic_attributes;
+    int16_t f11C, f11E, f142;
+    float f120, f124, f128, f14C, f150, f154;
+    uint8_t f144, f145, cost_reserved[3];
+    const struct ps2_graphic *f164, *construction_graphic;
+    int32_t f164_id;
+    const ps2_sound_t *f1A4, *building_sound;
+    int16_t f1A4_id;
     const genie_unit_t *genie_def; /* DC: borrowed owner unit_definitions slot for attacks/armours */
 };
 
@@ -561,7 +592,7 @@ int ps2_func_1E0340(const ps2_object_t *self, float base, float factor,
 int ps2_func_1E3650(ps2_object_t *self, const struct ps2_object_graphic_view *view);
 int ps2_func_1E3690(ps2_object_t *self, const struct ps2_object_graphic_view *view);
 
-typedef struct {
+typedef struct ps2_object_master_table {
     ps2_object_master_t entries[PS2_OBJECT_MASTER_LIMIT];
     const ps2_object_master_t *master[PS2_OBJECT_MASTER_LIMIT];
     unsigned present;
@@ -569,6 +600,8 @@ typedef struct {
      * per-master pointers/flag41. Shared clones must not outlive this owner. */
     ps2_object_damage_graphic_t *damage_storage;
     size_t damage_storage_count;
+    struct ps2_technology_attack *attribute_storage;
+    size_t attribute_storage_count;
 } ps2_object_master_table_t;
 
 /* Loads complete base/type20/type25/type30/type40 metadata and ported higher fields
@@ -586,6 +619,12 @@ typedef struct {
 int ps2_object_master_table_load(ps2_object_master_table_t *table,
                                  const uint8_t *buf, size_t size);
 void ps2_object_master_table_release(ps2_object_master_table_t *table);
+/* Original per-master clone dispatch for201FC0's non-Gaia branch.
+ * Owns independent entries/damage/attributes; loaded references and immutable
+ * archive metadata remain borrowed. Initialize the destination to zero.
+ * 0 = success, -1 = diagnosed error; failed construction leaves it unchanged. */
+int ps2_object_master_table_clone(ps2_object_master_table_t *table,
+                                  const ps2_object_master_table_t *source);
 /* Resolve genuine loaded base/type30/type40 references; NULL banks explicitly unbind.
  * Out-of-range IDs in supplied banks are errors, never ID-to-pointer casts.
  * Does not bind a method table or install a class. */
@@ -602,8 +641,8 @@ int ps2_object_master_bind_tasks(ps2_object_master_t *master,
 typedef struct {
     genie_civ_t info;
     float *resources;
-    /* Parsed Genie definitions indexed by unit id. damage_data borrows from
-     * unit_data, which remains owned until this civilization is released. */
+    /* Parsed Genie definitions indexed by unit id. Damage/attack/armour
+     * spans borrow unit_data, owned until this civilization is released. */
     uint8_t *unit_data;
     size_t unit_data_size;
     genie_unit_t *unit_definitions;
@@ -648,7 +687,9 @@ struct ps2_object_player {
     float *resources;                   /* player+0xBAC */
     int32_t resource_f00;               /* player+0x00, gates +0x4C bookkeeping */
     int32_t motion_f04, motion_f08, motion_f0C; /* player+04/+08/+0C, search gates/count */
+    float resource_f3C[4];              /* player+3C..48, reserved command costs */
     float resource_f4C[4], resource_f5C[4]; /* player+0x4C/+0x5C */
+    struct ps2_technology_view *technology; /* borrowed native player+1B34 */
     int32_t number;                     /* player+0xBA0 */
     uint32_t fog_explored_mask, fog_visible_mask; /* player+0xC24/+0xC28 */
     struct ps2_visibility *visibility;  /* player+0xB94, borrowed native view */
@@ -698,6 +739,19 @@ int ps2_func_278590(ps2_object_t *self, const ps2_object_diplomacy_view_t *view,
                     int32_t player, uint8_t stance);
 int ps2_func_26F910(ps2_object_t *self, const ps2_object_diplomacy_view_t *view,
                     int32_t player, uint8_t stance);
+
+typedef struct {
+    const float *minimum_health_fraction; /* actual global4E295C */
+    int (*capacity)(ps2_object_t *self, int32_t *result); /* actual object vt+E0 */
+} ps2_object_garrison_query_view_t;
+
+/* Original278990 garrison query. Same owner or exactly allied=1 with
+ * reciprocal allies; selected master is a full-word index, not a player.
+ * Class20 queries task(3,20), ordinary buildings task(3,3), then
+ * the actual capacity result's low byte must be exactly1. */
+int ps2_func_278990(ps2_object_t *self, ps2_object_player_t *current,
+                    int32_t master_id, int32_t allied,
+                    const ps2_object_garrison_query_view_t *view);
 
 /* Complete2030D0/203120 search-attempt gate/count bodies used by1E0500.
  * The +08 comparison is signed and strictly less than the full-word
@@ -860,6 +914,17 @@ int ps2_func_367FA0(ps2_object_t *self, const ps2_object_graphic_view_t *view,
 void ps2_func_1D0350(int16_t scale_x, int16_t scale_y, float x, float y, float z,
                      int16_t *screen_x, int16_t *screen_y,
                      int32_t offset_x, int32_t offset_y);
+typedef struct {
+    int32_t sprite_x, sprite_y, ground_x, ground_y;
+} ps2_object_screen_anchors_t;
+/* Native composition of 266D20 signed16 offsets, 31F8C0's signed16 tile
+ * anchor and 264450's full-word sums (1829F0 narrows them when drawing lists).
+ * Recomputes offsets for the manual live spawn;
+ * does not mutate position/elevation or implement the full draw virtual.
+ * 1=completed, -1=diagnosed invalid map/position/output. */
+int ps2_object_screen_anchors(const ps2_object_t *self, const ps2_scn_map_t *map,
+                              int32_t origin_x, int32_t origin_y,
+                              ps2_object_screen_anchors_t *out);
 typedef struct {
     int16_t points[12][2];
     uint8_t count, color;
@@ -1314,6 +1379,15 @@ int ps2_func_13AB90(ps2_object_t *self, ps2_object_player_t *owner,
  * 2E00D0 limit vt+358 plus game vt+48(0xDAC8, number). */
 int ps2_func_274970(ps2_object_t *self, ps2_object_player_t *owner,
                     const ps2_object_owner_change_view_t *view);
+/* Original2E01E0 affordability checks all slots, including unpaid ones,
+ * optional building f1A0 and population11/4/32/80. Failure starts atFFFF.
+ * Pending flags independently subtract player3C and4C for currencies0..3.
+ * 2E03F0 forwards NULL/skip_population/0/0, then directly debits paid slots
+ * of the original master, not the alternate. Neither aggregates repeated
+ * currencies. 1=affordable/paid,0=original refusal,-1=diagnosed binding error. */
+int ps2_func_2E01E0(const ps2_object_player_t *, int16_t, float,
+                   uint16_t *, uint32_t, uint32_t, uint32_t);
+int ps2_func_2E03F0(ps2_object_player_t *, int16_t, float, uint32_t);
 /* Original TRIBE player helpers. 2E04D0 refunds the three cost slots of a
  * type>=0x46 master (signed id>=0 with nonzero mode) into resources; lower
  * types do nothing. 2E6C60 stores minus the storage amounts of id4 (0 for a
@@ -1324,11 +1398,29 @@ int ps2_func_2E6C60(const ps2_object_player_t *self, int32_t id, float *out);
 /* Original building production queue release26FF60: only when f157==0,
  * frees a non-NULL f150 (native free), clears it and sets f156=0. */
 void ps2_func_26FF60(ps2_object_t *self);
+/* Original building research entry26FC20: allocate366B70, construct363410,
+ * clear f12C via138D10 and insert/begin139430. Returns original0 on pool
+ * exhaustion,1 after submission, or -1 on a diagnosed native binding error. */
+int ps2_func_26FC20(ps2_object_t *self, int16_t tech, int32_t notification,
+                    const struct ps2_action_queue_view *view);
+/* Original building/creatable work-state hierarchy. Only an admitted
+ * production branch in26EC90 clears the optional flag; mode is unused. */
+int ps2_func_270900(ps2_object_t *, int16_t *, int16_t *);
+int ps2_func_2794A0(ps2_object_t *, int16_t *, int16_t *, int16_t *);
+int ps2_func_26EC90(ps2_object_t *, int16_t *, int16_t *, int16_t *,
+                   uint8_t *, int32_t);
 typedef struct ps2_object_production_cancel_view {
     const struct ps2_action_queue_view *queue;      /* 138D10 on f14C */
     void *game;                                     /* gp-7640 */
     int (*game_notify)(void *game, int32_t message, int32_t player, int32_t value); /* vt+44 */
 } ps2_object_production_cancel_view_t;
+/* Original26FCC0: cap total15, reduce quantity until2E03F0 pays, reserve
+ * quantity*-storage4 through owner7C(mode0), grow15 and merge only the last
+ * matching entry. Full queue uses shared game84 view (queue field unused).
+ * Full-word quantity is preserved until native short/byte stores.
+ * 1=queued,0=original refusal/full,-1=diagnosed error without invented rollback. */
+int ps2_func_26FCC0(ps2_object_t *, int16_t, int32_t,
+                   const ps2_object_production_cancel_view_t *);
 /* Original building production cancel270530: for each of f157 queue
  * entries, count x2E04D0 refunds and owner vt+7C(0x50, count*-2E6C60, 0);
  * pending research f154!=-1 sends game vt+44(0x7D, number, f154) and
@@ -1534,6 +1626,11 @@ ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type);
 /* Native result: 0 = released (or NULL), -1 = invalid/missing native service.
  * Unlike the original, foreign pointers and double releases are diagnosed. */
 int ps2_func_367470(ps2_object_pool_t *pool, ps2_object_t *object);
+/* Complete the same native bookkeeping after a successful typed destructor,
+ * without calling the vtable destructor again. 0/-1, including normal-pool
+ * fallback slots for type10. Does not destroy object-owned state. */
+int ps2_object_pool_release_destroyed(ps2_object_pool_t *pool,
+                                      ps2_object_t *object);
 
 /* Master factories for pool types 20 and 80. Require a fully ported native
  * vt+0x0C initializer; an absent one fails without consuming a pool slot. */
@@ -1575,6 +1672,10 @@ struct ps2_object_registry {
 void ps2_object_registry_init(ps2_object_registry_t *registry);
 /* Negative/out-of-range IDs are ordinary lookup misses, as in the original. */
 ps2_object_t *ps2_func_332E60(const ps2_object_registry_t *registry, int32_t id);
+/* Original314550 scans the named player's private master task list.
+ * Query fields use low8 bits; stored f06/f08 remain signed16. */
+int ps2_func_314550(const ps2_object_registry_t *world, int32_t player,
+                    int32_t master_id, uint32_t kind, uint32_t work);
 /* Selects an ID, without registering/reserving an object in its slot.
  * On exhaustion the original returns capacity (out of range); DC diagnoses
  * the failure and returns -1, preserving the original cursor update. */
@@ -1633,6 +1734,10 @@ int ps2_func_207C30(ps2_object_player_t *self, int32_t id, int32_t amount);
  * Reassignment requires the owner's actual native virtual methods. */
 int ps2_func_2077B0(ps2_object_player_t *self, ps2_object_t *object,
                     uint8_t flag1, uint8_t flag4);
+/* True when an add result of -1 is 1EBAA0's original full-list skip (the
+ * object stays registered in the world with player_index -1), not an error. */
+int ps2_object_player_add_skipped(const ps2_object_player_t *self, int index,
+                                  uint8_t flag1, uint8_t flag4);
 int ps2_func_207890(ps2_object_player_t *self, ps2_object_t *object,
                     uint8_t flag1, uint8_t flag4, int16_t index);
 int ps2_func_332F60(ps2_object_registry_t *self, ps2_object_t *object);
@@ -1644,6 +1749,9 @@ extern const ps2_object_registry_vtable_t ps2_rge_object_registry_vtable;
 /* RGE vt+0x7C, not the TRIBE override: 1 = updated, 0 = original id skip,
  * -1 = invalid native storage. mode is ignored by the base implementation. */
 int ps2_func_204160(ps2_object_player_t *self, int16_t id, float amount, uint32_t mode);
+/* Original dead-unit reservation: non-gaia players (player+0xBA0 != 0) stop
+ * at 50 live reservations (+0x1B2E); 1 = reserved, 0 = refused. */
+int ps2_func_208260(ps2_object_player_t *self);
 /* Original reservation release, with signed16 wrapping and no zero clamp. */
 int ps2_func_2082A0(ps2_object_player_t *self);
 /* Original class-selected resource37/40 count, written directly rather

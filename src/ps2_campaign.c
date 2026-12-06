@@ -1,5 +1,6 @@
 #include "ps2_campaign.h"
 #include "ps2_scenario.h"
+#include "ps2_ui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,6 +212,18 @@ int ps2_memfile_tell(int slot) {
     if(slot < 0 || slot >= PS2_MEMFILE_SLOTS || g_mem_base[slot] == NULL)
         return -1;
     return (int)g_mem_pos[slot];
+}
+
+int ps2_memfile_view(int slot, const uint8_t **data, size_t *size) {
+    if(slot < 0 || slot >= PS2_MEMFILE_SLOTS || g_mem_base[slot] == NULL ||
+       g_mem_flag_b[slot] != 0 || g_mem_pos[slot] > g_mem_size[slot] ||
+       data == NULL || size == NULL) {
+        fprintf(stderr, "ps2 memfile: cannot view uncompressed slot %d\n", slot);
+        return -1;
+    }
+    *data = g_mem_base[slot] + g_mem_pos[slot];
+    *size = g_mem_size[slot] - g_mem_pos[slot];
+    return 0;
 }
 
 int ps2_func_226BF0(int fd) {
@@ -508,19 +521,26 @@ int ps2_campaign_find_tutorial(const ps2_campaign_info_t *infos, int count) {
 typedef struct {
     ps2_scn_world_t *world;
     const char *version; /* the word func_3322F0 passes as a3 */
+    const int32_t *player_slot;
     int loaded;
 } try_ctx_t;
+
+static const char *campaign_lookup(int32_t id) {
+    return id < 0 ? "" : ps2_ui_string((unsigned)id);
+}
 
 static int try_body(void *self, int fd, int arg) {
     try_ctx_t *ctx = self;
     (void)arg;
-    /* vt+0x50 = TRIBE func_314710; a2+0x270 player slots: identity (DC). */
-    ctx->loaded = ps2_func_314710(ctx->world, fd, NULL, PS2_SCN_MAX_PLAYERS, ctx->version, NULL);
+    /* vt+0x50 = TRIBE func_314710; a2+0x270 maps target to source players. */
+    ctx->loaded = ps2_func_314710(ctx->world, fd, ctx->player_slot, PS2_SCN_MAX_PLAYERS,
+                                  ctx->version, campaign_lookup);
     return ctx->loaded;
 }
 
 static ps2_scn_world_t *load_scenario(ps2_campaign_record_t *rec, int index,
-                                     char version[5], char *msg, size_t msg_size) {
+                                     const int32_t *player_slot, char version[5],
+                                     char *msg, size_t msg_size) {
     try_ctx_t ctx;
     version[0] = '\0';
     if(msg == NULL || msg_size == 0) {
@@ -533,6 +553,7 @@ static ps2_scn_world_t *load_scenario(ps2_campaign_record_t *rec, int index,
     }
     ctx.world = calloc(1, sizeof(*ctx.world));
     ctx.version = version;
+    ctx.player_slot = player_slot;
     ctx.loaded = 0;
     if(ctx.world == NULL) {
         snprintf(msg, msg_size, "Sin memoria");
@@ -558,7 +579,7 @@ static ps2_scn_world_t *load_scenario(ps2_campaign_record_t *rec, int index,
 int ps2_campaign_try_scenario(ps2_campaign_record_t *rec, int index,
                               char *msg, size_t msg_size) {
     char version[5];
-    ps2_scn_world_t *world = load_scenario(rec, index, version, msg, msg_size);
+    ps2_scn_world_t *world = load_scenario(rec, index, NULL, version, msg, msg_size);
     int units = 0, i;
     if(world == NULL)
         return 0;
@@ -588,11 +609,11 @@ void ps2_campaign_session_release(ps2_campaign_session_t *session) {
     free(session);
 }
 
-ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
-                                                  int index,
-                                                  const ps2_los_tables_t *los_tables,
-                                                  char *msg, size_t msg_size) {
+ps2_campaign_session_t *ps2_campaign_session_load_mapped(
+    ps2_campaign_record_t *rec, int index, const ps2_los_tables_t *los_tables,
+    const int32_t player_slot[PS2_SCN_MAX_PLAYERS], char *msg, size_t msg_size) {
     ps2_campaign_session_t *session;
+    int player_setup_pending = 0;
     if(msg == NULL || msg_size == 0) {
         fprintf(stderr, "ps2 campaign: missing native session status output\n");
         return NULL;
@@ -602,13 +623,28 @@ ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
         fprintf(stderr, "ps2 campaign: missing native session LOS tables\n");
         return NULL;
     }
+    if(player_slot != NULL) {
+        uint16_t used = 0;
+        for(int i = 0; i < PS2_SCN_MAX_PLAYERS; ++i) {
+            int32_t source = player_slot[i];
+            if(source < 0 || source >= PS2_SCN_MAX_PLAYERS ||
+               (i == 0 && source != 0) || (used & (1u << source)) != 0) {
+                snprintf(msg, msg_size, "Mapa de jugadores nativos sin resolver");
+                fprintf(stderr, "ps2 campaign: player map is not a Gaia-preserving permutation\n");
+                return NULL;
+            }
+            used |= (uint16_t)(1u << source);
+            player_setup_pending |= source != i;
+        }
+    }
     session = calloc(1, sizeof(*session));
     if(session == NULL) {
         snprintf(msg, msg_size, "Sin memoria para recursos nativos");
         fprintf(stderr, "ps2 campaign: native session allocation failed\n");
         return NULL;
     }
-    session->world = load_scenario(rec, index, session->version, msg, msg_size);
+    session->player_setup_pending = player_setup_pending;
+    session->world = load_scenario(rec, index, player_slot, session->version, msg, msg_size);
     if(session->world == NULL)
         goto fail;
     if(session->world->player_count < 1 ||
@@ -618,6 +654,7 @@ ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
     }
     for(int i = 0; i < PS2_SCN_MAX_PLAYERS; ++i) {
         const ps2_scn_player_t *player = &session->world->player[i];
+        int32_t source = player_slot != NULL ? player_slot[i] : i;
         int32_t civ;
         if(player->unit_count < 0 ||
            (unsigned)player->unit_count > UINT32_MAX - session->unit_count) {
@@ -625,9 +662,9 @@ ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
             goto fail;
         }
         session->unit_count += (unsigned)player->unit_count;
-        if(i != 0 && (!player->present || session->world->scenario.f19B0[i - 1] == 0))
+        if(i != 0 && (!player->present || session->world->scenario.f19B0[source - 1] == 0))
             continue;
-        civ = i == 0 ? 0 : session->world->scenario.f1970[i - 1];
+        civ = i == 0 ? 0 : session->world->scenario.f1970[source - 1];
         if(civ < 0 || (uint32_t)civ >= GENIE_CIV_COUNT) {
             snprintf(msg, msg_size, "Civilizacion %ld del jugador %d sin resolver",
                      (long)civ, i);
@@ -688,4 +725,11 @@ fail:
     fprintf(stderr, "ps2 campaign: native session: %s\n", msg);
     ps2_campaign_session_release(session);
     return NULL;
+}
+
+ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
+                                                  int index,
+                                                  const ps2_los_tables_t *los_tables,
+                                                  char *msg, size_t msg_size) {
+    return ps2_campaign_session_load_mapped(rec, index, los_tables, NULL, msg, msg_size);
 }

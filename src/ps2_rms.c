@@ -689,9 +689,14 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     if(msg == NULL || msg_size == 0 || los_tables == NULL || cfg == NULL)
         return NULL;
 
+    if(cfg->player_count < 2 || cfg->player_count > 4) {
+        snprintf(msg, msg_size, "Numero de jugadores RMS fuera de rango (2..4): %d",
+                 cfg->player_count);
+        return NULL;
+    }
     map_idx = (cfg->map_index >= 0 && cfg->map_index < 14) ? cfg->map_index : 0;
     size = (cfg->map_size >= 64 && cfg->map_size <= 144) ? cfg->map_size : 96;
-    pcount = (cfg->player_count >= 2 && cfg->player_count <= 4) ? cfg->player_count : 2;
+    pcount = cfg->player_count;
     pciv = (cfg->player_civ >= 1 && cfg->player_civ < (int)GENIE_CIV_COUNT) ? cfg->player_civ : 1;
     aciv = (cfg->ai_civ >= 1 && cfg->ai_civ < (int)GENIE_CIV_COUNT) ? cfg->ai_civ : 2;
 
@@ -707,6 +712,7 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         snprintf(msg, msg_size, "Sin memoria RMS");
         return NULL;
     }
+    session->all_techs = cfg->all_techs;
     session->world = calloc(1, sizeof *session->world);
     if(session->world == NULL) {
         free(ebuf);
@@ -770,6 +776,10 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     populate_forest_trees(&ctx);
     ensure_starting_core_units(&ctx);
     ps2_scn_map_rebuild_geometry(&session->world->map);
+
+    /* scenario+0x08 enables the 3319E0 conquest check; random maps end by
+     * conquest in every victory mode the port simulates. */
+    session->world->scenario.f0008 = 1;
 
     /* Configure scenario player slots & resources (0=Gaia, 1=Human, 2..=AI). */
     for(p = 0; p < session->world->player_count; ++p) {

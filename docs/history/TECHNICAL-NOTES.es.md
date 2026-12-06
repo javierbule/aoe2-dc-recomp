@@ -18,7 +18,7 @@ controles de mando/raton en [dc_live_play.c](../../src/dc_live_play.c).
 Las intros, la navegacion y la presentacion usan adaptadores nativos y recursos
 del disco. Como personalizacion solicitada, el bootstrap muestra debajo del
 logo SEGA el credito "Desarrollado por @JavierBule" junto a la foto facilitada
-y debajo "Age of Empires II" y "Beta 0.1.0", mediante `assets/boot-credit.png` (no versionado: es la foto del autor y
+y debajo "Age of Empires II" y "Beta 0.1.1", mediante `assets/boot-credit.png` (no versionado: es la foto del autor y
 solo existe en su copia local). No modifica el logo SEGA.
 La BIOS/emulador debe mostrar el logo de licencia;
 si omite el arranque BIOS, tambien omite esta imagen. El MR ocupa 7936 bytes

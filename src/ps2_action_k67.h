@@ -49,13 +49,21 @@ typedef struct ps2_action_k67_view {
     int (*object_vt58)(ps2_object_t *self, ps2_object_player_t *player);
     int (*object_vt214)(ps2_object_t *self);
     int (*object_vt98)(ps2_object_t *self, float amount);
+    int (*func_2D3EA0)(ps2_object_player_t *player, int16_t tech, int32_t charge,
+                        int16_t *failure, int16_t building);
+    const uint8_t *world_f31; /* actual application world+31 lifecycle gate */
 } ps2_action_k67_view_t;
 
-/* Complete original kind0x67 virtuals. 363680 (vt+30) returns1 in state1,
+/* Complete original kind0x67 virtuals. 363670 (vt+64) only stores low8 state.
+ * 363680 (vt+30) returns1 in state1,
  * 0 outside state6; state6 feeds 2D3790 the work (1000 with game+9C4, else
  * master+D4*world+AC scaled 0.75/0.5 by 332DA0 results3/4 when player+00)
  * and on completion notifies game/player/owner and sets state1 (returns1).
  * 363810 (vt+34) is the cancel body (always1). -1 = diagnosed error. */
+int ps2_func_363460(ps2_action_state_t *self, const ps2_action_k67_view_t *view);
+int ps2_func_363590(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_k67_view_t *view);
+int ps2_func_363670(ps2_action_state_t *self, int32_t state);
 int ps2_func_363680(ps2_action_state_t *self, const ps2_action_k67_view_t *view);
 int ps2_func_363810(ps2_action_state_t *self, const ps2_action_k67_view_t *view);
 

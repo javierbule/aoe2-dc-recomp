@@ -23,6 +23,160 @@ static int path_error(const char *message) {
     return -1;
 }
 
+struct ps2_path_cache_owned {
+    ps2_path_cache_view_t view;
+    ps2_path_grid_view_t **items;
+    const ps2_obstruction_grid_t *obstructions;
+};
+
+static void path_free_nodes(ps2_path_search_node_t *node) {
+    while(node != NULL) {
+        ps2_path_search_node_t *next = node->next;
+        free(node);
+        node = next;
+    }
+}
+
+static void path_grid_release(ps2_path_grid_view_t *grid) {
+    if(grid == NULL)
+        return;
+    path_free_nodes(grid->free_nodes);
+    path_free_nodes(grid->open_nodes);
+    path_free_nodes(grid->closed_nodes);
+    for(unsigned level = 0; level < 4; ++level) {
+        if(grid->levels[level].columns != NULL) {
+            free(grid->levels[level].columns[0]);
+            free((void *)grid->levels[level].columns);
+        }
+    }
+    free(grid);
+}
+
+void ps2_path_cache_release(ps2_path_cache_owned_t *cache) {
+    if(cache == NULL)
+        return;
+    for(int32_t i = 0; i < cache->view.count; ++i)
+        path_grid_release(cache->items[i]);
+    free(cache->items);
+    free(cache);
+}
+
+const ps2_path_cache_view_t *ps2_path_cache_view(const ps2_path_cache_owned_t *cache) {
+    return cache == NULL ? NULL : &cache->view;
+}
+
+static ps2_path_grid_view_t *path_grid_create(const ps2_scn_map_t *map,
+            const ps2_obstruction_grid_t *obstructions, const float *costs,
+            int32_t cost_count) {
+    ps2_path_grid_view_t *grid = calloc(1, sizeof(*grid));
+    int32_t columns = (map->width + 7) & ~7;
+    int32_t rows = (map->height + 7) & ~7;
+    if(grid == NULL) {
+        path_error("OOM allocating navigation hierarchy");
+        return NULL;
+    }
+    grid->costs = costs;
+    grid->cost_count = cost_count;
+    grid->cost_storage_count = (size_t)cost_count;
+    grid->source_map = map;
+    grid->width = map->width;
+    grid->height = map->height;
+    grid->last_x = map->width - 1;
+    grid->last_y = map->height - 1;
+    grid->initialization_last[0] = columns / 8 - 1;
+    grid->initialization_last[1] = rows / 8 - 1;
+    for(unsigned level = 0; level < 4; ++level) {
+        ps2_path_grid_level_t *part = &grid->levels[level];
+        size_t width = (size_t)columns >> level, height = (size_t)rows >> level;
+        uint8_t **pointers = calloc(width, sizeof(*pointers));
+        uint8_t *cells = calloc(width * height, 2);
+        if(pointers == NULL || cells == NULL) {
+            free(pointers);
+            free(cells);
+            path_error("OOM allocating navigation hierarchy cells");
+            path_grid_release(grid);
+            return NULL;
+        }
+        for(size_t x = 0; x < width; ++x)
+            pointers[x] = cells + x * height * 2;
+        part->columns = pointers;
+        part->column_count = width;
+        part->row_count = height;
+    }
+    if(ps2_func_1D2140(grid) < 0 ||
+       ps2_func_1D2320(grid, obstructions, 0, 0,
+                       map->width - 1, map->height - 1) < 0) {
+        path_grid_release(grid);
+        return NULL;
+    }
+    return grid;
+}
+
+ps2_path_cache_owned_t *ps2_path_cache_create(
+            const ps2_scn_map_t *map, ps2_obstruction_grid_t *obstructions,
+            const ps2_object_region_view_t *terrain) {
+    ps2_path_cache_owned_t *cache;
+    if(map == NULL || map->tiles == NULL || map->width < 1 || map->height < 1 ||
+       map->width > 200 || map->height > 200 || obstructions == NULL ||
+       obstructions->tiles == NULL || obstructions->width != map->width ||
+       obstructions->height != map->height ||
+       obstructions->tile_count < (size_t)map->width * (size_t)map->height ||
+       terrain == NULL || terrain->costs == NULL || terrain->cost_count <= 0 ||
+       terrain->cost_bank_count == 0 || terrain->cost_bank_count > INT32_MAX) {
+        path_error("invalid navigation cache inputs");
+        return NULL;
+    }
+    cache = calloc(1, sizeof(*cache));
+    if(cache == NULL) {
+        path_error("OOM allocating navigation cache");
+        return NULL;
+    }
+    cache->items = calloc(terrain->cost_bank_count, sizeof(*cache->items));
+    if(cache->items == NULL) {
+        path_error("OOM allocating navigation cache slots");
+        ps2_path_cache_release(cache);
+        return NULL;
+    }
+    cache->view.items = cache->items;
+    cache->view.item_count = terrain->cost_bank_count;
+    cache->view.terrain = terrain;
+    cache->obstructions = obstructions;
+    for(size_t bank = 0; bank < terrain->cost_bank_count; ++bank) {
+        ps2_path_grid_view_t *match = NULL;
+        const float *costs = terrain->costs[bank];
+        if(costs == NULL) {
+            path_error("missing navigation terrain cost bank");
+            ps2_path_cache_release(cache);
+            return NULL;
+        }
+        if(ps2_func_1D7BF0(&cache->view, costs, terrain->cost_count, &match) < 0) {
+            ps2_path_cache_release(cache);
+            return NULL;
+        }
+        if(match != NULL)
+            continue;
+        match = path_grid_create(map, obstructions, costs, terrain->cost_count);
+        if(match == NULL) {
+            ps2_path_cache_release(cache);
+            return NULL;
+        }
+        cache->items[cache->view.count++] = match;
+    }
+    return cache;
+}
+
+int ps2_path_cache_changed(void *context, int32_t x0, int32_t y0,
+                            int32_t x1, int32_t y1) {
+    ps2_path_cache_owned_t *cache = context;
+    if(cache == NULL)
+        return path_error("missing navigation cache update context");
+    for(int32_t i = 0; i < cache->view.count; ++i)
+        if(ps2_func_1D2320(cache->items[i], cache->obstructions,
+                            x0, y0, x1, y1) < 0)
+            return -1;
+    return 1;
+}
+
 static int32_t path_grid_shift(int32_t value, int32_t level) {
     uint32_t shift = (uint32_t)level & 31;
     return value >= 0 ? (int32_t)((uint32_t)value >> shift) :

@@ -72,6 +72,8 @@ void ps2_audio_music_stop(void);
 void ps2_audio_music_tick(uint32_t dt_ms, int master_volume);
 size_t ps2_audio_music_event_count(void);
 int ps2_audio_stream_start(uint16_t cue, int master_volume);
+/* SOUNDCD 1890 mode 0xC06 (SDSTR repeat bit 8 clear): narrative/credits. */
+int ps2_audio_stream_start_once(uint16_t cue, int master_volume);
 /* Fill frames of PCM16, interleaved when channels==2, including the stream loop.
  * out has space for frames*channels samples. On Dreamcast this runs during
  * prefill and on the decoder worker, never in the AICA callback. */

@@ -134,6 +134,11 @@ int ps2_func_1EE660(const ps2_obstruction_grid_t *self,
                     int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 int ps2_func_1EE700(ps2_obstruction_grid_t *self,
                     ps2_obstruction_changed_t changed, void *context);
+/* Original manager terrain-class refresh: replaces each tile word's low byte
+ * with table 392070[map terrain], keeping the obstruction bits above it.
+ * The original reads the map from manager+12B420; the native view passes it.
+ * 1=completed, -1=diagnosed mismatched/missing storage. */
+int ps2_func_1ED9B0(ps2_obstruction_grid_t *self, const ps2_scn_map_t *map);
 /* Original mask of the FIRST32 terrain costs using the table at392070.
  * Unordered costs are included, just like positive costs. The unused
  * manager argument is omitted. Returns0..7, or diagnosed-1 on short storage. */

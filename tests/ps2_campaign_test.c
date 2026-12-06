@@ -1,5 +1,6 @@
 #include "../src/genie_data.h"
 #include "../src/ps2_campaign.h"
+#include "../src/ps2_ui.h"
 #include "../src/ps2_object.h"
 #include "../src/ps2_action.h"
 #include "../src/ps2_scenario.h"
@@ -12,6 +13,7 @@
 #include "../src/ps2_visibility.h"
 #include "../src/ps2_sound.h"
 #include "../src/ps2_group.h"
+#include "../src/ps2_combat.h"
 
 #include <assert.h>
 #include <math.h>
@@ -29,6 +31,118 @@ static int file_reader(void *ctx, uint32_t lba, uint32_t count, void *dst) {
         return -1;
     memset((uint8_t *)dst + got, 0, want - got);
     return 0;
+}
+
+static void check_trigger_save_codec(void) {
+    /* 303640 -> 302BE0 -> 301970/300DE0, hand-encoded, not writer output. */
+    static const uint8_t fixture[252] = {
+        [0] = 0x9a, [1] = 0x99, [2] = 0x99, [3] = 0x99,
+        [4] = 0x99, [5] = 0x99, [6] = 0xf9, [7] = 0x3f,
+        [8] = 1, [9] = 1, [13] = 3, [17] = 1,
+        [18] = 0xff, [19] = 0xff, [20] = 0xff, [21] = 0xff,
+        [22] = 1, [23] = 0x12, [24] = 0x34, [25] = 0x56, [26] = 0x78,
+        [27] = 7, [31] = 1, [36] = 2, [40] = 'T',
+        [42] = 1, [46] = 3, [50] = 23, [70] = 2,
+        [146] = 2, [150] = 'M',
+        [156] = 0x78, [157] = 0x56, [158] = 0x34, [159] = 0x12,
+        [160] = 0xff, [161] = 0xff, [162] = 0xff, [163] = 0xff,
+        [168] = 1, [172] = 10, [176] = 16, [208] = 2
+    };
+    static const size_t truncated[] = {
+        0, 8, 12, 17, 31, 34, 41, 46, 54, 145, 150, 155,
+        163, 168, 176, 243, 248, 251
+    };
+    static const size_t bad_counts[] = {9, 31, 36, 42, 50, 70, 146, 152, 168, 176};
+    ps2_scn_triggers_t parsed = {0}, compatible = {0};
+    ps2_scn_trigger_t *t, *retained;
+    uint8_t damaged[sizeof fixture + 4], *encoded = NULL;
+    size_t used = 0, encoded_size = 0;
+    assert(ps2_scn_triggers_decode(fixture, sizeof fixture, &parsed, &used) == 0);
+    assert(used == sizeof fixture && parsed.version == 1.6);
+    assert(parsed.count == 1 && parsed.f04 == 1 && parsed.order[0] == 0);
+    t = &parsed.triggers[0];
+    assert(t->enabled == 3 && t->looping == 1 && t->f05 == 1);
+    assert(t->f10 == -1 && t->f08 == 0x78563412 && t->f38 == 7);
+    assert(t->description != NULL && t->description[0] == '\0');
+    assert(strcmp(t->name, "T") == 0);
+    assert(t->effect_count == 1 && t->effects[0].index == 0);
+    assert(t->effects[0].type == 3 && t->effects[0].param[4] == 2);
+    assert(strcmp(t->effects[0].text, "M") == 0 && t->effects[0].sound == NULL);
+    assert(t->effects[0].selected[0] == 0x12345678 && t->effects[0].selected[1] == -1);
+    assert(t->condition_count == 1 && t->conditions[0].type == 10);
+    assert(t->conditions[0].index == 0 && t->conditions[0].param[7] == 2);
+    assert(ps2_scn_triggers_encode(&parsed, &encoded, &encoded_size) == 0);
+    assert(encoded_size == sizeof fixture && memcmp(encoded, fixture, sizeof fixture) == 0);
+    retained = parsed.triggers;
+    for(size_t i = 0; i < sizeof truncated / sizeof truncated[0]; ++i) {
+        used = 12345;
+        assert(ps2_scn_triggers_decode(fixture, truncated[i], &parsed, &used) == -1);
+        assert(parsed.triggers == retained && used == 12345);
+        assert(strcmp(parsed.triggers[0].effects[0].text, "M") == 0);
+    }
+    for(size_t i = 0; i < sizeof bad_counts / sizeof bad_counts[0]; ++i) {
+        memcpy(damaged, fixture, sizeof fixture);
+        damaged[bad_counts[i]] = 0xff;
+        damaged[bad_counts[i] + 1] = 0xff;
+        damaged[bad_counts[i] + 2] = 0xff;
+        damaged[bad_counts[i] + 3] = 0x7f;
+        assert(ps2_scn_triggers_decode(damaged, sizeof fixture, &parsed, &used) == -1);
+        assert(parsed.triggers == retained);
+        memset(damaged + bad_counts[i], 0xff, 4);
+        /* Negative selected counts denote implicit targets, not a byte count. */
+        if(bad_counts[i] != 70) {
+            assert(ps2_scn_triggers_decode(damaged, sizeof fixture, &parsed, &used) == -1);
+            assert(parsed.triggers == retained);
+        }
+    }
+    for(size_t i = 0; i < 5; ++i) {
+        static const size_t bad_byte[] = {35, 41, 151, 164, 244};
+        memcpy(damaged, fixture, sizeof fixture);
+        damaged[bad_byte[i]] = 1;
+        assert(ps2_scn_triggers_decode(damaged, sizeof fixture, &parsed, &used) == -1);
+        assert(parsed.triggers == retained);
+    }
+    {
+        uint8_t *unchanged = encoded;
+        size_t unchanged_size = encoded_size;
+        int32_t *selected = t->effects[0].selected;
+        t->effects[0].selected = NULL;
+        assert(ps2_scn_triggers_encode(&parsed, &encoded, &encoded_size) == -1);
+        assert(encoded == unchanged && encoded_size == unchanged_size);
+        t->effects[0].selected = selected;
+    }
+    /* Reader retains original compatibility with extra/missing parameters. */
+    memcpy(damaged, fixture, 146);
+    damaged[50] = 24;
+    memset(damaged + 146, 0xab, 4);
+    memcpy(damaged + 150, fixture + 146, sizeof fixture - 146);
+    assert(ps2_scn_triggers_decode(damaged, sizeof damaged, &compatible, &used) == 0);
+    assert(used == sizeof damaged && compatible.triggers[0].effects[0].param[4] == 2);
+    free(encoded);
+    assert(ps2_scn_triggers_encode(&compatible, &encoded, &encoded_size) == 0);
+    assert(encoded_size == sizeof fixture && memcmp(encoded, fixture, sizeof fixture) == 0);
+    {
+        const uint8_t short_params[63] = {
+            [9] = 1, [13] = 1, [43] = 1, [47] = 10
+        };
+        assert(ps2_scn_triggers_decode(short_params, sizeof short_params, &compatible, &used) == 0);
+        assert(compatible.triggers[0].conditions[0].type == 10);
+        for(int i = 0; i < PS2_SCN_COND_PARAMS; ++i)
+            assert(compatible.triggers[0].conditions[0].param[i] == -1);
+    }
+    {
+        ps2_scn_trigger_t empty[2] = {{0}, {0}};
+        int32_t order[2] = {0, 1};
+        ps2_scn_triggers_t two = {.count = 2, .triggers = empty, .order = order};
+        free(encoded);
+        assert(ps2_scn_triggers_encode(&two, &encoded, &encoded_size) == 0);
+        memset(encoded + encoded_size - 4, 0, 4);
+        assert(ps2_scn_triggers_decode(encoded, encoded_size, &parsed, &used) == -1);
+        assert(parsed.triggers == retained);
+    }
+    free(encoded);
+    ps2_scn_triggers_release(&parsed);
+    ps2_scn_triggers_release(&compatible);
 }
 
 static void check_memfiles(void) {
@@ -723,6 +837,79 @@ static void check_region_cost_compatibility(void) {
     assert(ps2_func_1D7BF0(NULL, stored, 0, &result) == 0 && result == NULL);
     grids[1].costs = query;
     assert(ps2_func_1D7BF0(&cache, stored, 4, &result) == -1 && result == NULL);
+}
+
+static void check_path_cache_lifecycle(void) {
+    ps2_scn_tile_t tiles[90] = {{0}};
+    ps2_scn_map_t map = {.width = 9, .height = 10, .tiles = tiles};
+    uint32_t words[90] = {0};
+    ps2_obstruction_grid_t obstructions = {
+        .width = 9, .height = 10, .tiles = words, .tile_count = 90
+    };
+    float land[2] = {1.0f, 0.0f}, duplicate[2] = {1.0f, 0.0f};
+    float amphibious[2] = {1.0f, 1.0f};
+    const float *banks[] = {land, duplicate, amphibious};
+    ps2_object_region_view_t terrain = {
+        .costs = banks, .cost_bank_count = 3, .cost_count = 2
+    };
+    ps2_path_cache_owned_t *cache;
+    const ps2_path_cache_view_t *view;
+    ps2_path_grid_view_t *dry, *wet, *found;
+    ps2_object_master_t master = {.terrain_effect_id = 2};
+    tiles[4 * 9 + 4].terrain = 1;
+    assert(ps2_path_cache_create(NULL, &obstructions, &terrain) == NULL);
+    cache = ps2_path_cache_create(&map, &obstructions, &terrain);
+    assert(cache != NULL);
+    view = ps2_path_cache_view(cache);
+    assert(view != NULL && view->count == 2);
+    assert(ps2_func_1D7BF0(view, land, 2, &dry) == 1 && dry != NULL);
+    assert(ps2_func_1D7BF0(view, duplicate, 2, &found) == 1 && found == dry);
+    assert(ps2_func_1D7BB0(view, &master, &wet) == 1 && wet != dry);
+    assert(dry->levels[0].column_count == 16 && dry->levels[0].row_count == 16);
+    assert(dry->levels[3].column_count == 2 && dry->levels[3].row_count == 2);
+    assert(dry->levels[0].columns[4][4 * 2] == 0);
+    assert(wet->levels[0].columns[4][4 * 2] != 0);
+    assert(ps2_func_1EE700(&obstructions, ps2_path_cache_changed, cache) == 1);
+    words[4 * 9 + 5] |= 0x4000;
+    assert(obstructions.changed(obstructions.context, 5, 4, 5, 4) == 1);
+    assert(dry->levels[0].columns[5][4 * 2] == 0);
+    assert(wet->levels[0].columns[5][4 * 2] == 0);
+    words[4 * 9 + 5] &= ~UINT32_C(0x4000);
+    assert(obstructions.changed(obstructions.context, 5, 4, 5, 4) == 1);
+    assert(wet->levels[0].columns[5][4 * 2] != 0);
+    {
+        ps2_path_node_t route = {0};
+        ps2_path_search_node_t *detached = NULL;
+        int status;
+        for(int y = 0; y < 8; ++y)
+            words[y * 9 + 4] |= 0x4000;
+        assert(obstructions.changed(obstructions.context, 4, 0, 4, 7) == 1);
+        assert(ps2_func_1FD400(&route, -1) != NULL);
+        status = ps2_func_1D2DE0(wet, &route, 0, NULL, 0,
+                                  2.5f, 2.5f, 7.5f, 2.5f, 0.0f, 0.0f,
+                                  &detached);
+        assert(status == 1 && route.f20 >= 3 && detached == NULL);
+        {
+            int crosses_at_gap = 0;
+            for(int i = 1; i < (int8_t)route.f20; ++i) {
+                float a[3], b[3];
+                assert(ps2_func_1FD4E0(a, &route, i - 1) == 1);
+                assert(ps2_func_1FD4E0(b, &route, i) == 1);
+                if((a[0] - 4.5f) * (b[0] - 4.5f) <= 0.0f &&
+                   a[0] != b[0]) {
+                    float y = a[2] + (b[2] - a[2]) *
+                                        ((4.5f - a[0]) / (b[0] - a[0]));
+                    assert(y >= 7.5f);
+                    crosses_at_gap = 1;
+                }
+            }
+            assert(crosses_at_gap);
+        }
+        assert(ps2_func_1FDFC0(&route) == 1);
+    }
+    assert(ps2_func_1EE700(&obstructions, NULL, NULL) == 1);
+    ps2_path_cache_release(cache);
+    ps2_path_cache_release(NULL);
 }
 
 static void check_region_work_pool(void) {
@@ -1495,6 +1682,23 @@ static void check_map_geometry(void) {
     assert(sx == 29 && sy == -15);
     assert(!ps2_scn_map_to_screen(&map, NAN, 0.0f, &sx, &sy));
     assert(sx == 29 && sy == -15);
+    tiles[0].elevation = 0;
+    ps2_scn_map_rebuild_geometry(&map);
+    ps2_object_t elevated = {.x = 0.25f, .y = 0.5f, .z = 2.0f};
+    ps2_object_screen_anchors_t anchors;
+    assert(ps2_object_screen_anchors(&elevated, &map, 32767, -32768, &anchors) == 1);
+    assert(anchors.sprite_x == 32789 && anchors.sprite_y == -32779 &&
+           anchors.ground_x == 32789 && anchors.ground_y == -32750);
+    elevated.x = -0.25f;
+    assert(ps2_object_screen_anchors(&elevated, &map, 0, 0, &anchors) == -1);
+    assert(anchors.sprite_x == 32789 && anchors.ground_y == -32750);
+    int16_t projected_x, projected_y;
+    ps2_func_1D0350(30, 15, 0.25f, 0.5f, 2.0f, &projected_x, &projected_y,
+                     INT32_MAX, INT32_MIN);
+    assert(projected_x == 21 && projected_y == -26);
+    ps2_func_1D0350(-32768, -32768, 0.25f, 0.5f, 2.0f,
+                     &projected_x, &projected_y, INT32_MAX, INT32_MIN);
+    assert(projected_x == -24577 && projected_y == -8192);
 }
 
 /* Test doubles only: verify the original dispatch, not native factories. */
@@ -2009,6 +2213,150 @@ static int observe_effect_clock(void *context, int32_t *timestamp) {
     return 0;
 }
 
+typedef struct {
+    int begins, draws, fail_begin, fail_draw;
+    int32_t depth, direction[4], frame[4], x[4], y[4];
+    const ps2_graphic_t *graphic[4];
+    uint32_t draw_argument;
+} effect_draw_probe_t;
+
+static int observe_effect_draw_begin(void *context, int32_t mode) {
+    effect_draw_probe_t *probe = context;
+    assert(mode == 0x10 && probe->begins == probe->draws);
+    ++probe->begins;
+    return probe->fail_begin ? -1 : 0;
+}
+
+static int observe_effect_draw(void *context, const ps2_graphic_t *graphic,
+                                int32_t direction, int32_t frame,
+                                int32_t x, int32_t y, uint32_t draw_argument) {
+    effect_draw_probe_t *probe = context;
+    assert(probe->draws < 4 && probe->begins == probe->draws + 1);
+    assert(probe->depth == y && draw_argument == probe->draw_argument);
+    unsigned i = (unsigned)probe->draws++;
+    probe->graphic[i] = graphic;
+    probe->direction[i] = direction;
+    probe->frame[i] = frame;
+    probe->x[i] = x;
+    probe->y[i] = y;
+    return probe->fail_draw ? -1 : 0;
+}
+
+static void check_effect_draw_submission(void) {
+    ps2_graphic_t graphic = {.frames = 4};
+    ps2_effect_world_view_t world = {.timestamp = 350};
+    ps2_effect_manager_t manager;
+    effect_draw_probe_t probe = {0};
+    effect_clock_probe_t clock = {.timestamp = 125};
+    ps2_effect_draw_view_t view = {
+        .begin = observe_effect_draw_begin, .screen_y_state = &probe.depth,
+        .draw_graphic = observe_effect_draw, .context = &probe,
+        .clock = observe_effect_clock, .clock_context = &clock
+    };
+    assert(ps2_func_260950(&manager, &world) == 1);
+    assert(ps2_func_260A20(&manager) == 1);
+    ps2_effect_t *first = &manager.chunks->effects[0];
+    ps2_effect_t *second = &manager.chunks->effects[1];
+    *first = (ps2_effect_t){
+        .screen_x = -3, .screen_y = 7, .timestamp = 50, .direction = 9,
+        .frame_interval = 100, .graphic = &graphic, .tile_next = second
+    };
+    *second = (ps2_effect_t){
+        .screen_x = 13, .screen_y = -7, .graphic = &graphic
+    };
+    probe.draw_argument = 0x10005000u;
+    /* Baseline original capture: frames 3/0, anchors (97,207)/(113,193).
+     * The active/free link is deliberately unrelated to the tile chain. */
+    first->next = first;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 0x10Fu, &view) == 1);
+    assert(probe.draws == 2 && probe.frame[0] == 3 && probe.frame[1] == 0);
+    assert(probe.direction[0] == 9 && probe.graphic[0] == &graphic);
+    assert(probe.x[0] == 97 && probe.y[0] == 207);
+    assert(probe.x[1] == 113 && probe.y[1] == 193 && clock.calls == 0);
+
+    probe.begins = probe.draws = 0;
+    first->flags = 2;
+    second->flags = 0xA5;
+    second->timestamp = 12345;
+    assert(ps2_func_261000(second, 0) == 1 && second->flags == 0xB5);
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 0x80, &view) == 1);
+    assert(probe.draws == 1 && probe.frame[0] == 3);
+    assert(ps2_func_261000(second, -1) == 1 && second->flags == 0xA5 &&
+           second->timestamp == 12345);
+    first->flags = 0;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 0, NULL) == 1);
+    assert(ps2_func_261000(NULL, 0) == 1);
+
+    probe.begins = probe.draws = 0;
+    first->tile_next = NULL;
+    world.timestamp = 650;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == 1);
+    assert(probe.draws == 0);
+    first->flags = 1;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == 1);
+    assert(probe.draws == 1 && probe.frame[0] == 2);
+
+    probe.begins = probe.draws = 0;
+    first->flags = 0x20;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == 1);
+    assert(probe.draws == 1 && probe.frame[0] == 0 && clock.calls == 1);
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, NULL) == -1);
+    clock.fail = 1;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, &view) == -1);
+    assert(probe.draws == 1 && clock.calls == 2);
+
+    probe.begins = probe.draws = 0;
+    first->flags = 0;
+    first->timestamp = -50;
+    world.timestamp = 50;
+    assert(ps2_func_261040(&manager, first, INT32_MAX, INT32_MIN,
+                           probe.draw_argument, 15, &view) == 1);
+    assert(probe.frame[0] == 1 && probe.x[0] == INT32_MAX - 3 &&
+           probe.y[0] == INT32_MIN + 7);
+    first->screen_x = 1;
+    first->screen_y = -1;
+    first->timestamp = 1;
+    first->frame_interval = 1;
+    world.timestamp = 0;
+    first->flags = 1;
+    assert(ps2_func_261040(&manager, first, INT32_MAX, INT32_MIN,
+                           probe.draw_argument, 15, &view) == 1);
+    assert(probe.frame[1] == -1 && probe.x[1] == INT32_MIN &&
+           probe.y[1] == INT32_MAX);
+    first->frame_interval = -1;
+    manager.world = NULL;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == 1);
+    assert(probe.frame[2] == 0 && clock.calls == 2);
+
+    probe.begins = probe.draws = 0;
+    probe.fail_begin = 1;
+    probe.depth = 99;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == -1);
+    assert(probe.begins == 1 && probe.draws == 0 && probe.depth == 99);
+    probe.begins = probe.draws = 0;
+    probe.fail_begin = 0;
+    probe.fail_draw = 1;
+    assert(ps2_func_261040(&manager, first, 100, 200, probe.draw_argument, 15, &view) == -1);
+    assert(probe.draws == 1 && probe.depth == 199);
+    probe.fail_draw = 0;
+    first->flags = 0;
+    first->frame_interval = 100;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, &view) == -1);
+    graphic.frames = 0;
+    first->flags = 1;
+    first->frame_interval = 1;
+    manager.world = &world;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, &view) == -1);
+    first->flags = 0x10;
+    first->graphic = NULL;
+    first->tile_next = first;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, NULL) == -1);
+    first->tile_next = NULL;
+    assert(ps2_func_261040(&manager, first, 0, 0, 0, 15, NULL) == 1);
+    assert(ps2_func_261040(NULL, NULL, 0, 0, 0, 15, NULL) == 1);
+    free(manager.chunks);
+}
+
 static void check_effect_emission(void) {
     ps2_scn_tile_t tiles[1] = {0};
     ps2_scn_map_t map = {1, 1, tiles};
@@ -2049,6 +2397,270 @@ static void check_effect_emission(void) {
     assert(ps2_func_260AB0(&manager, &graphic, 0, 0, 121, 0, 0, 0, NULL) == NULL);
     assert(ps2_func_2612C0(&manager) == 1);
     ps2_effect_manager_release(&manager);
+}
+
+typedef struct {
+    unsigned count;
+    const ps2_graphic_t *graphic[4];
+    int32_t direction[4], frame[4], x[4], y[4];
+    int fail;
+    uint8_t minimum_layer;
+} graphic_group_probe_t;
+
+static int observe_graphic_group(void *context, const ps2_graphic_t *graphic,
+                                 int32_t direction, int32_t frame, int32_t x,
+                                 int32_t y, uintptr_t render_argument,
+                                 uint32_t draw_argument, uint8_t minimum_layer) {
+    graphic_group_probe_t *probe = context;
+    unsigned i = probe->count++;
+    assert(i < 4 && render_argument == 123 && draw_argument == 456 &&
+           minimum_layer == probe->minimum_layer);
+    probe->graphic[i] = graphic;
+    probe->direction[i] = direction;
+    probe->frame[i] = frame;
+    probe->x[i] = x;
+    probe->y[i] = y;
+    return probe->fail ? -1 : 0;
+}
+
+static void check_graphic_group_submission(void) {
+    ps2_graphic_t parent = {.angles = 8, .layer = 11};
+    ps2_graphic_t high = {.angles = 16, .layer = 20};
+    ps2_graphic_t low = {.angles = 4, .layer = 10};
+    const ps2_graphic_t *deltas[] = {&high, &low, &parent};
+    ps2_graphic_delta_offset_t offsets[] = {
+        {.x = -2, .y = 3, .direction = -1},
+        {.x = 5, .y = -6, .direction = 3},
+        {.x = 50, .y = 50, .direction = 4}
+    };
+    graphic_group_probe_t probe = {.minimum_layer = 15};
+    ps2_graphic_draw_view_t view = {
+        .draw_frame = observe_graphic_group, .context = &probe
+    };
+    assert(ps2_func_262570(&parent, 9, 7, 100, 200, 10, 20,
+                           123, 456, 0x10F, &view) == 1);
+    assert(probe.count == 1 && probe.direction[0] == 0 &&
+           probe.frame[0] == 7 && probe.x[0] == 100 && probe.y[0] == 200);
+    parent.layer = 10;
+    assert(ps2_func_262570(&parent, 3, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == 1);
+    assert(probe.x[1] == 10 && probe.y[1] == 20);
+    parent.layer = 11;
+    parent.deltas = deltas;
+    parent.delta_offsets = offsets;
+    parent.delta_count = parent.delta_capacity = 3;
+    probe.count = 0;
+    /* Original table order is high then low, with no implicit parent. */
+    assert(ps2_func_262570(&parent, 3, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == 3);
+    assert(probe.count == 2 && probe.graphic[0] == &high && probe.graphic[1] == &low);
+    assert(probe.direction[0] == 6 && probe.direction[1] == 1);
+    assert(probe.x[0] == 98 && probe.y[0] == 203 &&
+           probe.x[1] == 15 && probe.y[1] == 14);
+    assert(probe.frame[0] == 7 && probe.frame[1] == 7);
+    probe.count = 0;
+    assert(ps2_func_262570(&parent, -1, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == 3);
+    assert(probe.count == 1 && probe.direction[0] == -2);
+    probe.count = 0;
+    offsets[0].x = 1;
+    offsets[0].y = -1;
+    assert(ps2_func_262570(&parent, 9, 7, INT32_MAX, INT32_MIN, 10, 20,
+                           123, 456, 15, &view) == 3);
+    assert(probe.count == 1 && probe.x[0] == INT32_MIN && probe.y[0] == INT32_MAX);
+    offsets[0].direction = 2;
+    assert(ps2_func_262570(&parent, 0, 7, 100, 200, 10, 20,
+                           123, 456, 15, NULL) == 3);
+    parent.delta_capacity = 2;
+    assert(ps2_func_262570(&parent, 0, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == -1);
+    parent.delta_capacity = 3;
+    parent.angles = 0;
+    offsets[0].direction = -1;
+    assert(ps2_func_262570(&parent, 0, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == -1);
+    parent.angles = 8;
+    probe.count = 0;
+    probe.fail = 1;
+    assert(ps2_func_262570(&parent, 3, 7, 100, 200, 10, 20,
+                           123, 456, 15, &view) == -1 && probe.count == 1);
+    parent.deltas = NULL;
+    assert(ps2_func_262570(&parent, 0, 0, 0, 0, 0, 0,
+                           0, 0, 0, NULL) == -1);
+}
+
+typedef struct {
+    int16_t world_player;
+    int32_t view_player;
+    const ps2_object_t *owner;
+    int fail;
+} sprite_owner_probe_t;
+
+static int observe_sprite_owner(void *context, const ps2_object_t *owner,
+                                 int16_t *world_player, int32_t *view_player) {
+    sprite_owner_probe_t *probe = context;
+    probe->owner = owner;
+    if(probe->fail)
+        return -1;
+    *world_player = probe->world_player;
+    *view_player = probe->view_player;
+    return 0;
+}
+
+static void check_sprite_drawing(void) {
+    ps2_graphic_t graphic = {.angles = 8, .frames = 8, .layer = 20, .sound_id = -1};
+    ps2_sprite_t sprite = {.graphic = &graphic, .f04 = -3, .f06 = 7, .frame = 5};
+    ps2_animated_sprite_t animated = {.base = sprite, .f18 = 2, .f19 = 1};
+    ps2_object_t owner = {0};
+    sprite_owner_probe_t perspective = {.world_player = 1, .view_player = 1};
+    graphic_group_probe_t probe = {0};
+    ps2_graphic_draw_view_t graphics = {
+        .draw_frame = observe_graphic_group, .context = &probe
+    };
+    ps2_sprite_draw_view_t view = {
+        .graphics = &graphics, .owner_view = observe_sprite_owner, .context = &perspective
+    };
+    assert(ps2_func_183460(&sprite, 0x10003, 100, 200, 10, 20,
+                           123, 456, &owner, &view) == 1);
+    assert(probe.count == 1 && probe.direction[0] == 3 && probe.frame[0] == 5 &&
+           probe.x[0] == 97 && probe.y[0] == 207);
+    graphic.layer = 10;
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, &owner, &view) == 1);
+    assert(probe.x[1] == 10 && probe.y[1] == 20);
+    graphic.layer = 20;
+    sprite.f04 = 1;
+    sprite.f06 = -1;
+    assert(ps2_func_183460(&sprite, 3, INT32_MAX, INT32_MIN, 10, 20,
+                           123, 456, &owner, &view) == 1);
+    assert(probe.x[2] == INT32_MIN && probe.y[2] == INT32_MAX);
+    probe.count = 0;
+    sprite.f0A = 1;
+    perspective.view_player = 2;
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, &owner, &view) == 1 && probe.count == 0);
+    assert(perspective.owner == &owner);
+    perspective.view_player = 1;
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, &owner, &view) == 1 && probe.count == 1);
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, NULL, NULL) == 1);
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, &owner, NULL) == -1);
+    perspective.fail = 1;
+    assert(ps2_func_183460(&sprite, 3, 100, 200, 10, 20,
+                           123, 456, &owner, &view) == -1);
+    perspective.fail = 0;
+    probe.count = 0;
+    assert(ps2_func_183CC0(&animated, 0x10003, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == 1);
+    assert(probe.count == 1 && probe.direction[0] == 3 && animated.f19 == 0);
+    animated.base.f0A = 1;
+    animated.f19 = 1;
+    view.queue_mask = 1;
+    assert(ps2_func_183CC0(&animated, 3, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == 1);
+    assert(probe.count == 1 && animated.f19 == 0);
+    animated.base.graphic = NULL;
+    animated.f19 = 1;
+    assert(ps2_func_183CC0(&animated, 3, 100, 200, 10, 20,
+                           123, 456, NULL, NULL) == 1 && animated.f19 == 1);
+}
+
+static void check_sprite_draw_sound(void) {
+    const ps2_sound_entry_t entry = {
+        .sample = 20, .weight = 100, .filter_a = -1, .filter_b = -1
+    };
+    const ps2_sound_t sound = {1, &entry, 1};
+    const ps2_sound_t *bank[] = {&sound};
+    ps2_graphic_angle_sound_t events = {.events = {{2, 0}, {5, 0}, {-1, -1}}};
+    ps2_graphic_t graphic = {
+        .angles = 1, .frames = 8, .layer = 20, .sound_id = -1,
+        .angle_sounds = 1, .sounds = &events, .sound_capacity = 1
+    };
+    ps2_animated_sprite_t animated = {
+        .base = {.graphic = &graphic, .frame = 5}, .f18 = 2, .f19 = 3
+    };
+    sound_probe_t audio = {0};
+    ps2_sound_view_t playback = {
+        .set_levels = observe_sound_levels, .play = observe_sound_play, .context = &audio
+    };
+    ps2_graphic_sound_view_t sounds = {.sounds = bank, .sound_count = 1, .playback = &playback};
+    graphic_group_probe_t probe = {0};
+    ps2_graphic_draw_view_t graphics = {
+        .draw_frame = observe_graphic_group, .context = &probe
+    };
+    ps2_sprite_draw_view_t view = {.graphics = &graphics, .sounds = &sounds};
+    assert(ps2_func_183CC0(&animated, 0x10000, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == 1);
+    assert(audio.calls == 2 && audio.sample == 20 && animated.f19 == 0);
+    assert(ps2_func_183CC0(&animated, 0x10000, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == 1 && audio.calls == 2);
+    animated.f19 = 1;
+    view.queue_mask = 1;
+    assert(ps2_func_183CC0(&animated, 0, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == 1 && audio.calls == 2 && animated.f19 == 0);
+    animated.f19 = 1;
+    view.queue_mask = 0;
+    audio.fail_play = 1;
+    assert(ps2_func_183CC0(&animated, 0, 100, 200, 10, 20,
+                           123, 456, NULL, &view) == -1 && animated.f19 == 1);
+}
+
+static void check_sprite_list_drawing(void) {
+    ps2_sprite_node_pool_t *pool = calloc(1, sizeof(*pool));
+    ps2_graphic_t graphic = {.angles = 8, .frames = 8, .layer = 20, .sound_id = -1};
+    ps2_sprite_t first = {.graphic = &graphic, .f04 = -3, .f06 = 7, .frame = 5};
+    ps2_sprite_t last = {.graphic = &graphic, .frame = 2};
+    ps2_animated_sprite_t second = {
+        .base = {.graphic = &graphic, .frame = 6}, .f18 = 2, .f19 = 1
+    };
+    graphic_group_probe_t probe = {0};
+    ps2_graphic_draw_view_t graphics = {
+        .draw_frame = observe_graphic_group, .context = &probe
+    };
+    ps2_sprite_draw_view_t view = {.graphics = &graphics};
+    ps2_sprite_list_t list = {0};
+    assert(ps2_func_1829F0(&list, NULL, 0, 0, 0, 0, 0, 0, 0, NULL) == 1);
+    assert(pool != NULL && ps2_func_183150(pool) == 1);
+    ps2_sprite_node_t *a = ps2_func_1831B0(pool);
+    ps2_sprite_node_t *b = ps2_func_1831B0(pool);
+    ps2_sprite_node_t *c = ps2_func_1831B0(pool);
+    assert(a != NULL && b != NULL && c != NULL);
+    list.head = a;
+    *a = (ps2_sprite_node_t){.sprite = &first, .next = b, .order = 60, .flags = 2};
+    *b = (ps2_sprite_node_t){.sprite = &second.base, .next = c, .order = 60, .animated = 1};
+    *c = (ps2_sprite_node_t){.sprite = &last, .order = 80};
+    assert(ps2_func_1829F0(&list, pool, 0x10003, 0x10064, 0x100c8, 0x1000a, 0x10014,
+                           123, 456, &view) == 1);
+    assert(probe.count == 2 && probe.frame[0] == 5 && probe.frame[1] == 2 &&
+           probe.direction[0] == 3 && probe.x[0] == 97 && probe.y[0] == 207 &&
+           second.f19 == 1);
+    probe.count = 0;
+    graphic.layer = 10;
+    assert(ps2_func_1829F0(&list, pool, 3, 100, 200, 0x1000a, 0x10014,
+                           123, 456, &view) == 1);
+    assert(probe.x[0] == 10 && probe.y[0] == 20);
+    graphic.layer = 20;
+    first.f0A = 1;
+    probe.count = 0;
+    assert(ps2_func_1829F0(&list, pool, 3, 100, 200, 10, 20,
+                           123, 456, &view) == 1);
+    assert(probe.count == 1 && probe.frame[0] == 2 && second.f19 == 1);
+    a->flags = 0;
+    probe.count = 0;
+    assert(ps2_func_1829F0(&list, pool, 3, 100, 200, 10, 20,
+                           123, 456, &view) == 1);
+    assert(probe.count == 2 && probe.frame[0] == 6 && probe.frame[1] == 2 && second.f19 == 0);
+    c->next = c;
+    c->flags = 2;
+    probe.count = 0;
+    assert(ps2_func_1829F0(&list, pool, 3, 100, 200, 10, 20,
+                           123, 456, &view) == -1);
+    c->next = NULL;
+    assert(ps2_func_1829F0(&list, NULL, 3, 100, 200, 10, 20,
+                           123, 456, &view) == -1);
+    free(pool);
 }
 
 static void check_sprites(void) {
@@ -2717,6 +3329,37 @@ static void check_player_counts(void) {
     assert(ps2_func_207AB0(&player, 83, -1) == 1 && player.counts_a.train_118 == 32767);
 }
 
+static ps2_object_t dead_unit_object;
+static int dead_unit_creates;
+
+static ps2_object_t *dead_unit_create(const ps2_object_master_t *self,
+                                      ps2_object_player_t *owner,
+                                      float x, float y, float z) {
+    (void)self; (void)owner; (void)x; (void)y; (void)z;
+    ++dead_unit_creates;
+    memset(&dead_unit_object, 0, sizeof(dead_unit_object));
+    dead_unit_object.f60 = -1;
+    return &dead_unit_object;
+}
+
+static void check_dead_unit_reservation(void) {
+    ps2_object_master_t trail = {.trail_master_id = -1, .create = dead_unit_create};
+    ps2_object_master_t corpse = {.trail_master_id = 0};
+    const ps2_object_master_t *table[1] = {&trail};
+    ps2_object_player_t player = {.number = 2, .master = table, .master_count = 1,
+                                  .f1B2E = 49};
+    ps2_object_t object = {.master = &corpse, .owner = &player};
+    ps2_object_t *out = NULL;
+    /* 208260: the 50th non-gaia dead unit is reserved and marked at +0x62. */
+    assert(ps2_func_266780(&object, NULL, &out) == 1 && out == &dead_unit_object);
+    assert(player.f1B2E == 50 && out->f62 == 1 && out->f60 == -1);
+    assert(ps2_func_266780(&object, NULL, &out) == 1 && out == NULL);
+    assert(player.f1B2E == 50 && dead_unit_creates == 1);
+    player.number = 0;
+    assert(ps2_func_266780(&object, NULL, &out) == 1 && out != NULL);
+    assert(player.f1B2E == 51 && dead_unit_creates == 2);
+}
+
 static void check_object_resources(void) {
     float resources[200] = {0};
     ps2_object_player_t player = {
@@ -3132,6 +3775,21 @@ static void check_object_registration(void) {
         assert(registry->objects[2] == &a && registry->objects[3] == &b);
         assert(registry->count == 2 && player.counts_a.by_id[83] == 2);
         assert(player.counts_b.train_118 == 2);
+        {
+            /* 1EBAA0 full: index -1, but 2077B0 still registers the world id. */
+            ps2_object_t full = {.master = &unit, .owner = &player, .id = 5,
+                                 .player_index = -1, .flags = flags};
+            int16_t capacity = list->capacity;
+            list->capacity = 2;
+            assert(ps2_func_2077B0(&player, &full, flags & 1, flags & 4) == -1);
+            assert(ps2_object_player_add_skipped(&player, -1, flags & 1, flags & 4));
+            assert(list->count == 2 && registry->objects[5] == &full);
+            assert(ps2_func_333000(registry, 5) == 1 && registry->count == 2);
+            assert(ps2_func_207AB0(&player, 83, -1) >= 0 &&
+                   ps2_func_207C30(&player, 83, -1) >= 0);
+            list->capacity = capacity;
+            assert(!ps2_object_player_add_skipped(&player, -1, flags & 1, flags & 4));
+        }
         assert(ps2_func_264120(&a) == 1);
         assert(a.id == 0 && a.player_index == 1 && b.player_index == 0);
         assert(list->items[0] == &b && list->items[1] == &a);
@@ -3218,8 +3876,39 @@ typedef struct {
 
 static int load_body(void *self, int fd, int arg) {
     load_ctx_t *ctx = self;
+    const uint8_t *original;
+    uint8_t *copy, *encoded = NULL, *reencoded = NULL;
+    ps2_scn_triggers_t restored = {0};
+    size_t size, encoded_size, reencoded_size, consumed;
     (void)arg;
+    assert(ps2_memfile_view(fd, &original, &size) == 0);
+    copy = malloc(size);
+    assert(copy != NULL);
+    memcpy(copy, original, size);
     ctx->loaded = ps2_func_314710(ctx->world, fd, NULL, PS2_SCN_MAX_PLAYERS, ctx->version, NULL);
+    if(ctx->loaded) {
+        assert(ps2_scn_triggers_encode(&ctx->world->triggers, &encoded, &encoded_size) == 0);
+        assert(encoded_size <= size);
+        assert(memcmp(encoded, copy + size - encoded_size, encoded_size) == 0);
+        assert(ps2_scn_triggers_decode(encoded, encoded_size, &restored, &consumed) == 0);
+        assert(consumed == encoded_size);
+        assert(ps2_scn_triggers_encode(&restored, &reencoded, &reencoded_size) == 0);
+        assert(reencoded_size == encoded_size && memcmp(encoded, reencoded, encoded_size) == 0);
+        {
+            ps2_scn_world_t *rejected = calloc(1, sizeof *rejected);
+            int truncated_fd = ps2_func_219FB0(copy, (uint32_t)(size - 1), 0, 0);
+            assert(rejected != NULL && truncated_fd >= 0);
+            assert(ps2_func_314710(rejected, truncated_fd, NULL, PS2_SCN_MAX_PLAYERS,
+                                   ctx->version, NULL) == 0);
+            assert(rejected->triggers.triggers == NULL && rejected->map.tiles == NULL);
+            ps2_scn_world_release(rejected);
+            free(rejected);
+        }
+    }
+    ps2_scn_triggers_release(&restored);
+    free(encoded);
+    free(reencoded);
+    free(copy);
     return ctx->loaded;
 }
 
@@ -3431,12 +4120,15 @@ static void check_graphic_tables(FILE *alldata, const genie_entry_t *entries) {
     fixture[6 + 76] = 5;
     for(unsigned i = 0; i < 5; ++i)
         fixture[6 + 78 + i * 16] = fixture[6 + 79 + i * 16] = 255;
+    fixture[6 + 78 + 4 * 16 + 12] = 254;
+    fixture[6 + 78 + 4 * 16 + 13] = 255;
     table = ps2_graphic_table_load(fixture, sizeof(fixture) - 1);
     assert(table != NULL);
     graphic = ps2_graphic_table_find(table, 0);
     assert(graphic != NULL && graphic->delta_count == 5 && graphic->delta_capacity == 5);
     assert(graphic->deltas[4] == graphic && graphic->frames == 1 && graphic->flags == 5);
     assert(graphic->angles == 8 && graphic->mirror == 5);
+    assert(graphic->delta_offsets[4].direction == -2);
     assert(ps2_func_2634A0(graphic) == 1);
     assert(ps2_graphic_table_find(table, -1) == NULL);
     assert(ps2_graphic_table_find(table, 1) == NULL);
@@ -6143,10 +6835,73 @@ static ps2_campaign_session_t *check_native_session(ps2_campaign_record_t *rec,
     printf("ps2 campaign: native session %s %dx%d units=%u civs=%u player1=%s\n",
            ps2_func_188DD0(rec->info, 0), (int)world->map.width,
            (int)world->map.height, units, civs, session->player_civ[1]->info.name);
+    {
+        int32_t slots[PS2_SCN_MAX_PLAYERS];
+        int current = rec->current;
+        ps2_campaign_session_t *mapped;
+        for(int i = 0; i < PS2_SCN_MAX_PLAYERS; ++i)
+            slots[i] = i;
+        slots[2] = 1;
+        assert(ps2_campaign_session_load_mapped(rec, 0, los, slots, msg, sizeof msg) == NULL &&
+               rec->current == current && msg[0] != '\0');
+        slots[2] = PS2_SCN_MAX_PLAYERS;
+        assert(ps2_campaign_session_load_mapped(rec, 0, los, slots, msg, sizeof msg) == NULL);
+        slots[2] = -1;
+        assert(ps2_campaign_session_load_mapped(rec, 0, los, slots, msg, sizeof msg) == NULL);
+        slots[2] = 2;
+        slots[0] = 1;
+        slots[1] = 0;
+        assert(ps2_campaign_session_load_mapped(rec, 0, los, slots, msg, sizeof msg) == NULL);
+        slots[0] = 0;
+        slots[1] = 2;
+        slots[2] = 1;
+        mapped = ps2_campaign_session_load_mapped(rec, 0, los, slots, msg, sizeof msg);
+        assert(mapped != NULL && mapped->unit_count == session->unit_count &&
+               mapped->civilization_count == session->civilization_count &&
+               mapped->world->end_pos == world->end_pos);
+        for(int target = 0; target < PS2_SCN_MAX_PLAYERS; ++target) {
+            int source = slots[target];
+            const ps2_scn_player_t *original = &world->player[source];
+            const ps2_scn_player_t *remapped = &mapped->world->player[target];
+            assert(mapped->world->player_map[source] == target &&
+                   remapped->present == original->present &&
+                   remapped->unit_count == original->unit_count &&
+                   remapped->view_x == original->view_x &&
+                   remapped->view_y == original->view_y &&
+                   remapped->fC58 == original->fC58 &&
+                   memcmp(remapped->attr, original->attr, sizeof original->attr) == 0);
+            assert((remapped->name == NULL) == (original->name == NULL));
+            if(original->name != NULL)
+                assert(strcmp(remapped->name, original->name) == 0);
+            for(int peer = 0; peer < PS2_SCN_MAX_PLAYERS; ++peer)
+                assert(remapped->relation[peer] == original->relation[slots[peer]] &&
+                       remapped->stance[peer] == original->stance[slots[peer]]);
+            for(int j = 0; j < original->unit_count; ++j) {
+                const ps2_scn_unit_t *a = &original->units[j], *b = &remapped->units[j];
+                assert(a->id == b->id && a->type == b->type && a->state == b->state &&
+                       a->x == b->x && a->y == b->y && a->z == b->z &&
+                       a->angle == b->angle && a->frame == b->frame &&
+                       a->garrison == b->garrison);
+            }
+            if(session->player_civ[source] == NULL) {
+                assert(mapped->player_civ[target] == NULL &&
+                       mapped->player_unit_definitions[target] == NULL);
+            } else {
+                int32_t civ = source == 0 ? 0 : world->scenario.f1970[source - 1];
+                assert(mapped->player_civ[target] == mapped->civilizations[civ] &&
+                       mapped->player_unit_definitions[target] ==
+                           mapped->player_civ[target]->unit_definitions);
+            }
+        }
+        ps2_campaign_session_release(mapped);
+        assert(session->player_civ[1]->masters.present > 0);
+        puts("native campaign mapping: source-player units, metadata, diplomacy "
+             "and civilization resources follow a real non-identity permutation");
+    }
     return session;
 }
 
-static void check_disc(FILE *elf, FILE *alldata) {
+static void check_disc(FILE *elf, FILE *alldata, const char *elf_path) {
     static genie_entry_t table[GENIE_ENTRY_COUNT];
     static ps2_resource_t res[GENIE_ENTRY_COUNT];
     static const char *const names[PS2_CAMPAIGN_COUNT] = {"cam1", "cam2", "cam3", "cam4", "cam8"};
@@ -6226,6 +6981,32 @@ static void check_disc(FILE *elf, FILE *alldata) {
                 uint32_t civ_size = res[GENIE_CIV_FIRST_ENTRY +
                                          session->world->scenario.f1970[0]].size;
                 ps2_scn_world_t *world = session->world;
+                if(i == 4) {
+                    char directory[512], status[96];
+                    const char *slash = strrchr(elf_path, '/');
+                    assert(snprintf(directory, sizeof directory, "%.*sLANG",
+                                    slash != NULL ? (int)(slash - elf_path + 1) : 0,
+                                    elf_path) < (int)sizeof directory);
+                    assert(world->scenario.message_id[1] == 47022);
+                    assert(strcmp(world->scenario.message[1],
+                                  ps2_ui_string(47022)) == 0);
+                    assert(strncmp(world->scenario.message[1],
+                                   "You can scroll", 14) == 0);
+                    for(int language = 1; language < PS2_LANGUAGE_COUNT; ++language) {
+                        assert(ps2_ui_select_language(directory, language) == 0);
+                        ps2_campaign_session_t *localized =
+                            ps2_campaign_session_load(&rec, 0, los, status,
+                                                      sizeof status);
+                        assert(localized != NULL);
+                        assert(localized->world->scenario.message_id[1] == 47022);
+                        assert(strcmp(localized->world->scenario.message[1],
+                                      ps2_ui_string(47022)) == 0);
+                        assert(strcmp(localized->world->scenario.message[1],
+                                      world->scenario.message[1]) != 0);
+                        ps2_campaign_session_release(localized);
+                    }
+                    assert(ps2_ui_select_language(directory, 0) == 0);
+                }
                 const ps2_object_civ_t *civ = session->player_civ[1];
                 res[GENIE_GRAPHICS_ENTRY].size = 0;
                 assert(ps2_campaign_session_load(&rec, 0, los, msg, sizeof(msg)) == NULL);
@@ -6305,6 +7086,7 @@ static void check_disc(FILE *elf, FILE *alldata) {
 }
 
 int main(int argc, char **argv) {
+    check_trigger_save_codec();
     FILE *elf, *alldata;
     check_record_rules();
     check_numeric_conversions();
@@ -6313,6 +7095,7 @@ int main(int argc, char **argv) {
     check_object_dirty();
     check_terrain_table_data();
     check_region_cost_compatibility();
+    check_path_cache_lifecycle();
     check_region_work_pool();
     check_region_generation();
     check_region_graph();
@@ -6352,6 +7135,11 @@ int main(int argc, char **argv) {
     check_effect_lifetime();
     check_sound_selection();
     check_graphic_sound_dispatch();
+    check_effect_draw_submission();
+    check_graphic_group_submission();
+    check_sprite_drawing();
+    check_sprite_draw_sound();
+    check_sprite_list_drawing();
     check_effect_emission();
     check_sprites();
     check_sprite_animation();
@@ -6366,6 +7154,7 @@ int main(int argc, char **argv) {
     check_object_registration();
     check_object_member_lists();
     check_object_resources();
+    check_dead_unit_reservation();
     check_object_attachments();
     check_object_selection_removal();
     check_object_reference_removal();
@@ -6377,7 +7166,9 @@ int main(int argc, char **argv) {
     alldata = fopen(argv[1], "rb");
     elf = fopen(argv[2], "rb");
     assert(alldata != NULL && elf != NULL);
-    check_disc(elf, alldata);
+    assert(ps2_ui_load(argv[2]) == 0);
+    check_disc(elf, alldata, argv[2]);
+    ps2_ui_unload();
     fclose(elf);
     fclose(alldata);
     puts("ps2 campaign: OK (terrain, object dispatch/construction/pools/factories/ids/"

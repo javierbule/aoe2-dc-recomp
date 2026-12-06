@@ -4,6 +4,119 @@
 #include <string.h>
 
 #include "ps2_campaign_progress.h"
+#include "ps2_player_profile.h"
+
+typedef struct {
+    uint8_t data[2][PS2_PLAYER_PROFILE_SAVE_MAX];
+    size_t size[2];
+    int fail_write, truncate_read;
+} profile_storage_t;
+
+static int read_profile(void *context, int slot, uint8_t *out,
+                         size_t capacity, size_t *size) {
+    profile_storage_t *storage = context;
+    if(storage->size[slot] == 0)
+        return 0;
+    assert(storage->size[slot] <= capacity);
+    *size = storage->size[slot] - (storage->truncate_read != 0);
+    memcpy(out, storage->data[slot], *size);
+    return 1;
+}
+
+static int write_profile(void *context, int slot, const uint8_t *data, size_t size) {
+    profile_storage_t *storage = context;
+    if(storage->fail_write)
+        return -1;
+    memcpy(storage->data[slot], data, size);
+    storage->size[slot] = size;
+    return 0;
+}
+
+static void check_player_profiles(void) {
+    static ps2_player_profiles_t input, output, previous;
+    static profile_storage_t storage;
+    static uint8_t encoded[PS2_PLAYER_PROFILE_SAVE_MAX];
+    ps2_player_profiles_io_t io = {&storage, read_profile, write_profile};
+    size_t size = 99;
+    int slot = -1, recovered = -1;
+
+    assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 0);
+    assert(slot == -1 && recovered == 0);
+    assert(ps2_player_profile_init(&input.profiles[0], "Wallace") == 0);
+    assert(ps2_player_profile_init(&input.profiles[1], "Andr\xe9") == 0);
+    input.count = 2;
+    input.profiles[0].progress.unlocked[4] = 3;
+    input.profiles[0].progress.status[4][2] = 1;
+    input.profiles[1].music_attenuation = 21;
+    assert(ps2_player_profiles_commit(&input, &slot, &io) == 0);
+    assert(slot == 0 && input.generation == 1);
+    assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 1);
+    assert(memcmp(&input, &output, sizeof input) == 0);
+    assert(output.profiles[1].progress.unlocked[4] == 0);
+
+    input.profiles[1].progress.status[0][0] = 1;
+    assert(ps2_player_profiles_commit(&input, &slot, &io) == 0);
+    assert(slot == 1 && input.generation == 2);
+    storage.data[1][30] ^= 1;
+    assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 1);
+    assert(slot == 0 && recovered == 1 && output.generation == 1);
+    assert(output.profiles[1].progress.status[0][0] == 2);
+    storage.data[1][30] ^= 1;
+
+    previous = input;
+    slot = 1;
+    storage.fail_write = 1;
+    assert(ps2_player_profiles_commit(&input, &slot, &io) == -1);
+    assert(slot == 1 && memcmp(&input, &previous, sizeof input) == 0);
+    storage.fail_write = 0;
+    storage.truncate_read = 1;
+    assert(ps2_player_profiles_commit(&input, &slot, &io) == -1);
+    assert(slot == 1 && memcmp(&input, &previous, sizeof input) == 0);
+    storage.truncate_read = 0;
+
+    input.generation = UINT32_MAX;
+    assert(ps2_player_profiles_encode(&input, storage.data[1],
+                                      sizeof storage.data[1], &storage.size[1]) == 0);
+    assert(ps2_player_profiles_commit(&input, &slot, &io) == 0);
+    assert(input.generation == 0 && slot == 0);
+    assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 1);
+    assert(output.generation == 0 && slot == 0);
+
+    input.generation = 7;
+    assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == 0);
+    previous = output;
+    encoded[25] ^= 1;
+    assert(ps2_player_profiles_decode(encoded, size, &output) == -1);
+    assert(memcmp(&output, &previous, sizeof output) == 0);
+    encoded[25] ^= 1;
+    assert(ps2_player_profiles_decode(encoded, size - 1, &output) == -1);
+    assert(ps2_player_profiles_decode(encoded, size + 1, &output) == -1);
+    assert(memcmp(&output, &previous, sizeof output) == 0);
+
+    memset(encoded + 16, 'X', PS2_PLAYER_NAME_CAPACITY);
+    uint32_t crc = ps2_save_crc32(encoded, size - 4);
+    for(unsigned i = 0; i < 4; ++i)
+        encoded[size - 4 + i] = (uint8_t)(crc >> (i * 8));
+    assert(ps2_player_profiles_decode(encoded, size, &output) == -1);
+    assert(memcmp(&output, &previous, sizeof output) == 0);
+    input.profiles[1].scroll_delay = 9;
+    assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == -1);
+    input.profiles[1].scroll_delay = 60;
+    input.count = PS2_PLAYER_PROFILE_LIMIT + 1;
+    assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == -1);
+    input.count = PS2_PLAYER_PROFILE_LIMIT;
+    for(unsigned i = 2; i < input.count; ++i) {
+        char name[16];
+        snprintf(name, sizeof name, "Player%u", i);
+        assert(ps2_player_profile_init(&input.profiles[i], name) == 0);
+    }
+    assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == 0);
+    assert(size == sizeof encoded);
+    assert(ps2_player_profiles_decode(encoded, size, &output) == 0);
+    assert(output.count == 100 && strcmp(output.profiles[99].name, "Player99") == 0);
+    assert(ps2_player_profile_init(&input.profiles[0], "") == -1);
+    assert(ps2_player_profile_init(&input.profiles[0], "bad\nname") == -1);
+}
 
 int main(void) {
     ps2_campaign_progress_t input = {0}, output = {0};
@@ -38,6 +151,7 @@ int main(void) {
     assert(!ps2_campaign_progress_generation_is_newer(UINT32_MAX, 1));
     assert(!ps2_campaign_progress_generation_is_newer(7, 7));
     assert(!ps2_campaign_progress_generation_is_newer(UINT32_C(0x80000000), 0));
+    check_player_profiles();
     puts("ps2_campaign_progress: OK");
     return 0;
 }

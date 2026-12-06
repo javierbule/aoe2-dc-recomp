@@ -213,7 +213,8 @@ unsigned drs_frame_count(const uint8_t *blob, size_t size) {
         return 0;
     if(memcmp(blob, "4.1k", 4) == 0 || memcmp(blob, "4.2k", 4) == 0)
         return (unsigned)read_le32(blob + 4);
-    if(read_le32(blob) == 0u && read_le16(blob + 6) == 3u)
+    if(read_le32(blob) == 0u &&
+       (read_le16(blob + 6) == 3u || read_le16(blob + 6) == 4u))
         return (unsigned)read_le16(blob + 4);
     return 0;
 }
@@ -422,6 +423,17 @@ int drs_decode_42k(const uint8_t *blob, size_t size, unsigned frame_idx,
     return decode_slp_packed(blob, size, cmd, outline, 1, w, h, hx, hy, 0, pal, team_base, out);
 }
 
+static uint16_t indexed_4444(uint8_t idx, const uint8_t pal[256][3],
+                              uint8_t team_base) {
+    if(idx == 0xffu)
+        return 0x0000u;
+    if(idx == 0xfeu)
+        return 0x7000u;
+    if(idx >= 16u && idx <= 23u)
+        return pack_argb4444(pal[team_base + (idx - 16u)]);
+    return pack_argb4444(pal[idx]);
+}
+
 int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out) {
     uint16_t count, kind, w, h, tex_w, tex_h, x, y, stride;
@@ -471,14 +483,55 @@ int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
             uint8_t b = row[x >> 1];
             uint8_t nib = (x & 1u) ? (uint8_t)(b >> 4) : (uint8_t)(b & 15u);
             uint8_t idx = lut[nib];
-            if(idx == 0xffu)
-                dst[x] = 0x0000u;
-            else if(idx == 0xfeu)
-                dst[x] = 0x7000u;
-            else if(idx >= 16u && idx <= 23u)
-                dst[x] = pack_argb4444(pal[team_base + (idx - 16u)]);
-            else
-                dst[x] = pack_argb4444(pal[idx]);
+            dst[x] = indexed_4444(idx, pal, team_base);
+        }
+    }
+    return 0;
+}
+
+int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
+                  const uint8_t *atlas, size_t atlas_size,
+                  const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out) {
+    const uint8_t *rec, *lut;
+    uint16_t count, w, h, x0, y0, lut_off;
+    if(blob == NULL || atlas == NULL || pal == NULL || out == NULL ||
+       size < 24u || read_le32(blob) != 0u || read_le16(blob + 6) != 4u ||
+       atlas_size > 512u * 1024u || team_base > 248u)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    count = read_le16(blob + 4);
+    if(frame_idx >= count || 8u + (size_t)count * 16u > size)
+        return -1;
+    rec = blob + 8u + (size_t)frame_idx * 16u;
+    x0 = read_le16(rec);
+    y0 = read_le16(rec + 2);
+    lut_off = read_le16(rec + 4);
+    w = read_le16(rec + 8);
+    h = read_le16(rec + 10);
+    if(w == 0 || h == 0 || (size_t)x0 + w > 1024u ||
+       (size_t)y0 + h > 1024u || lut_off < 8u + (size_t)count * 16u ||
+       (size_t)lut_off + 16u > size ||
+       ((size_t)y0 + h - 1u) * 512u + ((size_t)x0 + w + 1u) / 2u > atlas_size)
+        return -1;
+    out->tex_w = next_pow2(w);
+    out->tex_h = next_pow2(h);
+    out->pixels = calloc((size_t)out->tex_w * out->tex_h, sizeof(uint16_t));
+    if(out->pixels == NULL)
+        return -1;
+    out->w = w;
+    out->h = h;
+    out->hx = read_les16(rec + 12);
+    out->hy = read_les16(rec + 14);
+    lut = blob + lut_off;
+    for(unsigned y = 0; y < h; ++y) {
+        const uint8_t *row = atlas + ((size_t)y0 + y) * 512u;
+        uint16_t *dst = out->pixels + (size_t)y * out->tex_w;
+        for(unsigned x = 0; x < w; ++x) {
+            unsigned column = x0 + x;
+            uint8_t b = row[column >> 1];
+            uint8_t nib = column & 1u ? b >> 4 : b & 15u;
+            dst[x] = nib >= 14u ? 0 : indexed_4444(
+                lut[nib], pal, nib < 8u || team_base == 0 ? 16u : team_base);
         }
     }
     return 0;

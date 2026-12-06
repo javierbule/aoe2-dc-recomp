@@ -127,6 +127,35 @@ int ps2_func_151490(ps2_behavior_state_t *self, int16_t f68, int16_t f6A,
 /* Original14BEF0: tail call150F50(self, 0). */
 int ps2_func_14BEF0(ps2_behavior_state_t *self, ps2_behavior_vt5C_t vt5C);
 
+/* Original order-record push150920 into the owned 24-byte f3C array
+ * (f31 used, f33 capacity bytes; growth by one record wraps like the byte).
+ * Record: +0 issuer, +2 order, +4 word, +6 target (int16), +8..+14 floats.
+ * front!=0 with existing records inserts at index0 (shifting through the
+ * original +0x14 copy); otherwise appends. 1 stored, 0 allocation failure
+ * (nothing stored, as in the original), -1 diagnosed invalid state. */
+int ps2_func_150920(ps2_behavior_state_t *self, const float pos[4], int16_t issuer,
+                    int16_t order, int16_t target, int32_t front, int16_t word);
+/* Shared vt+5C of the common table4D79A0 and all twelve subtype tables:
+ * 149E30. owner_1AC is the owner object's vt+0x1AC (197A90 in the TRIBE
+ * unit/building tables 4DC670/4DC2D0, the empty 13B640 in 4D7230). */
+typedef int (*ps2_behavior_owner_1AC_t)(struct ps2_object *owner);
+int ps2_func_149E30(ps2_behavior_state_t *self, int32_t value,
+                    ps2_behavior_owner_1AC_t owner_1AC);
+/* Shared vt+D8 14CAC0 executing f3C[0] and removing record `index`.
+ * Only the self-contained orders 0x2C2 (stop) and 0x2D8 are ported; empty
+ * jump-table entries and orders outside 700..0x2DA give result 0 like the
+ * original; every other order needs subtype vt slots and is diagnosed (-1). */
+int ps2_func_14CAC0(ps2_behavior_state_t *self, uint8_t (*record)[24], int32_t index,
+                    ps2_behavior_vt5C_t vt5C);
+/* Shared vt+1C 147A50 (all thirteen behavior tables): AI/command order.
+ * immediate=original t0 (b24); save=t1 (b25) pushes the current order
+ * first, and is also the front flag of the queued (immediate==0) push;
+ * word=original t2 stored at record+4. Returns1 handled,
+ * 0 when the owner is dying (state>=3), -1 diagnosed. */
+int ps2_func_147A50(ps2_behavior_state_t *self, int16_t issuer, int16_t order,
+                    int16_t target, int32_t immediate, int32_t save, int16_t word,
+                    const float pos[4], ps2_behavior_vt5C_t vt5C);
+
 typedef struct ps2_behavior_slot {
     ps2_behavior_state_t *state;       /* original slot+00, borrowed common state */
     struct ps2_behavior_slot *next;   /* original slot+68, free-list link */

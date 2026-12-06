@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+#include "dc_instructions_text.h"
 #include "ps2_ui.h"
 
 /* main1 picture buttons (func_002569A0 rects via vt+0x24; frames set with
@@ -70,13 +71,61 @@ static const int civ_dialog_cols[3][2] = {{245, 140}, {423, 24}, {507, 24}};
 static const unsigned civ_dialog_help[3] = {0x75fa, 0x7604, 0x7603};
 #define CIV_DIALOG_COUNT 15
 #define CIV_DIALOG_TECH 12
-/* Options rows (string ids 9514/9515/9516/9518/9526) and Back (9306). */
-static const unsigned options_labels[] = {9514, 9515, 9516, 9518, 9526, 9306};
-static const unsigned options_help[] = {31151, 31150, 31156, 31153, 31152, 31037};
+/* Options rows: Instructions (9543, first row of the SMENU list 1DA0230 with
+ * help 0x79B2), then 9514/9515/9516/9518/9526 and Back (9306). */
+static const unsigned options_labels[] = {9543, 9514, 9515, 9516, 9518, 9526, 9306};
+static const unsigned options_help[] = {31154, 31151, 31150, 31156, 31153, 31152, 31037};
 static const int options_rects[][4] = {
-    {92, 80, 456, 28}, {92, 114, 456, 28}, {92, 148, 456, 28},
-    {92, 182, 456, 28}, {92, 216, 456, 28}, {250, 330, 140, 30}
+    {92, 70, 456, 26}, {92, 100, 456, 26}, {92, 130, 456, 26},
+    {92, 160, 456, 26}, {92, 190, 456, 26}, {92, 220, 456, 26},
+    {250, 330, 140, 30}
 };
+
+/* SMENU 1DA4F40: rows at (157,150+28i,327,22), Back 4002 at (246,338,148). */
+static const unsigned instructions_labels[] = {55000, 55001, 55003, 55004, 55005};
+#define INSTRUCTIONS_ROWS ((int)(sizeof(instructions_labels) / sizeof(instructions_labels[0])))
+static const dc_screen_t instructions_pages[INSTRUCTIONS_ROWS] = {
+    DC_SCREEN_INSTR_MOUSE, DC_SCREEN_INSTR_PAD, DC_SCREEN_INSTR_COMMAND,
+    DC_SCREEN_INSTR_SYSTEM, DC_SCREEN_INSTR_DRAG};
+
+/* 1DA2FF0 label columns: right x=510 (A, B, X, Y, R like #1..#4, R1),
+ * left START/Directional/sticks/L1 rows; Back at (246,404,148). */
+static const struct {
+    int x, y, w;
+    unsigned label_id; /* original string, or 0 for the Dreamcast text */
+    int text;
+} pad_items[PS2_INSTR_PAD_CONTROLS] = {
+    {480, 62, 130, 0, DC_INSTR_LABEL_A},     {480, 88, 130, 0, DC_INSTR_LABEL_B},
+    {480, 114, 130, 0, DC_INSTR_LABEL_X},    {480, 140, 130, 0, DC_INSTR_LABEL_Y},
+    {480, 166, 130, 0, DC_INSTR_LABEL_R},    {30, 62, 212, 55015, 0},
+    {30, 88, 212, 55014, 0},                 {30, 114, 212, 0, DC_INSTR_LABEL_STICK},
+    {30, 140, 212, 0, DC_INSTR_LABEL_L}};
+
+/* 1DA1F30 tabs: sticks (60,214,250,30); the #1/#2 tabs sit beside the
+ * Dreamcast A/B buttons. Back at (228,363,184). */
+static const struct {
+    int x, y, w, h, text;
+} mouse_items[PS2_INSTR_MOUSE_TABS] = {
+    {60, 214, 250, 30, DC_INSTR_LABEL_STICK},
+    {332, 150, 92, 26, DC_INSTR_LABEL_A},
+    {332, 118, 92, 26, DC_INSTR_LABEL_B}};
+
+const char *ps2_menu_instruction_text(int key) {
+    int language = ps2_ui_language();
+    if(key < 0 || key >= DC_INSTR_TEXT_COUNT)
+        return "";
+    if(language < 0 || language >= PS2_LANGUAGE_COUNT)
+        language = 0;
+    return dc_instructions_text[language][key];
+}
+
+static int instruction_row_of(dc_screen_t screen) {
+    int i;
+    for(i = 0; i < INSTRUCTIONS_ROWS; ++i)
+        if(instructions_pages[i] == screen)
+            return i;
+    return -1;
+}
 #define OPTIONS_COUNT ((int)(sizeof(options_labels) / sizeof(options_labels[0])))
 #define SETTINGS_COUNT ((int)(sizeof(settings_labels) / sizeof(settings_labels[0])))
 #define SETTINGS_DIALOG_COUNT ((int)(sizeof(settings_dialog_labels) / sizeof(settings_dialog_labels[0])))
@@ -214,6 +263,10 @@ unsigned ps2_menu_list_title(dc_screen_t screen) {
 
 int ps2_menu_count(dc_screen_t screen) {
     int count;
+    if(screen == DC_SCREEN_LANGUAGE)
+        return PS2_LANGUAGE_COUNT;
+    if(screen == DC_SCREEN_TITLE || screen == DC_SCREEN_PLAYER_SELECT)
+        return 1;
     if(list_rows(screen, &count) != NULL)
         return count;
     if(screen == DC_SCREEN_GAME_SETTINGS)
@@ -224,6 +277,15 @@ int ps2_menu_count(dc_screen_t screen) {
         return CIV_DIALOG_COUNT;
     if(screen == DC_SCREEN_OPTIONS)
         return OPTIONS_COUNT;
+    if(screen == DC_SCREEN_INSTRUCTIONS)
+        return INSTRUCTIONS_ROWS + 1;
+    if(screen == DC_SCREEN_INSTR_PAD)
+        return PS2_INSTR_PAD_CONTROLS + 1;
+    if(screen == DC_SCREEN_INSTR_MOUSE)
+        return PS2_INSTR_MOUSE_TABS + 1;
+    if(screen == DC_SCREEN_INSTR_COMMAND || screen == DC_SCREEN_INSTR_SYSTEM ||
+       screen == DC_SCREEN_INSTR_DRAG)
+        return 1;
     if(screen == DC_SCREEN_CAMPAIGNS)
         return SLOT_COUNT + 1;
     if(ps2_menu_campaign_index(screen) >= 0)
@@ -257,6 +319,37 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
     out->label_id = 0;
     out->label_text = NULL;
     out->help_id = 0;
+    if(screen == DC_SCREEN_PLAYER_SELECT) {
+        button(out, 74, 340, ps2_ui_text_width(2, ps2_ui_string(9231)) + 2,
+               22, 9231);
+        return 0;
+    }
+    if(screen == DC_SCREEN_TITLE) {
+        const char *text = ps2_ui_title_label();
+        int height = ps2_ui_font_height(2);
+        if(text == NULL || height <= 0)
+            return -1;
+        /* Bootstrap 143B90 includes both edges of (260,360)..(400,380). */
+        button(out, 260, 360, 141, 21, 60000);
+        out->label_text = text;
+        int width = ps2_ui_text_width(2, text);
+        set_rect(out->label, 320 - width / 2, 360, width, height);
+        return 0;
+    }
+    if(screen == DC_SCREEN_LANGUAGE) {
+        const char *text = ps2_ui_language_label(ps2_ui_language(), choice + 1);
+        int height = ps2_ui_font_height(2);
+        if(text == NULL || height <= 0)
+            return -1;
+        out->kind = PS2_ITEM_LIST;
+        out->label_text = text;
+        out->w = ps2_ui_text_width(2, text);
+        out->h = height;
+        out->x = 320 - out->w / 2;
+        out->y = 60 + (choice * 2 + 3) * height;
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
     if(screen == DC_SCREEN_OPTIONS) {
         out->kind = PS2_ITEM_BUTTON;
         out->x = options_rects[choice][0];
@@ -266,6 +359,51 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
         out->label_id = options_labels[choice];
         out->help_id = options_help[choice];
         set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_INSTRUCTIONS) {
+        if(choice == INSTRUCTIONS_ROWS) {
+            button(out, 246, 338, 148, 30, 4002);
+            return 0;
+        }
+        out->kind = PS2_ITEM_LIST;
+        out->x = 157;
+        out->y = 150 + 28 * choice;
+        out->w = 327;
+        out->h = 22;
+        out->label_id = instructions_labels[choice];
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_INSTR_PAD) {
+        if(choice == PS2_INSTR_PAD_CONTROLS) {
+            button(out, 246, 404, 148, 30, 4002);
+            return 0;
+        }
+        out->kind = PS2_ITEM_LIST;
+        out->x = pad_items[choice].x;
+        out->y = pad_items[choice].y;
+        out->w = pad_items[choice].w;
+        out->h = 22;
+        out->label_id = pad_items[choice].label_id;
+        if(out->label_id == 0)
+            out->label_text = ps2_menu_instruction_text(pad_items[choice].text);
+        set_rect(out->label, out->x, out->y, out->w, out->h);
+        return 0;
+    }
+    if(screen == DC_SCREEN_INSTR_MOUSE) {
+        if(choice == PS2_INSTR_MOUSE_TABS) {
+            button(out, 228, 363, 184, 30, 4002);
+            return 0;
+        }
+        button(out, mouse_items[choice].x, mouse_items[choice].y,
+               mouse_items[choice].w, mouse_items[choice].h, 0);
+        out->label_text = ps2_menu_instruction_text(mouse_items[choice].text);
+        return 0;
+    }
+    if(screen == DC_SCREEN_INSTR_COMMAND || screen == DC_SCREEN_INSTR_SYSTEM ||
+       screen == DC_SCREEN_INSTR_DRAG) {
+        button(out, 492, 58, 122, 30, 4002); /* 1DA5AD0 Back */
         return 0;
     }
     if(screen == DC_SCREEN_GAME_SETTINGS) {
@@ -397,6 +535,8 @@ static int main_row_of(dc_screen_t screen) {
 }
 
 int ps2_menu_default_focus(dc_screen_t screen) {
+    if(screen == DC_SCREEN_LANGUAGE)
+        return ps2_ui_language();
     if(screen == DC_SCREEN_CAMPAIGNS)
         return SLOT_COUNT; /* func_00254BB0: func_001F6750(this, 0x96C) */
     if(ps2_menu_campaign_index(screen) >= 0)
@@ -408,7 +548,8 @@ int ps2_menu_default_focus(dc_screen_t screen) {
 
 int ps2_menu_back(dc_screen_t *screen) {
     dc_screen_t from = *screen;
-    if(from == DC_SCREEN_MAIN)
+    if(from == DC_SCREEN_MAIN || from == DC_SCREEN_LANGUAGE ||
+       from == DC_SCREEN_TITLE || from == DC_SCREEN_PLAYER_SELECT)
         return 0;
     if(from == DC_SCREEN_GAME_SETTINGS) {
         *screen = DC_SCREEN_MAIN_SINGLE;
@@ -421,6 +562,14 @@ int ps2_menu_back(dc_screen_t *screen) {
     if(from == DC_SCREEN_CIV_DIALOG) {
         *screen = DC_SCREEN_GAME_SETTINGS;
         return 4;
+    }
+    if(from == DC_SCREEN_INSTRUCTIONS) {
+        *screen = DC_SCREEN_OPTIONS;
+        return 0;
+    }
+    if(instruction_row_of(from) >= 0) {
+        *screen = DC_SCREEN_INSTRUCTIONS; /* 1DA5850 refocuses the page's row */
+        return instruction_row_of(from);
     }
     if(ps2_menu_campaign_index(from) >= 0 &&
        (from != DC_SCREEN_TUTORIAL || tutorial_from_campaigns)) {
@@ -438,13 +587,19 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
     if(choice < 0 || choice >= count)
         return PS2_MENU_INVALID;
     switch(*screen) {
+        case DC_SCREEN_TITLE:
+            *screen = DC_SCREEN_PLAYER_SELECT;
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_LANGUAGE:
+            if(request != NULL)
+                *request = DC_REQUEST_LANGUAGE_SELECTED;
+            return PS2_MENU_REQUEST;
         case DC_SCREEN_MAIN: {
             static const dc_screen_t targets[] = {
                 DC_SCREEN_MAIN_SINGLE, DC_SCREEN_COUNT, DC_SCREEN_TUTORIAL,
                 DC_SCREEN_HISTORY, DC_SCREEN_MAIN_PLAYER, DC_SCREEN_OPTIONS};
             if(targets[choice] == DC_SCREEN_COUNT ||
-               targets[choice] == DC_SCREEN_HISTORY ||
-               targets[choice] == DC_SCREEN_MAIN_PLAYER)
+               targets[choice] == DC_SCREEN_HISTORY)
                 return PS2_MENU_NOT_PORTED;
             if(targets[choice] == DC_SCREEN_TUTORIAL)
                 tutorial_from_campaigns = 0;
@@ -503,8 +658,29 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
             return choice == 13 ? PS2_MENU_APPLY_SETTINGS
                                 : PS2_MENU_CANCEL_SETTINGS;
         case DC_SCREEN_OPTIONS:
+            if(choice == 0) {
+                *screen = DC_SCREEN_INSTRUCTIONS;
+                return PS2_MENU_NAVIGATE;
+            }
             if(choice < OPTIONS_COUNT - 1)
                 return PS2_MENU_SETTING;
+            ps2_menu_back(screen);
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_INSTRUCTIONS:
+            if(choice < INSTRUCTIONS_ROWS)
+                *screen = instructions_pages[choice];
+            else
+                ps2_menu_back(screen);
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_INSTR_PAD:
+        case DC_SCREEN_INSTR_MOUSE:
+            if(choice < count - 1)
+                return PS2_MENU_INVALID; /* Controls only show their text. */
+            ps2_menu_back(screen);
+            return PS2_MENU_NAVIGATE;
+        case DC_SCREEN_INSTR_COMMAND:
+        case DC_SCREEN_INSTR_SYSTEM:
+        case DC_SCREEN_INSTR_DRAG:
             ps2_menu_back(screen);
             return PS2_MENU_NAVIGATE;
         case DC_SCREEN_MAIN_PLAYER:
@@ -512,7 +688,9 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 ps2_menu_back(screen);
                 return PS2_MENU_NAVIGATE;
             }
-            return PS2_MENU_NOT_PORTED;
+            return PS2_MENU_PLAYER;
+        case DC_SCREEN_PLAYER_SELECT:
+            return PS2_MENU_PLAYER;
         case DC_SCREEN_CAMPAIGNS:
             if(choice == SLOT_COUNT) {
                 ps2_menu_back(screen);
@@ -559,6 +737,15 @@ int ps2_menu_hit(dc_screen_t screen, int x, int y) {
 int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
     int best = current, best_score = 0x7fffffff, i, count = ps2_menu_count(screen);
     ps2_item_t from, to;
+    if(screen == DC_SCREEN_LANGUAGE) {
+        if(current < 0 || current >= PS2_LANGUAGE_COUNT)
+            return ps2_menu_default_focus(screen);
+        if(direction == MENU_UP)
+            return (current + 4) % PS2_LANGUAGE_COUNT;
+        if(direction == MENU_DOWN)
+            return (current + 1) % PS2_LANGUAGE_COUNT;
+        return current;
+    }
     if((screen == DC_SCREEN_GAME_SETTINGS && current == 0) ||
        (screen == DC_SCREEN_SETTINGS_DIALOG &&
         !settings_dialog_item_visible(current)) ||

@@ -1,4 +1,5 @@
-# Builds the standalone AoE2DC Builder for Windows (.exe) and macOS (.dmg).
+# Builds the standalone AoE2DC Builder for Windows (.exe), macOS (.dmg) and
+# Linux (.tar.gz).
 #
 # The Dreamcast payload (1ST_READ.BIN, IP.BIN and licences; no game data) needs
 # the KallistiOS toolchain, so the maintainer builds it locally with
@@ -28,6 +29,9 @@ jobs:
             asset: AoE2DC-Builder-Windows.exe
           - os: macos-latest
             asset: AoE2DC-Builder-macOS.dmg
+          # The oldest supported runner keeps the glibc requirement low.
+          - os: ubuntu-22.04
+            asset: AoE2DC-Builder-Linux-x86_64.tar.gz
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -72,6 +76,10 @@ jobs:
           print('payload checksums OK')
           EOF
 
+      - name: Install Tk (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk8.6 tcl8.6
+
       - name: Install dependencies
         run: python -m pip install -r builder/requirements-build.txt
 
@@ -92,10 +100,10 @@ jobs:
           import tempfile
           sys.path.insert(0, 'builder/tests')
           from test_builder import make_ps2_iso
-          executable = pathlib.Path(
-              'builder/dist/AoE2DC-Builder.app/Contents/MacOS/AoE2DC-Builder'
-              if sys.platform == 'darwin' else 'builder/dist/AoE2DC-Builder.exe'
-          ).resolve()
+          executable = pathlib.Path({
+              'darwin': 'builder/dist/AoE2DC-Builder.app/Contents/MacOS/AoE2DC-Builder',
+              'win32': 'builder/dist/AoE2DC-Builder.exe',
+          }.get(sys.platform, 'builder/dist/AoE2DC-Builder')).resolve()
           with tempfile.TemporaryDirectory() as work:
               image = pathlib.Path(work) / 'synthetic.iso'
               make_ps2_iso(image, 'SLES_502.82')
@@ -122,6 +130,13 @@ jobs:
           hdiutil create -volname "AoE2DC Builder" -srcfolder dmg -ov -format UDZO \
             "out/${{ matrix.asset }}"
 
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out
+          chmod +x builder/dist/AoE2DC-Builder
+          tar -C builder/dist -czf "out/${{ matrix.asset }}" AoE2DC-Builder
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
@@ -132,7 +147,7 @@ jobs:
           python - <<'EOF'
           import hashlib, pathlib
           root = pathlib.Path('out')
-          for asset in [*root.glob('*.exe'), *root.glob('*.dmg')]:
+          for asset in [*root.glob('*.exe'), *root.glob('*.dmg'), *root.glob('*.tar.gz')]:
               digest = hashlib.sha256(asset.read_bytes()).hexdigest()
               pathlib.Path(str(asset) + '.sha256').write_bytes(f'{digest}  {asset.name}\n'.encode())
           EOF

@@ -1,5 +1,6 @@
 #include "ps2_object.h"
 #include "ps2_action.h"
+#include "ps2_action_factory.h"
 #include "ps2_math.h"
 #include "ps2_visibility.h"
 #include "ps2_sound.h"
@@ -10,6 +11,7 @@
 #include "ps2_group.h"
 #include "ps2_terrain.h"
 #include "ps2_tribe.h"
+#include "ps2_technology.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -599,7 +601,7 @@ int ps2_func_2699A0(ps2_object_t *self, const ps2_object_perimeter_view_t *view,
         if(placement->check == NULL)
             return object_error("unbound original perimeter master vt+3C");
         result = placement->check(view->terrain, placement, self->owner, *x, *y,
-                                   NULL, 1, 1, 1, 0, 1, 1, NULL, self);
+                                   NULL, 1, 1, 1, 0, 1, 1, NULL, 0, self);
         if(result < 0)
             return -1;
         if((uint8_t)result != 0)
@@ -845,6 +847,80 @@ int ps2_func_26F910(ps2_object_t *self, const ps2_object_diplomacy_view_t *view,
     return 1;
 }
 
+static int garrison_capacity_query(ps2_object_t *self,
+                                    const ps2_object_garrison_query_view_t *view) {
+    int32_t result;
+    if(view == NULL || view->capacity == NULL)
+        return object_error("unbound func_278990 object vt+E0");
+    if(view->capacity(self, &result) < 0)
+        return -1;
+    return (uint8_t)result == 1;
+}
+
+int ps2_func_278990(ps2_object_t *self, ps2_object_player_t *current,
+                    int32_t master_id, int32_t allied,
+                    const ps2_object_garrison_query_view_t *view) {
+    ps2_object_t *building;
+    const ps2_object_master_t *selected, *master;
+    ps2_object_player_t *owner;
+    uint8_t mask;
+    int result;
+    if(current == NULL)
+        return 0;
+    if(self == NULL || (owner = self->owner) == NULL)
+        return object_error("missing func_278990 object/owner");
+    if(current != owner) {
+        if(allied != 1)
+            return 0;
+        if(owner->vtable == NULL || owner->vtable->is_ally == NULL ||
+           current->vtable == NULL || current->vtable->is_ally == NULL)
+            return object_error("unbound func_278990 reciprocal player vt+24");
+        result = owner->vtable->is_ally(owner, current->number);
+        if(result < 0)
+            return -1;
+        if(result != 1)
+            return 0;
+        result = current->vtable->is_ally(current, owner->number);
+        if(result <= 0)
+            return result;
+    }
+    if(self->state != 2)
+        return 0;
+    if(self->master == NULL || current->master == NULL || master_id < 0 ||
+       (size_t)master_id >= current->master_count ||
+       (selected = current->master[master_id]) == NULL)
+        return object_error("missing func_278990 selected private master");
+    if(selected->type != 70)
+        return 0;
+    if(self->master->unit_class == 20) {
+        result = ps2_func_314550(owner->registry, current->number, master_id, 3, 20);
+        return result == 1 ? garrison_capacity_query(self, view) : result;
+    }
+    if(self->master->type != 80)
+        return 0;
+    building = self->f130 != NULL ? self->f130 : self;
+    if((master = building->master) == NULL || view == NULL ||
+       view->minimum_health_fraction == NULL)
+        return object_error("missing func_278990 building/health threshold");
+    if(!(*view->minimum_health_fraction * (float)master->hitpoints <
+         building->hitpoints) || master->f01 == 0)
+        return 0;
+    result = ps2_func_314550(owner->registry, current->number, master_id, 3, 3);
+    if(result != 1)
+        return result;
+    switch(selected->unit_class) {
+    case 43: case 42: case 18: mask = 8; break;
+    case 19: case 4: mask = 1; break;
+    case 36: case 57: case 47: case 12: mask = 4; break;
+    case 44: case 0: case 56: case 46: case 45: case 6: case 50:
+        mask = 2; break;
+    default: return 0;
+    }
+    if((master->f1A8 & mask) == 0)
+        return 0;
+    return garrison_capacity_query(building, view);
+}
+
 int ps2_func_271500(const ps2_object_t *self, int32_t player) {
     const ps2_object_player_t *owner, *other;
     const ps2_object_registry_t *world;
@@ -877,6 +953,70 @@ int ps2_func_271500(const ps2_object_t *self, int32_t player) {
         return object_error("unbound func_271500 reciprocal player vt+24");
     result = other->vtable->is_ally(other, owner_number);
     return result < 0 ? -1 : result != 0;
+}
+
+int ps2_object_building_draw_visible(const ps2_object_t *self,
+                                     const ps2_object_player_t *current) {
+    if(self == NULL)
+        return object_error("missing original building draw object");
+    if(self->state != 0 || self->construction != 0.0f)
+        return 1;
+    if(current == NULL || self->owner == NULL || self->owner->vtable == NULL ||
+       self->owner->vtable->is_ally == NULL)
+        return object_error("missing original building draw owner/current player");
+    int allied = self->owner->vtable->is_ally(self->owner, current->number);
+    if(allied <= 0)
+        return allied;
+    if(self->owner == NULL || current->vtable == NULL || current->vtable->is_ally == NULL)
+        return object_error("missing original reciprocal building draw player");
+    allied = current->vtable->is_ally(current, self->owner->number);
+    return allied < 0 ? -1 : allied != 0;
+}
+
+int ps2_object_draw_plan(const ps2_object_t *self,
+                          const ps2_object_player_t *current,
+                          uint8_t tile_visibility, ps2_object_draw_plan_t *out) {
+    if(self == NULL || self->master == NULL || current == NULL || out == NULL)
+        return object_error("missing original object draw plan bindings");
+    const ps2_object_master_t *master = self->master;
+    ps2_object_draw_plan_t plan = {0};
+    int force_visible = 0, force_explored = 0;
+    if(tile_visibility != 0x0F && master->type >= 0x32 && self->fC6 != 0) {
+        if((self->fF4 & current->fog_visible_mask) != 0)
+            force_visible = 1;
+        else if((self->fF4 & current->fog_explored_mask) != 0)
+            force_explored = 1;
+    }
+    if(master->unit_class == 0x22)
+        force_visible = 1;
+    if((tile_visibility == 0x0F || force_visible) && master->f57 != 3) {
+        if(self->owner == NULL)
+            return object_error("missing original visible draw owner");
+        plan.sprite = plan.selection = 1;
+        plan.color = self->owner->color;
+        plan.clear_queue_mask = tile_visibility != 0x0F;
+        plan.visibility = 0x0F;
+    } else if(tile_visibility == 0x80 || force_explored) {
+        plan.visibility = 0x80;
+        if(master->f57 == 3) {
+            if(self->owner == NULL || self->owner->number < 0 ||
+               self->owner->number >= PS2_PLAYER_RELATION_COUNT)
+                return object_error("original ghost draw owner outside relation row");
+            if(current->relations[self->owner->number] != 0) {
+                plan.sprite = plan.selection = 1;
+                plan.color = self->ghost_color;
+            }
+        } else if(master->f57 != 0) {
+            if(self->owner == NULL)
+                return object_error("missing original explored draw owner");
+            plan.sprite = plan.selection = 1;
+            plan.color = self->owner->color;
+        } else {
+            plan.selection = self->f36 != 0;
+        }
+    }
+    *out = plan;
+    return 1;
 }
 
 static const ps2_map_objects_t *object_neighbor_map(const ps2_object_t *self,
@@ -1236,11 +1376,52 @@ void ps2_func_1D0350(int16_t scale_x, int16_t scale_y, float x, float y, float z
                      int16_t *screen_x, int16_t *screen_y,
                      int32_t offset_x, int32_t offset_y) {
     volatile float projected = (float)scale_x * (x + y);
-    *screen_x = object_signed_half((uint32_t)(offset_x + ps2_func_123350(projected)));
+    *screen_x = object_signed_half((uint32_t)offset_x +
+                                   (uint32_t)ps2_func_123350(projected));
     float height = ((1.0f + y) - x) - z;
     projected = (float)scale_y * height;
-    *screen_y = object_signed_half((uint32_t)(offset_y + ps2_func_123350(projected) -
-                                              scale_y));
+    *screen_y = object_signed_half((uint32_t)offset_y +
+                                   (uint32_t)ps2_func_123350(projected) -
+                                   (uint32_t)(int32_t)scale_y);
+}
+
+static void object_screen_offsets(int16_t scale_x, int16_t scale_y,
+                                    float fx, float fy, float projected,
+                                    float z, float height,
+                                    ps2_object_screen_anchors_t *out) {
+    out->sprite_x = object_signed_half((uint32_t)ps2_func_123350(
+        (float)scale_x * (fx + fy)));
+    out->sprite_y = object_signed_half((uint32_t)ps2_func_123350(
+        (float)scale_y * (projected - z)));
+    out->ground_x = out->sprite_x;
+    out->ground_y = object_signed_half((uint32_t)ps2_func_123350(
+        (float)scale_y * (projected - height)));
+}
+
+int ps2_object_screen_anchors(const ps2_object_t *self, const ps2_scn_map_t *map,
+                              int32_t origin_x, int32_t origin_y,
+                              ps2_object_screen_anchors_t *out) {
+    if(self == NULL || map == NULL || map->tiles == NULL || out == NULL ||
+       map->width <= 0 || map->width > 200 || map->height <= 0 || map->height > 200 ||
+       !isfinite(self->x) || !isfinite(self->y) || !isfinite(self->z) ||
+       self->x < 0 || self->y < 0 || self->x >= map->width || self->y >= map->height)
+        return object_error("invalid original object screen projection");
+    int32_t tx = ps2_func_123350(self->x), ty = ps2_func_123350(self->y);
+    const ps2_scn_tile_t *tile = &map->tiles[(size_t)ty * (size_t)map->width + (size_t)tx];
+    float fx = self->x - (float)tx, fy = self->y - (float)ty;
+    ps2_scn_slope_t slope = ps2_scn_tile_slope(tile->f04, fx, fy);
+    float height = (float)tile->elevation + slope.height;
+    float projected = ((1.0f + slope.bias) + fy) - fx;
+    int16_t base_x = object_signed_half((uint32_t)origin_x + (uint32_t)tile->screen_x);
+    int16_t base_y = object_signed_half((uint32_t)origin_y + (uint32_t)tile->screen_y +
+                                        tile->elevation * PS2_SCN_SCALE_Y);
+    object_screen_offsets(PS2_SCN_SCALE_X, PS2_SCN_SCALE_Y, fx, fy, projected,
+                            self->z, height, out);
+    out->sprite_x += base_x;
+    out->sprite_y += base_y;
+    out->ground_x += base_x;
+    out->ground_y += base_y;
+    return 1;
 }
 
 int ps2_object_selection_geometry(const ps2_object_t *self,
@@ -1510,7 +1691,8 @@ int ps2_func_263A30(ps2_object_t *self, const ps2_object_initialization_view_t *
     index = owner->vtable->add(owner, self,
                                (uint8_t)ps2_func_26AD20(self, 1),
                                (uint8_t)ps2_func_26AD20(self, 4));
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(owner, index,
+            (uint8_t)ps2_func_26AD20(self, 1), (uint8_t)ps2_func_26AD20(self, 4)))
         return -1;
     self->player_index = object_signed_half((uint32_t)index);
     if(self->master == NULL || self->owner == NULL || self->owner->registry == NULL)
@@ -1609,7 +1791,8 @@ int ps2_func_267530(ps2_object_t *self, ps2_object_player_t *owner,
         return object_error("func_267530 destination owner vt+110 not ported");
     index = owner->vtable->add(owner, self,
             (uint8_t)ps2_func_26AD20(self, 1), (uint8_t)ps2_func_26AD20(self, 4));
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(owner, index,
+            (uint8_t)ps2_func_26AD20(self, 1), (uint8_t)ps2_func_26AD20(self, 4)))
         return -1;
     self->player_index = object_signed_half((uint32_t)index);
     if(self->master == NULL)
@@ -2448,13 +2631,13 @@ int ps2_func_266D20(ps2_object_t *self, const ps2_object_motion_view_t *view,
     if(self->vtable->set_elevation(self, height, &ignored) < 0)
         return -1;
     projected = ((1.0f + slope.bias) + fy) - fx;
-    self->screen_x = object_signed_half((uint32_t)ps2_func_123350(
-        (float)view->scale_x * (fx + fy)));
-    self->screen_y = object_signed_half((uint32_t)ps2_func_123350(
-        (float)view->scale_y * (projected - self->z)));
-    self->ground_x = self->screen_x;
-    self->ground_y = object_signed_half((uint32_t)ps2_func_123350(
-        (float)view->scale_y * (projected - height)));
+    ps2_object_screen_anchors_t offsets;
+    object_screen_offsets(view->scale_x, view->scale_y, fx, fy, projected,
+                            self->z, height, &offsets);
+    self->screen_x = offsets.sprite_x;
+    self->screen_y = offsets.sprite_y;
+    self->ground_x = offsets.ground_x;
+    self->ground_y = offsets.ground_y;
     *terrain_height = height;
     return 1;
 }
@@ -4614,8 +4797,10 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
                                  const uint8_t *buf, size_t size) {
     genie_unit_t *units;
     ps2_object_damage_graphic_t *damage_storage;
+    ps2_technology_attack_t *attribute_storage;
     unsigned present, i, j;
     size_t used, damage_total = 0, damage_next = 0;
+    size_t attribute_total = 0, attribute_next = 0;
     if(table == NULL || buf == NULL)
         return object_error("invalid civilization master table input");
     units = malloc(GENIE_MAX_UNITS * sizeof(*units));
@@ -4626,19 +4811,34 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
         return object_error("invalid or trailing civilization master data");
     }
     for(i = 0; i < GENIE_MAX_UNITS; ++i)
-        if(units[i].present)
+        if(units[i].present) {
             damage_total += units[i].damage_count;
+            if(units[i].attack_record_count > INT16_MAX ||
+               units[i].armour_record_count > INT16_MAX) {
+                free(units);
+                return object_error("combat attribute count exceeds native signed16");
+            }
+            attribute_total += units[i].attack_record_count + units[i].armour_record_count;
+        }
     damage_storage = damage_total == 0 ? NULL :
         calloc(damage_total, sizeof(*damage_storage));
     if(damage_total != 0 && damage_storage == NULL) {
         free(units);
         return object_error("civilization damage graphics allocation failed");
     }
-    free(table->damage_storage);
-    memset(table, 0, sizeof(*table));
+    attribute_storage = attribute_total == 0 ? NULL :
+        calloc(attribute_total, sizeof(*attribute_storage));
+    if(attribute_total != 0 && attribute_storage == NULL) {
+        free(damage_storage);
+        free(units);
+        return object_error("civilization combat attribute allocation failed");
+    }
+    ps2_object_master_table_release(table);
     table->present = present;
     table->damage_storage = damage_storage;
     table->damage_storage_count = damage_total;
+    table->attribute_storage = attribute_storage;
+    table->attribute_storage_count = attribute_total;
     for(i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
         const genie_unit_t *unit = &units[i];
         ps2_object_master_t *master = &table->entries[i];
@@ -4668,6 +4868,31 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
             master->f108 = unit->attack_type;
             memcpy(master->weapon_offset, unit->weapon_offset, sizeof(master->weapon_offset));
             master->f118 = unit->min_range;
+            master->f11C = unit->displayed_melee_armour;
+            master->f11E = unit->displayed_attack;
+            master->f120 = unit->displayed_range;
+            master->f124 = unit->displayed_reload;
+            master->f128 = unit->accuracy_dispersion;
+            master->native_attributes = 1;
+            master->attack_count = (int16_t)unit->attack_record_count;
+            master->armor_count = (int16_t)unit->armour_record_count;
+            master->attack_capacity = unit->attack_record_count;
+            master->armor_capacity = unit->armour_record_count;
+            for(unsigned kind = 0; kind < 2; ++kind) {
+                unsigned count = kind == 0 ? unit->attack_record_count : unit->armour_record_count;
+                const uint8_t *raw = kind == 0 ? unit->attack_data : unit->armour_data;
+                ps2_technology_attack_t *records = count != 0 ?
+                    attribute_storage + attribute_next : NULL;
+                for(unsigned k = 0; k < count; ++k) {
+                    uint16_t type = (uint16_t)raw[k * 4u] | (uint16_t)((uint16_t)raw[k * 4u + 1u] << 8);
+                    uint16_t amount = (uint16_t)raw[k * 4u + 2u] | (uint16_t)((uint16_t)raw[k * 4u + 3u] << 8);
+                    records[k].kind = type <= INT16_MAX ? (int16_t)type : (int16_t)((int32_t)type - 65536);
+                    records[k].amount = amount <= INT16_MAX ? (int16_t)amount : (int16_t)((int32_t)amount - 65536);
+                }
+                if(kind == 0) master->attacks = records;
+                else master->armor = records;
+                attribute_next += count;
+            }
         }
         master->f172 = unit->building_f172;
         memcpy(master->f178, unit->building_f178, sizeof(master->f178));
@@ -4683,6 +4908,10 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
             master->building_sound_id = unit->building_sound_id;
             memcpy(master->f180, unit->building_f180, sizeof(master->f180));
             memcpy(master->f190, unit->building_f190, sizeof(master->f190));
+            master->f1A4_id = unit->building_f1A4_id;
+            master->f1A8 = unit->building_f1A8;
+            master->f1AC = unit->building_f1AC;
+            memcpy(master->f1B2, unit->building_f1B2, sizeof(master->f1B2));
         }
         master->size_x = unit->size_x;
         master->size_y = unit->size_y;
@@ -4765,6 +4994,11 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
         master->f160 = unit->f160;
         master->f158 = unit->f158;
         master->f148 = unit->f148;
+        master->f14C = unit->f14C; master->f150 = unit->f150; master->f154 = unit->f154;
+        master->f164_id = unit->f164_id;
+        master->f144 = unit->f144;
+        master->f145 = unit->max_projectiles;
+        master->f142 = unit->displayed_pierce_armour;
         for(j = 0; j < 3; ++j) {
             master->storage[j].id = unit->storage[j].id;
             master->storage[j].amount = unit->storage[j].amount;
@@ -4772,6 +5006,7 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
             master->costs[j].id = unit->costs[j].type;
             master->costs[j].amount = unit->costs[j].amount;
             master->costs[j].mode = unit->cost_mode[j];
+            master->cost_reserved[j] = unit->cost_reserved[j];
         }
         if(unit->unit_class == 5) {
             master->f76 = 1;
@@ -4791,6 +5026,7 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
             case 621: case 620: case 619: case 618: case 109:
                 master->build_time = 164;
                 master->costs[1] = (ps2_object_cost_t){2, 100, 1};
+                master->cost_reserved[1] = 0;
                 break;
             }
         }
@@ -4806,9 +5042,97 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
 
 void ps2_object_master_table_release(ps2_object_master_table_t *table) {
     if(table != NULL) {
+        for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
+            if(table->entries[i].dynamic_attributes) {
+                free(table->entries[i].attacks);
+                free(table->entries[i].armor);
+            }
+        }
         free(table->damage_storage);
+        free(table->attribute_storage);
         memset(table, 0, sizeof(*table));
     }
+}
+
+int ps2_object_master_table_clone(ps2_object_master_table_t *table,
+                                  const ps2_object_master_table_t *source) {
+    ps2_object_master_table_t *copy;
+    size_t damage_total = 0, attribute_total = 0, damage_next = 0, attribute_next = 0;
+    if(table == NULL || source == NULL || table == source)
+        return object_error("master table clone requires distinct tables");
+    for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
+        const ps2_object_master_t *master = source->master[i];
+        if(master == NULL)
+            continue;
+        damage_total += master->damage_count;
+        if(master->attack_count > 0) attribute_total += (size_t)master->attack_count;
+        if(master->armor_count > 0) attribute_total += (size_t)master->armor_count;
+    }
+    copy = calloc(1, sizeof(*copy));
+    if(copy == NULL)
+        return object_error("player master table allocation failed");
+    if(damage_total != 0)
+        copy->damage_storage = calloc(damage_total, sizeof(*copy->damage_storage));
+    if(attribute_total != 0)
+        copy->attribute_storage = calloc(attribute_total, sizeof(*copy->attribute_storage));
+    if((damage_total != 0 && copy->damage_storage == NULL) ||
+       (attribute_total != 0 && copy->attribute_storage == NULL)) {
+        ps2_object_master_table_release(copy);
+        free(copy);
+        return object_error("player master record allocation failed");
+    }
+    copy->damage_storage_count = damage_total;
+    copy->attribute_storage_count = attribute_total;
+    for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
+        const ps2_object_master_t *master = source->master[i];
+        ps2_object_master_t *destination = &copy->entries[i];
+        ps2_technology_master_clone_storage_t storage = {0};
+        int result;
+        if(master == NULL)
+            continue;
+        storage.damage = master->damage_count != 0 ? copy->damage_storage + damage_next : NULL;
+        storage.damage_capacity = master->damage_count;
+        storage.attacks = master->attack_count > 0 ? copy->attribute_storage + attribute_next : NULL;
+        storage.attack_capacity = master->attack_count > 0 ? (size_t)master->attack_count : 0;
+        attribute_next += storage.attack_capacity;
+        storage.armor = master->armor_count > 0 ? copy->attribute_storage + attribute_next : NULL;
+        storage.armor_capacity = master->armor_count > 0 ? (size_t)master->armor_count : 0;
+        attribute_next += storage.armor_capacity;
+        switch(master->type) {
+        case 10: result = ps2_func_1C5B50(destination, master, storage.damage, storage.damage_capacity); break;
+        case 20: result = ps2_func_1C2C60(destination, master, &storage); break;
+        case 25: result = ps2_func_1C47A0(destination, master, &storage); break;
+        case 30: result = ps2_func_1C52B0(destination, master, &storage); break;
+        case 40: result = ps2_func_1C2220(destination, master, &storage); break;
+        case 50: result = ps2_func_1C3220(destination, master, &storage); break;
+        case 60: result = ps2_func_1C4B80(destination, master, &storage); break;
+        case 70: result = ps2_func_2D6F60(destination, master, &storage); break;
+        case 80: result = ps2_func_2D53B0(destination, master, &storage); break;
+        default: result = object_error("unported native master clone family"); break;
+        }
+        if(result != 1) {
+            ps2_object_master_table_release(copy);
+            free(copy);
+            return -1;
+        }
+        destination->base_methods = master->base_methods;
+        destination->create = master->create;
+        destination->create_ghost = master->create_ghost;
+        destination->motion_limit_58 = master->motion_limit_58;
+        destination->motion_limit_5C = master->motion_limit_5C;
+        destination->turn_rate = master->turn_rate;
+        destination->genie_def = master->genie_def;
+        copy->master[i] = destination;
+        ++copy->present;
+        damage_next += storage.damage_capacity;
+    }
+    ps2_object_master_table_release(table);
+    *table = *copy;
+    for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i)
+        if(table->master[i] != NULL)
+            table->master[i] = &table->entries[i];
+    free(copy);
+    return 0;
 }
 
 int ps2_object_master_bind_references(ps2_object_master_t *master,
@@ -4848,6 +5172,18 @@ int ps2_object_master_bind_references(ps2_object_master_t *master,
        master->attack_graphic_id >= 0 &&
        (size_t)master->attack_graphic_id >= graphic_count)
         return object_error("combat master attack graphic id outside loaded bank");
+    if(master->type >= GENIE_UNIT_CREATABLE && graphics != NULL &&
+       master->f164_id >= 0 && (size_t)master->f164_id >= graphic_count)
+        return object_error("TRIBE master graphic id outside loaded bank");
+    if(master->type == GENIE_UNIT_BUILDING) {
+        if(graphics != NULL && master->construction_graphic_id >= 0 &&
+           (size_t)master->construction_graphic_id >= graphic_count)
+            return object_error("construction graphic id outside loaded bank");
+        if(sounds != NULL && ((master->building_sound_id >= 0 &&
+           (size_t)master->building_sound_id >= sound_count) || (master->f1A4_id >= 0 &&
+           (size_t)master->f1A4_id >= sound_count)))
+            return object_error("building sound id outside loaded bank");
+    }
 #define GRAPHIC(id) (graphics != NULL && (id) >= 0 ? graphics[(id)] : NULL)
 #define SOUND(id) (sounds != NULL && (id) >= 0 ? sounds[(id)] : NULL)
     master->standing_graphic = GRAPHIC(graphic_ids[0]);
@@ -4859,6 +5195,13 @@ int ps2_object_master_bind_references(ps2_object_master_t *master,
     }
     if(master->type >= GENIE_UNIT_COMBAT)
         master->attack_graphic = GRAPHIC(master->attack_graphic_id);
+    if(master->type >= GENIE_UNIT_CREATABLE)
+        master->f164 = GRAPHIC(master->f164_id);
+    if(master->type == GENIE_UNIT_BUILDING) {
+        master->construction_graphic = GRAPHIC(master->construction_graphic_id);
+        master->building_sound = SOUND(master->building_sound_id);
+        master->f1A4 = SOUND(master->f1A4_id);
+    }
     master->f2C = SOUND(sound_ids[0]);
     master->creation_sound = SOUND(sound_ids[1]);
     master->f34 = SOUND(sound_ids[2]);
@@ -5132,10 +5475,9 @@ static int pool_contains(const ps2_object_t *slots, size_t count,
         (address - base) % sizeof(*slots) == 0;
 }
 
-int ps2_func_367470(ps2_object_pool_t *pool, ps2_object_t *object) {
+static int pool_release_kind(const ps2_object_pool_t *pool,
+                             const ps2_object_t *object, int *normal) {
     int in_type10, in_normal;
-    if(object == NULL)
-        return 0;
     if(pool == NULL)
         return object_error("invalid func_367470 pool");
     in_type10 = pool_contains(pool->type10, PS2_POOL_TYPE10_COUNT, object);
@@ -5146,22 +5488,49 @@ int ps2_func_367470(ps2_object_pool_t *pool, ps2_object_t *object) {
         return object_error("func_367470 object does not belong to this pool");
     if(object->pool_type == 0)
         return object_error("func_367470 object already released");
-    if((object->pool_type == 10 && in_type10) || object->pool_type == 60 ||
-       object->pool_type == 25) {
+    *normal = !((object->pool_type == 10 && in_type10) ||
+               object->pool_type == 60 || object->pool_type == 25);
+    if(*normal && (!in_normal || !valid_pool_counters(pool)))
+       return object_error("inconsistent func_367470 normal pool");
+    return 0;
+}
+
+static void pool_release_slot(ps2_object_pool_t *pool, ps2_object_t *object,
+                             int normal) {
+    object->pool_type = 0;
+    if(normal) {
+       ++pool->recycled;
+       ++pool->remaining;
+    }
+}
+
+int ps2_object_pool_release_destroyed(ps2_object_pool_t *pool,
+                                     ps2_object_t *object) {
+    int normal;
+    if(object == NULL)
+       return 0;
+    if(pool_release_kind(pool, object, &normal) < 0)
+       return -1;
+    pool_release_slot(pool, object, normal);
+    return 0;
+}
+
+int ps2_func_367470(ps2_object_pool_t *pool, ps2_object_t *object) {
+    int normal;
+    if(object == NULL)
+       return 0;
+    if(pool_release_kind(pool, object, &normal) < 0)
+       return -1;
+    if(!normal) {
         if(object->vtable == NULL || object->vtable->destroy == NULL)
             return object_error("object vt+0x14 destructor not ported");
         object->vtable->destroy(object, 1);
-        object->pool_type = 0;
     } else {
-        if(!in_normal || !valid_pool_counters(pool))
-            return object_error("inconsistent func_367470 normal pool");
         if(object->vtable == NULL || object->vtable->recycle == NULL)
             return object_error("object vt+0x398 recycle not ported");
         object->vtable->recycle(object);
-        object->pool_type = 0;
-        ++pool->recycled;
-        ++pool->remaining;
     }
+    pool_release_slot(pool, object, normal);
     return 0;
 }
 
@@ -5239,6 +5608,28 @@ ps2_object_t *ps2_func_332E60(const ps2_object_registry_t *registry, int32_t id)
     return registry->objects[id];
 }
 
+int ps2_func_314550(const ps2_object_registry_t *world, int32_t player,
+                    int32_t master_id, uint32_t kind, uint32_t work) {
+    const ps2_object_player_t *owner;
+    const ps2_object_master_t *master;
+    const ps2_object_task_list_t *list;
+    if(world == NULL || world->players == NULL || player < 0 ||
+       (size_t)player >= world->player_count ||
+       (owner = world->players[player]) == NULL || owner->master == NULL ||
+       master_id < 0 || (size_t)master_id >= owner->master_count ||
+       (master = owner->master[master_id]) == NULL || (list = master->tasks) == NULL)
+        return object_error("missing func_314550 private master/task list");
+    for(int32_t i = 0; i < list->count; ++i) {
+        const ps2_object_task_t *task;
+        if(list->tasks == NULL || (size_t)i >= list->capacity ||
+           (task = list->tasks[i]) == NULL)
+            return object_error("func_314550 task scan outside borrowed backing");
+        if(task->data.f06 == (uint8_t)kind && task->data.f08 == (uint8_t)work)
+            return 1;
+    }
+    return 0;
+}
+
 int32_t ps2_func_332EA0(ps2_object_registry_t *registry) {
     int32_t id;
     if(!valid_registry(registry))
@@ -5280,7 +5671,7 @@ int ps2_func_1EBAA0(ps2_object_list_t *list, ps2_object_t *object) {
     if(!valid_object_list(list) || object == NULL)
         return object_error("invalid func_1EBAA0 player object list input");
     if(ps2_func_1EBA00(list))
-        return object_error("func_1EBAA0 player object list full");
+        return -1;
     index = list->count;
     list->items[index] = object;
     ++list->count;
@@ -5442,6 +5833,15 @@ static ps2_object_list_t *registration_list(ps2_object_player_t *self,
     return flag1 ? &self->flag1_objects : flag4 ? &self->flag4_objects : &self->objects;
 }
 
+int ps2_object_player_add_skipped(const ps2_object_player_t *self, int index,
+                                  uint8_t flag1, uint8_t flag4) {
+    const ps2_object_list_t *list;
+    if(index != -1 || self == NULL)
+        return 0;
+    list = flag1 ? &self->flag1_objects : flag4 ? &self->flag4_objects : &self->objects;
+    return valid_object_list(list) && ps2_func_1EBA00(list);
+}
+
 int ps2_func_2077B0(ps2_object_player_t *self, ps2_object_t *object,
                     uint8_t flag1, uint8_t flag4) {
     int index;
@@ -5452,8 +5852,11 @@ int ps2_func_2077B0(ps2_object_player_t *self, ps2_object_t *object,
     if(ps2_func_207AB0(self, object->master->id, 1) < 0 ||
        ps2_func_207C30(self, object->master->id, 1) < 0)
         return -1;
+    if(!valid_object_list(registration_list(self, flag1, flag4)))
+        return object_error("invalid func_2077B0 player object list");
+    /* A full list yields index -1; the registry add still runs. */
     index = ps2_func_1EBAA0(registration_list(self, flag1, flag4), object);
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(self, index, flag1, flag4))
         return -1;
     if(self->registry->vtable->add(self->registry, object) < 0)
         return -1;
@@ -5503,7 +5906,8 @@ int ps2_func_26A540(ps2_object_t *self, int32_t enabled) {
         return object_error("func_26A540 owner vt+0x110 not ported");
     index = owner->vtable->add(owner, self, (self->flags & 1u) != 0,
                                (self->flags & 4u) != 0);
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(owner, index,
+            (self->flags & 1u) != 0, (self->flags & 4u) != 0))
         return -1;
     self->player_index = (int16_t)index;
     return 1;
@@ -5619,7 +6023,8 @@ int ps2_func_264120(ps2_object_t *self) {
         return -1;
     self->id = (int16_t)id;
     index = owner->vtable->add(owner, self, (self->flags & 1) != 0, (self->flags & 4) != 0);
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(owner, index,
+            (self->flags & 1) != 0, (self->flags & 4) != 0))
         return -1;
     self->player_index = (int16_t)index;
     return index;
@@ -5824,6 +6229,15 @@ int ps2_func_204160(ps2_object_player_t *self, int16_t id, float amount, uint32_
     value = self->resources[id];
     if(!(self->resource_f4C[id] <= value))
         self->resource_f4C[id] = value < 0.0f ? 0.0f : value;
+    return 1;
+}
+
+int ps2_func_208260(ps2_object_player_t *self) {
+    if(self == NULL)
+        return object_error("invalid func_208260 player");
+    if(self->number != 0 && self->f1B2E >= 50)
+        return 0;
+    add_count(&self->f1B2E, 1);
     return 1;
 }
 
@@ -6704,6 +7118,98 @@ int ps2_func_13AB90(ps2_object_t *self, ps2_object_player_t *owner,
     return self->vtable->queue_action(self, NULL, view->queue);
 }
 
+int ps2_func_2E01E0(const ps2_object_player_t *self, int16_t id, float quantity,
+                    uint16_t *failure, uint32_t skip_population,
+                    uint32_t pending_commands, uint32_t pending_resources) {
+    const ps2_object_master_t *master;
+    int index;
+    if(failure != NULL)
+        *failure = UINT16_MAX;
+    if(self == NULL || self->master == NULL || id < 0 ||
+       (size_t)id >= self->master_count)
+        return object_error("invalid func_2E01E0 player/master id");
+    master = self->master[id];
+    if(master == NULL || master->type < GENIE_UNIT_CREATABLE)
+        return 0;
+    if(master->type == GENIE_UNIT_BUILDING && master->f1A0 != -1) {
+        if(master->f1A0 < 0 || (size_t)master->f1A0 >= self->master_count)
+            return object_error("func_2E01E0 alternate master outside native bank");
+        if(self->master[master->f1A0] != NULL)
+            master = self->master[master->f1A0];
+    }
+    for(index = 0; index < 3; ++index) {
+        const ps2_object_cost_t *cost = &master->costs[index];
+        if(cost->id < 0)
+            continue;
+        if(cost->id == 4) {
+            if(skip_population == 0) {
+                float population, limit, houses, available;
+                volatile float requested;
+                if(self->resources == NULL || self->resource_count <= 80)
+                    return object_error("func_2E01E0 missing native population resources");
+                population = self->resources[11];
+                limit = self->resources[32];
+                if(limit <= population) {
+                    if(failure != NULL)
+                        *failure = 32;
+                    return 0;
+                }
+                houses = population + self->resources[4];
+                available = houses;
+                if(limit < houses)
+                    available = limit;
+                requested = (float)cost->amount * quantity;
+                requested = requested + population;
+                requested = requested + self->resources[80];
+                if(available < requested) {
+                    if(failure != NULL)
+                        *failure = houses < limit ? 4 : 32;
+                    return 0;
+                }
+            }
+        } else {
+            volatile float available, required;
+            if(self->resources == NULL || (size_t)cost->id >= self->resource_count)
+                return object_error("func_2E01E0 cost resource outside native bank");
+            available = self->resources[cost->id];
+            if(cost->id < 4) {
+                if(pending_commands != 0)
+                    available = available - self->resource_f3C[cost->id];
+                if(pending_resources != 0)
+                    available = available - self->resource_f4C[cost->id];
+            }
+            required = (float)cost->amount * quantity;
+            if(available < required) {
+                if(failure != NULL)
+                    *failure = (uint16_t)cost->id;
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+int ps2_func_2E03F0(ps2_object_player_t *self, int16_t id, float quantity,
+                    uint32_t skip_population) {
+    const ps2_object_master_t *master;
+    int index, result;
+    result = ps2_func_2E01E0(self, id, quantity, NULL, skip_population, 0, 0);
+    if(result <= 0)
+        return result;
+    master = self->master[id];
+    for(index = 0; index < 3; ++index) {
+        const ps2_object_cost_t *cost = &master->costs[index];
+        volatile float amount;
+        if(cost->id < 0 || cost->mode == 0)
+            continue;
+        if(self->resources == NULL || (size_t)cost->id >= self->resource_count)
+            return object_error("func_2E03F0 payment resource outside native bank");
+        amount = (float)cost->amount * quantity;
+        self->resources[cost->id] = self->resources[cost->id] - amount;
+    }
+    return 1;
+}
+
 int ps2_func_2E04D0(ps2_object_player_t *self, int16_t id) {
     const ps2_object_master_t *master;
     int index;
@@ -6751,6 +7257,155 @@ void ps2_func_26FF60(ps2_object_t *self) {
         self->f150 = NULL;
     }
     self->f156 = 0;
+}
+
+int ps2_func_26FC20(ps2_object_t *self, int16_t tech, int32_t notification,
+                    const ps2_action_queue_view_t *view) {
+    ps2_action_state_t *action;
+    if(self == NULL || view == NULL || view->actions == NULL)
+        return object_error("missing func_26FC20 building/action pool");
+    action = ps2_func_366B70(view->actions);
+    if(action == NULL)
+        return 0;
+    if(ps2_func_363410(action, self, tech, notification, view) < 0)
+        return -1;
+    if(ps2_func_138D10(self->f12C, view) < 0)
+        return -1;
+    return ps2_func_139430(self->f12C, action, view) < 0 ? -1 : 1;
+}
+
+int ps2_func_270900(ps2_object_t *self, int16_t *id, int16_t *pct) {
+    ps2_action_state_t *action;
+    if(self == NULL || id == NULL || pct == NULL)
+        return object_error("missing func_270900 building/outputs");
+    *id = -1;
+    *pct = 0;
+    if(self->f14C == NULL)
+        return object_error("missing func_270900 production list");
+    action = ps2_func_139860(self->f14C);
+    if(action != NULL && action->kind == 0x66)
+        return ps2_func_347880(action, id, pct);
+    if(self->f157 == 0)
+        return 0;
+    if(self->f150 == NULL)
+        return object_error("missing func_270900 queued production");
+    *id = self->f150[0].id;
+    return 1;
+}
+
+int ps2_func_2794A0(ps2_object_t *self, int16_t *kind, int16_t *id, int16_t *pct) {
+    ps2_action_state_t *action;
+    if(self == NULL || kind == NULL || id == NULL || pct == NULL)
+        return object_error("missing func_2794A0 object/outputs");
+    *id = -1;
+    *pct = 0;
+    if(self->fCC == NULL)
+        return object_error("missing func_2794A0 action list");
+    action = ps2_func_139860(self->fCC);
+    *kind = action != NULL ? action->kind : 0;
+    if(*kind == 0x7B || *kind == 0x7C || *kind == 0x7D)
+        return ps2_func_347810(action, pct);
+    if(*kind == 0x67 || *kind == 0x66)
+        return ps2_func_347880(action, id, pct);
+    return 0;
+}
+
+int ps2_func_26EC90(ps2_object_t *self, int16_t *kind, int16_t *id, int16_t *pct,
+                   uint8_t *flag, int32_t mode) {
+    ps2_action_state_t *action;
+    int result;
+    (void)mode;
+    if(self == NULL || kind == NULL || id == NULL || pct == NULL || self->f12C == NULL)
+        return object_error("missing func_26EC90 building/research list/outputs");
+    action = ps2_func_139860(self->f12C);
+    if(action != NULL) {
+        *id = -1;
+        *pct = 0;
+        *kind = action->kind;
+        if(*kind == 0x67)
+            return ps2_func_347880(action, id, pct);
+    }
+    if(self->owner == NULL)
+        return object_error("missing func_26EC90 player");
+    if(self->owner->resource_f00 != 0) {
+        result = ps2_func_270900(self, id, pct);
+        if(result < 0)
+            return -1;
+        if(result != 0) {
+            *kind = 0x66;
+            if(flag != NULL)
+                *flag = 0;
+            return 1;
+        }
+    }
+    return ps2_func_2794A0(self, kind, id, pct);
+}
+
+int ps2_func_26FCC0(ps2_object_t *self, int16_t id, int32_t quantity,
+                    const ps2_object_production_cancel_view_t *view) {
+    ps2_object_production_t *next;
+    uint16_t low = (uint16_t)quantity;
+    int16_t count;
+    float population;
+    int result, merge;
+    if(self == NULL || self->owner == NULL)
+        return object_error("invalid func_26FCC0 building/owner");
+    if(self->f158 >= 15) {
+        if(view == NULL || view->game_notify == NULL)
+            return object_error("func_26FCC0 full-queue game vt+44 not ported");
+        if(view->game_notify(view->game, 0x84, self->owner->number, id) < 0)
+            return -1;
+        return 0;
+    }
+    memcpy(&count, &low, sizeof count);
+    if((int)self->f158 + count > 15) {
+        quantity = 15 - (int)self->f158;
+        count = (int16_t)quantity;
+    }
+    for(;;) {
+        result = ps2_func_2E03F0(self->owner, id, (float)quantity, 1);
+        if(result < 0)
+            return -1;
+        if(result != 0)
+            break;
+        if(count < 2)
+            return 0;
+        quantity = (int32_t)count - 1;
+        count = (int16_t)quantity;
+    }
+    if(ps2_func_2E6C60(self->owner, id, &population) < 0)
+        return -1;
+    if(self->owner->vtable == NULL || self->owner->vtable->add_resource == NULL)
+        return object_error("func_26FCC0 owner vt+7C not ported");
+    volatile float reserved = (float)quantity * population;
+    if(self->owner->vtable->add_resource(self->owner, 0x50, reserved, 0) < 0)
+        return -1;
+    if(self->f157 > self->f156 || (self->f150 == NULL && self->f156 != 0))
+        return object_error("func_26FCC0 invalid native production array");
+    merge = self->f157 != 0 && self->f150[self->f157 - 1].id == id;
+    if(!merge) {
+        if(self->f157 == self->f156) {
+            next = calloc((size_t)self->f156 + 15, sizeof *next);
+            if(next == NULL)
+                return object_error("func_26FCC0 could not grow native production array");
+            if(self->f150 != NULL) {
+                memcpy(next, self->f150, (size_t)self->f156 * sizeof *next);
+                free(self->f150);
+            }
+            self->f150 = next;
+            self->f156 = (uint8_t)(self->f156 + 15);
+        }
+        self->f150[self->f157].id = id;
+        self->f150[self->f157].count = count;
+        self->f157 = (uint8_t)(self->f157 + 1);
+    } else {
+        low = (uint16_t)((uint16_t)self->f150[self->f157 - 1].count +
+                         (uint16_t)quantity);
+        memcpy(&self->f150[self->f157 - 1].count, &low, sizeof low);
+    }
+    self->f158 = (uint8_t)(self->f158 + (uint8_t)quantity);
+    self->f159 = (uint8_t)(self->f159 + 1);
+    return 1;
 }
 
 int ps2_func_270530(ps2_object_t *self, const ps2_object_production_cancel_view_t *view) {
@@ -6842,7 +7497,7 @@ static int object_spawn_probe(ps2_object_t *self, const ps2_object_spawn_search_
     if(placement->check == NULL)
         return object_error("unbound original building exit master vt+3C");
     result = placement->check(view->terrain, placement, self->owner, x, y,
-                              NULL, 1, 1, 1, 0, 0, 1, NULL, height_object);
+                              NULL, 1, 1, 1, 0, 0, 1, NULL, 0, height_object);
     if(result < 0)
         return -1;
     if((uint8_t)result != 0)
@@ -7061,7 +7716,8 @@ int ps2_func_274970(ps2_object_t *self, ps2_object_player_t *owner,
         return object_error("func_274970 destination owner vt+110 not ported");
     index = owner->vtable->add(owner, self,
             (uint8_t)ps2_func_26AD20(self, 1), (uint8_t)ps2_func_26AD20(self, 4));
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(owner, index,
+            (uint8_t)ps2_func_26AD20(self, 1), (uint8_t)ps2_func_26AD20(self, 4)))
         return -1;
     self->player_index = object_signed_half((uint32_t)index);
     if(self->state == 2) {

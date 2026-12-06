@@ -3,6 +3,7 @@
 #include "../src/ps2_visibility.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -184,7 +185,13 @@ int verify_terrain_case(const int32_t *cfg, const int32_t *definition_words,
             result = ps2_func_1C7860(&updates, &placement, &owner,
                 building.x, building.y, &blocker, (uint8_t)cfg[39], (uint8_t)cfg[40],
                 0, cfg[41], (uint8_t)cfg[42], (uint8_t)cfg[43],
-                cfg[44] ? &objects[0] : NULL, cfg[54] ? &objects[0] : NULL);
+                cfg[44] ? &objects[0] : NULL, 0,
+                cfg[54] ? &objects[0] : NULL);
+            break;
+        case 5:
+            building.f15A = (uint8_t)cfg[18];
+            result = ps2_func_270E30(&building, &view);
+            deferred = building.f15A;
             break;
         default:
             assert(0);
@@ -401,6 +408,18 @@ static void check_building_fog_and_extents(void) {
     cfg[27] = cfg[28] = test_word(3.0f); cfg[18] = 255;
     assert(verify_terrain_case(cfg, defs, input, output, report) == 1);
     assert(report[2] == 27 && memcmp(input, output, sizeof(input)) == 0);
+    cfg[0] = 5; cfg[18] = 27;
+    assert(verify_terrain_case(cfg, defs, input, output, report) == 1);
+    assert(report[2] == 255 && output[(1 * 8 + 1) * 28 + 5] == 27 &&
+           output[(5 * 8 + 5) * 28 + 7] == 0xCC);
+    cfg[18] = 255;
+    assert(verify_terrain_case(cfg, defs, input, output, report) == 1);
+    assert(report[2] == 255 && memcmp(input, output, sizeof(input)) == 0);
+    ps2_object_t deferred = {.f15A = 255};
+    assert(ps2_func_270E30(&deferred, NULL) == 1 && deferred.f15A == 255);
+    deferred.f15A = 27;
+    assert(ps2_func_270E30(&deferred, NULL) == -1 && deferred.f15A == 27);
+    cfg[0] = 2;
     cfg[15] = 2;
     assert(verify_terrain_case(cfg, defs, input, output, report) == 1);
     assert(report[2] == 255);
@@ -417,11 +436,128 @@ static void check_building_fog_and_extents(void) {
     assert(output[(3 * 8 + 1) * 28 + 5] == 27);
 }
 
+static const ps2_object_t *type70_blocker;
+static ps2_object_player_t *type70_current;
+static const ps2_object_garrison_query_view_t *type70_query_view;
+static int32_t type70_capacity_result;
+
+static int type70_capacity(ps2_object_t *blocker, int32_t *result) {
+    assert(blocker == type70_blocker);
+    *result = type70_capacity_result;
+    return 1;
+}
+
+static int type70_can_garrison(ps2_object_t *blocker,
+                                    ps2_object_player_t *current,
+                                    int16_t selected, int32_t zero) {
+    assert(blocker == type70_blocker && current == type70_current);
+    assert(selected == 3 && zero == 0);
+    return ps2_func_278990(blocker, current, selected, zero, type70_query_view);
+}
+
+static void check_type70_placement(void) {
+    ps2_scn_tile_t tiles[64] = {{0}};
+    ps2_scn_map_t map = {.width = 8, .height = 8, .tiles = tiles};
+    ps2_terrain_map_view_t terrain = {.map = &map};
+    ps2_object_t blocker = {.id = 42, .x = 3.5f, .y = 3.5f,
+                             .state = 2, .pool_type = 80, .hitpoints = 100.0f};
+    ps2_object_t *bucket[] = {&blocker}, **items[64] = {0};
+    ps2_map_objects_t spatial = {.map = &map, .items = items};
+    ps2_object_master_t master = {.type = 70, .size_x = 0.5f,
+                                   .size_y = 0.5f, .size_z = 1.0f, .unit_class = 4};
+    ps2_object_master_t other_master = {.type = 80, .size_x = 0.5f,
+                                         .size_y = 0.5f, .size_z = 1.0f,
+                                         .hitpoints = 100, .f01 = 4, .f1A8 = 1};
+    ps2_object_task_t task = {.data = {.f06 = 3, .f08 = 3}};
+    ps2_object_task_t *tasks[] = {&task};
+    ps2_object_task_list_t task_list = {.tasks = tasks, .count = 1, .capacity = 1};
+    const ps2_object_master_t *masters[4] = {NULL, NULL, NULL, &master};
+    float fraction = 0.2f;
+    ps2_object_garrison_query_view_t garrison = {
+        .minimum_health_fraction = &fraction, .capacity = type70_capacity
+    };
+    float cost = 1.0f;
+    ps2_terrain_placement_t placement = {
+        .master = &master, .adjacent = -1, .terrain_a = -1, .terrain_b = -1,
+        .costs = &cost, .cost_count = 1, .check = ps2_func_2D7F90
+    };
+    ps2_object_registry_t *world = calloc(1, sizeof(*world));
+    ps2_object_player_t owner = {.registry = world}, *players[] = {&owner};
+    int16_t selected = 3;
+    ps2_terrain_update_view_t view = {
+        .terrain = &terrain, .objects = &spatial, .game_mode = 7,
+        .mode7_master_id = &selected, .mode7_can_garrison = type70_can_garrison
+    };
+    int32_t blocked = -1;
+    assert(world != NULL);
+    blocker.master = &other_master;
+    blocker.owner = &owner;
+    master.tasks = &task_list;
+    owner.master = masters;
+    owner.master_count = 4;
+    tiles[3 * 8 + 3].f0D = 1;
+    items[3 * 8 + 3] = bucket;
+    world->capacity = 128;
+    world->objects[42] = &blocker;
+    world->players = players;
+    world->player_count = 1;
+    world->current_player = 0;
+    type70_blocker = &blocker;
+    type70_current = &owner;
+    type70_query_view = &garrison;
+    type70_capacity_result = 0x101;
+    assert(ps2_func_314550(world, 0, 3, 0x103, 0x103) == 1);
+    task.data.f08 = 0x103;
+    assert(ps2_func_314550(world, 0, 3, 3, 3) == 0);
+    task.data.f08 = 3;
+    assert(ps2_func_278990(NULL, NULL, -1, 0, NULL) == 0);
+    blocker.hitpoints = 20.0f;
+    assert(ps2_func_278990(&blocker, &owner, 3, 0, &garrison) == 0);
+    blocker.hitpoints = 100.0f;
+    assert(ps2_func_1C7860(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 6);
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 9);
+    assert(blocked == 42);
+    type70_capacity_result = 0x102;
+    assert(ps2_func_278990(&blocker, &owner, 3, 0, &garrison) == 0);
+    type70_capacity_result = 0x101;
+    other_master.unit_class = 20;
+    assert(ps2_func_278990(&blocker, &owner, 3, 0, &garrison) == 0);
+    task.data.f08 = 20;
+    assert(ps2_func_278990(&blocker, &owner, 3, 0, &garrison) == 1);
+    other_master.type = blocker.pool_type = 70;
+    blocker.f68 = (uint32_t)test_word(NAN);
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 2, NULL) == 6);
+    other_master.type = blocker.pool_type = 80;
+    task.data.f08 = 3;
+    other_master.unit_class = 0;
+    view.mode7_can_garrison = NULL;
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == -1);
+    selected = -1;
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 6);
+    view.game_mode = 0;
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 6);
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 0, 1, &blocker, 0, NULL) == 0);
+    master.size_x = master.size_y = 0.0f;
+    assert(ps2_func_1C7860(&view, &placement, &owner, 9.0f, 3.5f,
+                            NULL, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 7);
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 9.0f, 3.5f,
+                            NULL, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 0);
+    free(world);
+}
+
 int main(void) {
     check_paint_notifications();
     check_population_notification();
     check_building_fog_and_extents();
     check_real_population_creation_and_removal();
+    check_type70_placement();
     puts("original terrain paint/population/fog/overlay composition: PASS");
     return 0;
 }

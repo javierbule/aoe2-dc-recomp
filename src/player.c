@@ -62,10 +62,14 @@ static uint32_t keyboard_buttons(void) {
     return buttons;
 }
 
-uint32_t input_held(void) {
+static uint32_t controller_buttons(void) {
     maple_device_t *controller = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
     cont_state_t *state = controller == NULL ? NULL : maple_dev_status(controller);
-    return (state == NULL ? 0u : (uint32_t)state->buttons) | keyboard_buttons();
+    return state == NULL ? 0u : (uint32_t)state->buttons;
+}
+
+uint32_t input_held(void) {
+    return controller_buttons() | keyboard_buttons();
 }
 
 int input_analog(int *jx, int *jy) {
@@ -83,6 +87,12 @@ uint32_t input_pressed(void) {
     return pressed;
 }
 
+uint32_t input_controller_pressed(void) {
+    uint32_t buttons = controller_buttons();
+    uint32_t pressed = buttons & ~previous_buttons;
+    previous_buttons = buttons;
+    return pressed;
+}
 uint32_t game_hotkeys_held(void) {
     static const struct { kbd_key_t key; uint32_t bit; } map[] = {
         {KBD_KEY_1, GAME_KEY_1}, {KBD_KEY_2, GAME_KEY_2}, {KBD_KEY_3, GAME_KEY_3},
@@ -108,6 +118,10 @@ uint32_t game_hotkeys_pressed(void) {
     uint32_t pressed = held & ~previous_hotkeys;
     previous_hotkeys = held;
     return pressed;
+}
+
+void input_sync(void) {
+    previous_buttons = input_held();
 }
 
 int mouse_read(int *dx, int *dy, uint32_t *held, uint32_t *pressed) {

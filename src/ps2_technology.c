@@ -1,8 +1,12 @@
 #include "ps2_technology.h"
 #include "ps2_math.h"
 #include "ps2_tribe.h"
+#include "ps2_sprite.h"
 
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(ps2_technology_state_t) == 16, "original stride16");
@@ -116,6 +120,272 @@ int ps2_technology_parse_effects(const uint8_t *data, size_t size,
     return 1;
 }
 
+static void copy_base_members(ps2_object_master_t *self,
+                               const ps2_object_master_t *source) {
+#define COPY(field) memcpy(&self->field, &source->field, sizeof(self->field))
+    COPY(f01); COPY(elevation_mode); COPY(f03);
+    COPY(f04); COPY(f06); COPY(id); COPY(base_id); COPY(f0C); COPY(unit_class);
+    COPY(standing_graphic); COPY(secondary_graphic); COPY(dying_graphic);
+    COPY(los); COPY(size_x); COPY(size_y); COPY(size_z);
+    COPY(f2C); COPY(creation_sound); COPY(f34); COPY(f38);
+    COPY(f3C); COPY(hitpoints); COPY(f40); COPY(f41); COPY(f42); COPY(f43);
+    COPY(f44); COPY(f46); COPY(f48); COPY(f4A); COPY(f4C); COPY(f50);
+    COPY(f54); COPY(f56); COPY(f57); COPY(terrain_effect_id);
+    for(unsigned i = 0; i < 3; ++i) {
+        COPY(storage[i].id); COPY(storage[i].amount); COPY(storage[i].mode);
+    }
+    COPY(f6C); COPY(f73); COPY(f74); COPY(f75); COPY(f76); COPY(f77); COPY(f78);
+    COPY(f81); COPY(obstruction_kind); COPY(obstruction_category); COPY(f84); COPY(f88);
+    COPY(f8C); COPY(f90); COPY(f91); COPY(f92); COPY(f93);
+    COPY(f94); COPY(f98); COPY(f9C);
+    /* Serialized lookup keys accompany their loaded native references. */
+    COPY(standing_graphic_id); COPY(secondary_graphic_id); COPY(dying_graphic_id);
+    COPY(creation_sound_id); COPY(f2C_id); COPY(f34_id); COPY(f38_id);
+#undef COPY
+}
+
+int ps2_func_1C5B50(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   ps2_object_damage_graphic_t *damage, size_t capacity) {
+    uint8_t count;
+    if(self == NULL || source == NULL || self == source)
+        return technology_error("base master construction requires distinct masters");
+    count = source->damage_count;
+    if(count != 0) {
+        uintptr_t destination, origin;
+        size_t bytes = (size_t)count * sizeof(*damage);
+        if(source->damage_graphics == NULL || count > source->damage_capacity ||
+           damage == NULL || count > capacity)
+            return technology_error("missing independent base master damage storage");
+        destination = (uintptr_t)damage;
+        origin = (uintptr_t)source->damage_graphics;
+        if((destination <= origin ? origin - destination : destination - origin) < bytes)
+            return technology_error("base master damage storage overlaps source entries");
+    }
+    copy_base_members(self, source);
+    self->type = 10;
+    self->base_id = self->id;
+    self->f0C = self->id;
+    self->damage_count = count;
+    self->damage_graphics = count != 0 ? damage : NULL;
+    self->damage_capacity = count != 0 ? capacity : 0;
+    for(unsigned i = 0; i < count; ++i) {
+        damage[i].graphic = source->damage_graphics[i].graphic;
+        damage[i].graphic_id = source->damage_graphics[i].graphic_id;
+        damage[i].f04 = source->damage_graphics[i].f04;
+        damage[i].f05 = source->damage_graphics[i].f05;
+    }
+    return 1;
+}
+
+int ps2_func_1C57C0(ps2_object_master_t *self, float period) {
+    if(self == NULL)
+        return technology_error("missing native turn-period master");
+    memcpy(&self->fC0, &period, sizeof(period));
+    self->fC4 = period == 0.0f ? FLT_MAX : 6.283185482025146484375f / period;
+    return 1;
+}
+
+int ps2_func_1C5700(ps2_object_master_t *self, int32_t *initialized) {
+    if(self == NULL || initialized == NULL)
+        return technology_error("missing native motion initialization fields");
+    if(self->fB0 == 0.0f) {
+        self->fBC = self->fC4 = FLT_MAX;
+        self->fC0 = 0.0f;
+        *initialized = 0;
+    } else if(self->walking_graphic == NULL) {
+        *initialized = 0;
+    } else {
+        float period = (float)self->walking_graphic->angles * self->fB0;
+        if(ps2_func_1C57C0(self, period) != 1)
+            return -1;
+        memcpy(&self->fBC, &self->fC4, sizeof(self->fBC));
+        *initialized = 1;
+    }
+    return 1;
+}
+
+static void copy_motion_members(ps2_object_master_t *self,
+                                 const ps2_object_master_t *source) {
+    self->walking_graphic = source->walking_graphic;
+    self->secondary_walking_graphic = source->secondary_walking_graphic;
+    memcpy(&self->fB0, &source->fB0, sizeof(self->fB0));
+    self->trail_master_id = source->trail_master_id;
+    self->trail_mode = source->trail_mode;
+    memcpy(&self->trail_spacing, &source->trail_spacing, sizeof(self->trail_spacing));
+    self->walking_graphic_id = source->walking_graphic_id;
+    self->secondary_walking_graphic_id = source->secondary_walking_graphic_id;
+}
+
+static void copy_task_members(ps2_object_master_t *self,
+                               const ps2_object_master_t *source) {
+    self->fCC = source->fCC;
+    memcpy(&self->fD0, &source->fD0, sizeof(self->fD0));
+    memcpy(&self->fD4, &source->fD4, sizeof(self->fD4));
+    self->fD8 = source->fD8;
+    self->fDA = source->fDA;
+    self->fCE = source->fCE;
+    self->fDC = source->fDC;
+    self->fE0 = source->fE0;
+    self->tasks = source->tasks;
+    self->fDC_id = source->fDC_id;
+    self->fE0_id = source->fE0_id;
+}
+
+static void copy_combat_members(ps2_object_master_t *self,
+                                 const ps2_object_master_t *source) {
+#define COPY(field) memcpy(&self->field, &source->field, sizeof(self->field))
+    COPY(attack_graphic); COPY(attack_graphic_id); COPY(fE8); COPY(fE9);
+    COPY(fF6); COPY(fF8); COPY(fFC); COPY(f100);
+    COPY(f104); COPY(f106); COPY(f108); COPY(weapon_offset); COPY(f118);
+    COPY(f11C); COPY(f11E); COPY(f120); COPY(f124); COPY(f128);
+#undef COPY
+}
+
+static void copy_tribe_members(ps2_object_master_t *self,
+                                const ps2_object_master_t *source) {
+#define COPY(field) memcpy(&self->field, &source->field, sizeof(self->field))
+    for(unsigned i = 0; i < 3; ++i) {
+        COPY(costs[i].id); COPY(costs[i].amount); COPY(costs[i].mode);
+        COPY(cost_reserved[i]);
+    }
+    COPY(build_time); COPY(train_location); COPY(f144); COPY(f142);
+    COPY(f148); COPY(f145); COPY(f14C); COPY(f150); COPY(f154);
+    COPY(f158); COPY(f15C); COPY(f160); COPY(f164); COPY(f164_id);
+#undef COPY
+}
+
+static void copy_building_members(ps2_object_master_t *self,
+                                   const ps2_object_master_t *source) {
+#define COPY(field) memcpy(&self->field, &source->field, sizeof(self->field))
+    COPY(construction_graphic); COPY(construction_graphic_id);
+    COPY(f1B0); COPY(f170); COPY(f1B1); COPY(f172); COPY(f174); COPY(f176);
+    COPY(f178); COPY(f180); COPY(f190); COPY(f1A0); COPY(f1A2);
+    COPY(f1A4); COPY(f1A4_id); COPY(building_sound); COPY(building_sound_id);
+    COPY(f1A8); COPY(f1AC); COPY(f1B2);
+#undef COPY
+}
+
+int ps2_func_1C2C60(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(storage == NULL)
+        return technology_error("missing master clone storage");
+    if(ps2_func_1C5B50(self, source, storage->damage, storage->damage_capacity) != 1)
+        return -1;
+    self->type = 20;
+    memcpy(&self->speed, &source->speed, sizeof(self->speed));
+    return 1;
+}
+
+int ps2_func_1C47A0(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(ps2_func_1C2C60(self, source, storage) != 1)
+        return -1;
+    self->type = 25;
+    self->f57 = 3;
+    return 1;
+}
+
+int ps2_func_1C52B0(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    int32_t initialized;
+    if(ps2_func_1C2C60(self, source, storage) != 1)
+        return -1;
+    self->type = 30;
+    copy_motion_members(self, source);
+    self->fBC = self->fC4 = FLT_MAX;
+    self->fC0 = 0.0f;
+    return ps2_func_1C5700(self, &initialized);
+}
+
+int ps2_func_1C2220(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(ps2_func_1C52B0(self, source, storage) != 1)
+        return -1;
+    self->type = 40;
+    copy_task_members(self, source);
+    return 1;
+}
+
+static int independent_attributes(const ps2_technology_attack_t *destination,
+                                    size_t capacity,
+                                    const ps2_technology_attack_t *source,
+                                    size_t source_capacity, int16_t count) {
+    uintptr_t a, b;
+    if(count < 1)
+        return 1;
+    if(destination == NULL || source == NULL ||
+       (size_t)count > capacity || (size_t)count > source_capacity)
+        return technology_error("missing independent combat attribute storage");
+    a = (uintptr_t)destination;
+    b = (uintptr_t)source;
+    if((a <= b ? b - a : a - b) < (size_t)count * sizeof(*source))
+        return technology_error("combat attribute storage overlaps source records");
+    return 1;
+}
+
+int ps2_func_1C3220(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(self == NULL || source == NULL || storage == NULL || !source->native_attributes)
+        return technology_error("missing complete native combat clone fields");
+    if(independent_attributes(storage->attacks, storage->attack_capacity, source->attacks,
+                               source->attack_capacity, source->attack_count) != 1 ||
+       independent_attributes(storage->armor, storage->armor_capacity, source->armor,
+                               source->armor_capacity, source->armor_count) != 1)
+        return -1;
+    if(source->attack_count > 0 && source->armor_count > 0) {
+        uintptr_t a = (uintptr_t)storage->attacks, b = (uintptr_t)storage->armor;
+        if(a <= b ? b - a < (size_t)source->attack_count * sizeof(*storage->attacks) :
+                    a - b < (size_t)source->armor_count * sizeof(*storage->armor))
+            return technology_error("attack and armor clone buffers overlap");
+    }
+    if(ps2_func_1C2220(self, source, storage) != 1)
+        return -1;
+    self->type = 50;
+    copy_combat_members(self, source);
+    self->native_attributes = 1;
+    self->attack_count = source->attack_count;
+    self->armor_count = source->armor_count;
+    self->attacks = source->attack_count > 0 ? storage->attacks : NULL;
+    self->armor = source->armor_count > 0 ? storage->armor : NULL;
+    self->attack_capacity = source->attack_count > 0 ? storage->attack_capacity : 0;
+    self->armor_capacity = source->armor_count > 0 ? storage->armor_capacity : 0;
+    if(self->attack_count > 0)
+        memcpy(self->attacks, source->attacks, (size_t)self->attack_count * sizeof(*self->attacks));
+    if(self->armor_count > 0)
+        memcpy(self->armor, source->armor, (size_t)self->armor_count * sizeof(*self->armor));
+    return 1;
+}
+
+int ps2_func_1C4B80(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(ps2_func_1C3220(self, source, storage) != 1)
+        return -1;
+    self->type = 60;
+    self->f12C = source->f12C;
+    self->f12D = source->f12D;
+    self->f12E = source->f12E;
+    memcpy(&self->f130, &source->f130, sizeof(self->f130));
+    return 1;
+}
+
+int ps2_func_2D6F60(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(ps2_func_1C3220(self, source, storage) != 1)
+        return -1;
+    self->type = 70;
+    copy_tribe_members(self, source);
+    return 1;
+}
+
+int ps2_func_2D53B0(ps2_object_master_t *self, const ps2_object_master_t *source,
+                   const ps2_technology_master_clone_storage_t *storage) {
+    if(ps2_func_2D6F60(self, source, storage) != 1)
+        return -1;
+    self->type = 80;
+    copy_building_members(self, source);
+    return 1;
+}
+
 int ps2_func_1C6C20(ps2_object_master_t *self, ps2_object_master_t *source) {
     int16_t id, upgrade_id, unit_class;
     uint8_t flag, enabled, locked;
@@ -130,28 +400,13 @@ int ps2_func_1C6C20(ps2_object_master_t *self, ps2_object_master_t *source) {
     locked = self->f43;
     f8C = self->f8C;
     if(self != source) {
+        copy_base_members(self, source);
 #define COPY(field) memcpy(&self->field, &source->field, sizeof(self->field))
-        COPY(type); COPY(f01); COPY(elevation_mode); COPY(f03);
-        COPY(f04); COPY(f06); COPY(id); COPY(base_id); COPY(f0C); COPY(unit_class);
-        COPY(standing_graphic); COPY(secondary_graphic); COPY(dying_graphic);
-        COPY(los); COPY(size_x); COPY(size_y); COPY(size_z);
-        COPY(f2C); COPY(creation_sound); COPY(f34); COPY(f38);
-        COPY(f3C); COPY(hitpoints); COPY(f40); COPY(f41); COPY(f42); COPY(f43);
-        COPY(f44); COPY(f46); COPY(f48); COPY(f4A); COPY(f4C); COPY(f50);
-        COPY(f54); COPY(f56); COPY(f57); COPY(terrain_effect_id);
-        for(unsigned i = 0; i < 3; ++i) {
-            COPY(storage[i].id); COPY(storage[i].amount); COPY(storage[i].mode);
-        }
-        COPY(f6C); COPY(f73); COPY(f74); COPY(f75); COPY(f76); COPY(f77); COPY(f78);
-        COPY(padding79); COPY(damage_graphics); COPY(damage_count); COPY(f81);
-        COPY(obstruction_kind); COPY(obstruction_category); COPY(f84); COPY(f88);
-        COPY(f8C); COPY(f90); COPY(f91); COPY(f92); COPY(f93);
-        COPY(f94); COPY(f98); COPY(f9C); COPY(base_methods);
+        COPY(type); COPY(padding79); COPY(damage_graphics); COPY(damage_count);
+        COPY(base_methods);
         /* Lookup keys/capacity and factory capabilities accompany their
          * native references. They are not another copy of base payload. */
-        COPY(damage_capacity); COPY(standing_graphic_id); COPY(secondary_graphic_id);
-        COPY(dying_graphic_id); COPY(creation_sound_id);
-        COPY(f2C_id); COPY(f34_id); COPY(f38_id); COPY(create); COPY(create_ghost);
+        COPY(damage_capacity); COPY(create); COPY(create_ghost);
         COPY(motion_limit_58); COPY(motion_limit_5C); COPY(turn_rate);
 #undef COPY
     }
@@ -195,31 +450,198 @@ int ps2_func_1C49E0(ps2_object_master_t *self, ps2_object_master_t *source) {
 int ps2_func_1C5850(ps2_object_master_t *self, ps2_object_master_t *source) {
     if(ps2_func_1C2ED0(self, source) != 1)
         return -1;
-    self->walking_graphic = source->walking_graphic;
-    self->secondary_walking_graphic = source->secondary_walking_graphic;
-    memcpy(&self->fB0, &source->fB0, sizeof(self->fB0));
-    self->trail_master_id = source->trail_master_id;
-    self->trail_mode = source->trail_mode;
-    memcpy(&self->trail_spacing, &source->trail_spacing, sizeof(self->trail_spacing));
-    self->walking_graphic_id = source->walking_graphic_id;
-    self->secondary_walking_graphic_id = source->secondary_walking_graphic_id;
+    copy_motion_members(self, source);
     return 1;
 }
 
 int ps2_func_1C2740(ps2_object_master_t *self, ps2_object_master_t *source) {
     if(ps2_func_1C5850(self, source) != 1)
         return -1;
-    self->fCC = source->fCC;
-    memcpy(&self->fD0, &source->fD0, sizeof(self->fD0));
-    memcpy(&self->fD4, &source->fD4, sizeof(self->fD4));
-    self->fD8 = source->fD8;
-    self->fDA = source->fDA;
-    self->fCE = source->fCE;
-    self->fDC = source->fDC;
-    self->fE0 = source->fE0;
-    self->tasks = source->tasks;
-    self->fDC_id = source->fDC_id;
-    self->fE0_id = source->fE0_id;
+    copy_task_members(self, source);
+    return 1;
+}
+
+int ps2_func_1C39F0(ps2_object_master_t *self, ps2_object_master_t *source) {
+    ps2_technology_attack_t *attacks = NULL, *armor = NULL;
+    if(self == NULL || source == NULL || self == source || !source->native_attributes)
+        return technology_error("invalid native combat upgrade copy");
+    if((source->attack_count > 0 && (source->attacks == NULL ||
+       (size_t)source->attack_count > source->attack_capacity)) ||
+       (source->armor_count > 0 && (source->armor == NULL ||
+       (size_t)source->armor_count > source->armor_capacity)))
+        return technology_error("missing native upgrade attribute records");
+    if(source->attack_count > 0)
+        attacks = malloc((size_t)source->attack_count * sizeof(*attacks));
+    if(source->armor_count > 0)
+        armor = malloc((size_t)source->armor_count * sizeof(*armor));
+    if((source->attack_count > 0 && attacks == NULL) ||
+       (source->armor_count > 0 && armor == NULL)) {
+        free(attacks); free(armor);
+        return technology_error("native upgrade attribute allocation failed");
+    }
+    if(attacks != NULL)
+        memcpy(attacks, source->attacks, (size_t)source->attack_count * sizeof(*attacks));
+    if(armor != NULL)
+        memcpy(armor, source->armor, (size_t)source->armor_count * sizeof(*armor));
+    if(ps2_func_1C2740(self, source) != 1) {
+        free(attacks); free(armor);
+        return -1;
+    }
+    if(self->dynamic_attributes) {
+        free(self->attacks); free(self->armor);
+    }
+    self->attacks = attacks; self->armor = armor;
+    self->attack_count = source->attack_count; self->armor_count = source->armor_count;
+    self->attack_capacity = source->attack_count > 0 ? (size_t)source->attack_count : 0;
+    self->armor_capacity = source->armor_count > 0 ? (size_t)source->armor_count : 0;
+    self->native_attributes = 1;
+    self->dynamic_attributes = attacks != NULL || armor != NULL;
+    copy_combat_members(self, source);
+    self->genie_def = source->genie_def;
+    return 1;
+}
+
+int ps2_func_1C4E50(ps2_object_master_t *self, ps2_object_master_t *source) {
+    if(ps2_func_1C39F0(self, source) != 1)
+        return -1;
+    self->f12C = source->f12C; self->f12D = source->f12D; self->f12E = source->f12E;
+    memcpy(&self->f130, &source->f130, sizeof(self->f130));
+    return 1;
+}
+
+int ps2_func_2D75E0(ps2_object_master_t *self, ps2_object_master_t *source) {
+    if(ps2_func_1C39F0(self, source) != 1)
+        return -1;
+    copy_tribe_members(self, source);
+    return 1;
+}
+
+int ps2_func_2D5950(ps2_object_master_t *self, ps2_object_master_t *source) {
+    if(ps2_func_2D75E0(self, source) != 1)
+        return -1;
+    copy_building_members(self, source);
+    return 1;
+}
+
+static int upgrade_master_copy(ps2_object_master_t *self, ps2_object_master_t *source) {
+    switch(self->type) {
+    case 10: return ps2_func_1C6C20(self, source);
+    case 20: return ps2_func_1C2ED0(self, source);
+    case 25: return ps2_func_1C49E0(self, source);
+    case 30: return ps2_func_1C5850(self, source);
+    case 40: return ps2_func_1C2740(self, source);
+    case 50: return ps2_func_1C39F0(self, source);
+    case 60: return ps2_func_1C4E50(self, source);
+    case 70: return ps2_func_2D75E0(self, source);
+    case 80: return ps2_func_2D5950(self, source);
+    default: return technology_error("unported native upgrade copy family");
+    }
+}
+
+int ps2_func_2056E0(ps2_object_player_t *self, int16_t from_id, int16_t to_id,
+                   const ps2_technology_player_upgrade_view_t *view) {
+    ps2_object_master_t *from, *to;
+    int16_t index, count_a, count_b;
+    if(self == NULL || view == NULL || view->masters == NULL || self->master == NULL ||
+       from_id < 0 || to_id < 0 || (size_t)from_id >= self->master_count ||
+       (size_t)to_id >= self->master_count || self->master_count > PS2_OBJECT_MASTER_LIMIT)
+        return technology_error("invalid native player upgrade binding");
+    if(self->master[from_id] == NULL || self->master[to_id] == NULL)
+        return 1;
+    from = &view->masters->entries[from_id];
+    to = &view->masters->entries[to_id];
+    if(self->master[from_id] != from || self->master[to_id] != to || from == to ||
+       (from->type != to->type && !(from->type == 20 && to->type == 25) &&
+        !(from->type == 25 && to->type == 20)))
+        return technology_error("mismatched native player upgrade identities/families");
+    ps2_object_list_t *lists[] = {&self->objects, &self->flag1_objects};
+    for(unsigned list = 0; list < 2; ++list) {
+        if(lists[list]->count < 0 || lists[list]->count > lists[list]->capacity ||
+           (lists[list]->count > 0 && lists[list]->items == NULL))
+            return technology_error("invalid native player upgrade object list");
+        for(int i = 0; i < lists[list]->count; ++i) {
+            ps2_object_t *object = lists[list]->items[i];
+            if(object == NULL)
+                return technology_error("missing native player upgrade object");
+            if(object->master != from)
+                continue;
+            if(object->vtable == NULL || object->vtable->change_master == NULL)
+                return technology_error("unbound native object master-change method");
+            if(object->vtable->change_master(object, to, view->queue) < 0)
+                return -1;
+        }
+    }
+    index = from->f77 == 2 || from->f77 == 10 ? from_id : from->base_id;
+    if(index < 0 || index >= PS2_OBJECT_MASTER_LIMIT)
+        return technology_error("native upgrade count index outside backing");
+    count_a = self->counts_a.by_id[index];
+    count_b = self->counts_b.by_id[index];
+    if(count_a > 0 && ps2_func_207AB0(self, from_id, -(int32_t)count_a) < 0)
+        return -1;
+    if(count_b > 0 && ps2_func_207C30(self, from_id, -(int32_t)count_b) < 0)
+        return -1;
+    if(upgrade_master_copy(from, to) != 1)
+        return -1;
+    if(count_a > 0 && ps2_func_207AB0(self, from_id, count_a) < 0)
+        return -1;
+    if(count_b > 0 && ps2_func_207C30(self, from_id, count_b) < 0)
+        return -1;
+    return 1;
+}
+
+static int upgrade_cargo_fields(ps2_object_player_t *self,
+                                 const ps2_technology_player_upgrade_view_t *view) {
+    if(view->cargo_records == NULL || view->cargo_attacks == NULL ||
+       view->cargo_capacity < self->master_count)
+        return technology_error("missing native upgrade cargo field backing");
+    for(size_t i = 0; i < self->master_count; ++i) {
+        ps2_technology_cargo_master_t *fields = &view->cargo_records[i];
+        const ps2_object_master_t *master = self->master[i];
+        memset(fields, 0, sizeof(*fields));
+        view->cargo_attacks[i] = master != NULL ? master->attacks : NULL;
+        if(master == NULL) continue;
+        fields->identity = master;
+        fields->fF8 = &master->fF8; fields->f100 = &master->f100; fields->f158 = &master->f158;
+        fields->fF4 = &master->attack_count; fields->fF0 = &view->cargo_attacks[i];
+        fields->attack_capacity = master->attack_capacity;
+    }
+    return 1;
+}
+
+int ps2_func_2E4140(ps2_object_player_t *self, int16_t from_id, int16_t to_id,
+                   const ps2_technology_player_upgrade_view_t *view) {
+    ps2_object_t **objects;
+    int16_t count;
+    if(self == NULL || view == NULL || view->masters == NULL ||
+       self->master == NULL ||
+       self->master_count > PS2_OBJECT_MASTER_LIMIT ||
+       self->objects.count < 0 || self->objects.count > self->objects.capacity ||
+       (self->objects.count > 0 && self->objects.items == NULL))
+        return technology_error("invalid native TRIBE upgrade object snapshot");
+    objects = self->objects.items;
+    count = self->objects.count;
+    ps2_technology_cargo_view_t cargo = {
+        .masters = view->cargo_records, .count = self->master_count};
+    if(upgrade_cargo_fields(self, view) != 1)
+        return -1;
+    for(int pass = 0; pass < 2; ++pass) {
+        for(int i = 0; i < count; ++i) {
+            ps2_object_t *object = objects[i];
+            if(object == NULL || object->master == NULL)
+                return technology_error("missing native TRIBE upgrade snapshot object");
+            if(object->master->type != 70 && object->master->type != 80)
+                continue;
+            int result = pass == 0 ? ps2_func_278EE0(&cargo, object) :
+                                    ps2_func_278FA0(&cargo, object);
+            if(result != 1) return -1;
+        }
+        if(pass == 0) {
+            if(ps2_func_2056E0(self, from_id, to_id, view) != 1)
+                return -1;
+            if(upgrade_cargo_fields(self, view) != 1)
+                return -1;
+        }
+    }
     return 1;
 }
 
@@ -654,10 +1076,36 @@ int ps2_func_2D5B10(const ps2_technology_tribe_master_attributes_t *self,
     return ps2_func_2D7A20(self, attribute, value);
 }
 
+static ps2_object_master_t *native_master_fields(
+        ps2_object_master_table_t *table, const ps2_object_master_t *identity) {
+    uintptr_t address = (uintptr_t)identity;
+    uintptr_t base = table != NULL ? (uintptr_t)table->entries : 0;
+    if(table != NULL && identity != NULL && address >= base &&
+       (address - base) % sizeof(*identity) == 0) {
+        size_t slot = (address - base) / sizeof(*identity);
+        if(slot < PS2_OBJECT_MASTER_LIMIT && table->master[slot] == identity)
+            return &table->entries[slot];
+    }
+    technology_error("attribute master identity outside native owner table");
+    return NULL;
+}
+
 static const ps2_technology_cargo_master_t *cargo_master(
         const ps2_technology_cargo_view_t *view,
-        const ps2_object_master_t *master) {
+        const ps2_object_master_t *master,
+        ps2_technology_cargo_master_t *fields,
+        const ps2_technology_attack_t **attacks) {
     size_t i;
+    if(view != NULL && view->native_table != NULL) {
+        ps2_object_master_t *native = native_master_fields(view->native_table, master);
+        if(native == NULL)
+            return NULL;
+        *attacks = native->attacks;
+        *fields = (ps2_technology_cargo_master_t){
+            native, &native->fF8, &native->f100, &native->f158,
+            &native->attack_count, attacks, native->attack_capacity};
+        return fields;
+    }
     if(view != NULL && view->masters != NULL && master != NULL) {
         for(i = 0; i < view->count; ++i)
             if(view->masters[i].identity == master)
@@ -687,11 +1135,13 @@ static int attack_sum(const ps2_technology_cargo_master_t *master,
 int ps2_func_2786F0(const ps2_technology_cargo_view_t *view,
                    const ps2_object_t *self, float *result) {
     const ps2_technology_cargo_master_t *master;
+    ps2_technology_cargo_master_t fields, target_fields;
+    const ps2_technology_attack_t *attacks, *target_attacks;
     float sum = 0.0f, divisor;
     int32_t projectile;
     if(self == NULL || self->master == NULL || result == NULL)
         return technology_error("invalid attached-unit rate object/result");
-    master = cargo_master(view, self->master);
+    master = cargo_master(view, self->master, &fields, &attacks);
     if(master == NULL)
         return -1;
     if(master->f100 == NULL)
@@ -719,7 +1169,8 @@ int ps2_func_2786F0(const ps2_technology_cargo_view_t *view,
             const ps2_technology_cargo_master_t *target;
             if(owner->master == NULL)
                 return technology_error("missing attached-unit master table");
-            target = cargo_master(view, owner->master[projectile]);
+            target = cargo_master(view, owner->master[projectile],
+                                   &target_fields, &target_attacks);
             if(target == NULL)
                 return -1;
             if(target->fF0 == NULL)
@@ -781,6 +1232,8 @@ int ps2_func_278900(const ps2_technology_cargo_view_t *view,
 static int attached_units_account(const ps2_technology_cargo_view_t *view,
                                   ps2_object_t *self, int remove) {
     const ps2_technology_cargo_master_t *master;
+    ps2_technology_cargo_master_t fields;
+    const ps2_technology_attack_t *attacks;
     ps2_object_t *child;
     float divisor;
     int enabled = ps2_func_268500(self);
@@ -788,7 +1241,7 @@ static int attached_units_account(const ps2_technology_cargo_view_t *view,
         return -1;
     if(!enabled)
         return 1;
-    master = cargo_master(view, self->master);
+    master = cargo_master(view, self->master, &fields, &attacks);
     if(master == NULL)
         return -1;
     if(master->f100 == NULL)
@@ -931,6 +1384,17 @@ static int attribute_object(const ps2_technology_attribute_view_t *view,
     size_t i;
     if(object == NULL || object->vtable == NULL)
         return technology_error("missing live attribute object/vtable identity");
+    if(view->native_table != NULL) {
+        ps2_object_master_t *master =
+            native_master_fields(view->native_table, object->master);
+        if(master == NULL)
+            return -1;
+        if(master->type == 80 && operation == 0)
+            return ps2_func_26E1E0(object, attribute, value);
+        if(master->type == 70 || master->type == 80)
+            return object_120_attribute(object, attribute, value, operation);
+        return object_master_attribute(object, attribute, value, operation);
+    }
     if(view->objects != NULL)
         for(i = 0; i < view->object_binding_count; ++i) {
             uint32_t entry;
@@ -954,6 +1418,39 @@ static int attribute_master(const ps2_technology_attribute_view_t *view,
                              const ps2_object_master_t *master,
                              uint32_t attribute, float value, unsigned operation) {
     size_t i;
+    if(view->native_table != NULL) {
+        ps2_object_master_t *native = native_master_fields(view->native_table, master);
+        if(native == NULL)
+            return -1;
+        ps2_technology_master_attributes_t scalar = {
+            &native->f01, &native->los, &native->size_x, &native->size_y,
+            &native->hitpoints, &native->f54, &native->storage[0].amount,
+            &native->speed, &native->fB0, &native->fD0, &native->fD4};
+        ps2_technology_combat_attributes_t combat = {
+            &scalar, &native->fF8, &native->fFC, &native->f100, &native->f118,
+            &native->fF6, &native->f104, &native->f106, &native->fE8, &native->f12C,
+            &native->armor, &native->attacks, &native->armor_count, &native->attack_count,
+            native->armor_capacity, native->attack_capacity};
+        ps2_technology_tribe_master_attributes_t tribe = {
+            .base = &combat, .f13E = &native->build_time, .f170 = &native->f170,
+            .f148 = &native->f148, .f145 = &native->f145};
+        for(unsigned cost = 0; cost < 3; ++cost)
+            tribe.costs[cost] = (ps2_technology_cost_fields_t){
+                &native->costs[cost].id, &native->costs[cost].amount,
+                &native->costs[cost].mode};
+        switch(native->type) {
+        case 10: return base_master_attribute(&scalar, attribute, value, operation);
+        case 20: case 25:
+            return moving_master_attribute(&scalar, attribute, value, operation);
+        case 30: return animated_master_attribute(&scalar, attribute, value, operation);
+        case 40: return projectile_master_attribute(&scalar, attribute, value, operation);
+        case 50: return combat_master_attribute(&combat, attribute, value, operation);
+        case 60: return master_12c_attribute(&combat, attribute, value, operation);
+        case 70: return tribe_master_attribute(&tribe, attribute, value, operation);
+        case 80: return building_master_attribute(&tribe, attribute, value, operation);
+        default: return technology_error("unported native attribute master family");
+        }
+    }
     if(master != NULL && view->masters != NULL)
         for(i = 0; i < view->master_binding_count; ++i) {
             const ps2_technology_attribute_master_t *binding = &view->masters[i];
@@ -1127,6 +1624,146 @@ static int valid(const ps2_technology_view_t *self) {
     return self != NULL && self->count != NULL;
 }
 
+static int construct_states(ps2_technology_view_t *self, int16_t *count,
+                            const ps2_technology_table_view_t *table,
+                            ps2_technology_player_view_t *player, int16_t n) {
+    if(self == NULL || count == NULL || table == NULL || table->count == NULL ||
+       count == table->count)
+        return technology_error("missing/aliased research constructor count binding");
+    if(n < 0 || n > PS2_TECHNOLOGY_STATE_CAPACITY)
+        return technology_error("research constructor count exceeds inline backing");
+    if(n > 0 && (self->states == NULL ||
+                 self->capacity < PS2_TECHNOLOGY_STATE_CAPACITY))
+        return technology_error("research constructor requires full inline state backing");
+    self->table = table;
+    self->player = player;
+    self->count = count;
+    *count = n;
+    if(n > 0)
+        memset(self->states, 0,
+               PS2_TECHNOLOGY_STATE_CAPACITY * sizeof(*self->states));
+    return 1;
+}
+
+int ps2_func_2D3310(ps2_technology_view_t *self, int16_t *count,
+                    const ps2_technology_table_view_t *table,
+                    ps2_technology_player_view_t *player, int32_t initialize) {
+    if(table == NULL || table->count == NULL)
+        return technology_error("missing research constructor definition count");
+    if(construct_states(self, count, table, player, *table->count) < 0)
+        return -1;
+    if(initialize != 0 && ps2_func_2D42A0(self) < 0)
+        return -1;
+    return 1;
+}
+
+int ps2_func_2D3150(ps2_technology_view_t *self, int16_t *count,
+                    const ps2_technology_table_view_t *table,
+                    ps2_technology_player_view_t *player,
+                    const uint8_t *data, size_t size, float version,
+                    int32_t reapply_completed, size_t *consumed) {
+    int16_t n;
+    size_t stride, end, off = 2;
+    int costs, time;
+    if(data == NULL || size < 2 || consumed == NULL || !isfinite(version))
+        return technology_error("invalid saved research data/version/output");
+    n = half(technology_le16(data));
+    if(n < 0 || n > PS2_TECHNOLOGY_STATE_CAPACITY)
+        return technology_error("saved research count exceeds inline backing");
+    costs = version >= 10.09f;
+    time = version >= 10.45f;
+    stride = 6u + (costs ? 6u : 0u) + (time ? 2u : 0u);
+    end = 2u + (size_t)n * stride;
+    if(size < end)
+        return technology_error("truncated saved research records");
+    if(construct_states(self, count, table, player, n) < 0)
+        return -1;
+    for(int32_t i = 0; i < n; ++i) {
+        ps2_technology_state_t *state = &self->states[i];
+        uint32_t bits = technology_le32(data + off);
+        memcpy(&state->progress, &bits, sizeof bits);
+        state->status = half(technology_le16(data + off + 4));
+        off += 6;
+        if(costs) {
+            for(size_t j = 0; j < 3; ++j) {
+                state->cost_delta[j] = half(technology_le16(data + off));
+                off += 2;
+            }
+        }
+        if(time) {
+            state->time_delta = half(technology_le16(data + off));
+            off += 2;
+        }
+    }
+    *consumed = end;
+    if(n > 0 && reapply_completed != 0) {
+        for(int32_t i = 0; i < *self->count; ++i) {
+            if(self->states == NULL || (size_t)i >= self->capacity)
+                return technology_error("out-of-bounds saved research reapplication");
+            if(self->states[i].status == 3) {
+                self->states[i].status = 1;
+                if(ps2_func_2D34A0(self, (int16_t)i) < 0)
+                    return -1;
+            }
+        }
+        if(ps2_func_2D42A0(self) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+int ps2_func_2D33E0(const ps2_technology_view_t *self, int16_t id,
+                    int16_t *status) {
+    if(!valid(self) || status == NULL)
+        return technology_error("missing research status count/output binding");
+    if(id < 0 || id >= *self->count) {
+        *status = -1;
+        return 1;
+    }
+    if(self->states == NULL || (size_t)id >= self->capacity)
+        return technology_error("out-of-bounds research status backing");
+    *status = self->states[id].status;
+    return 1;
+}
+
+static void technology_put16(uint8_t *data, int16_t value) {
+    data[0] = (uint8_t)value;
+    data[1] = (uint8_t)((uint16_t)value >> 8);
+}
+
+int ps2_func_2D4540(const ps2_technology_view_t *self, uint8_t *data,
+                    size_t capacity, size_t *written) {
+    int16_t n;
+    size_t end, off = 2;
+    if(!valid(self) || data == NULL || written == NULL)
+        return technology_error("missing research save count/output binding");
+    n = *self->count;
+    if(n < 0 || n > PS2_TECHNOLOGY_STATE_CAPACITY ||
+       (n > 0 && (self->states == NULL || (size_t)n > self->capacity)))
+        return technology_error("out-of-bounds research save state");
+    end = 2u + (size_t)n * 14u;
+    if(capacity < end)
+        return technology_error("research save output too small");
+    technology_put16(data, n);
+    for(int32_t i = 0; i < n; ++i) {
+        const ps2_technology_state_t *state = &self->states[i];
+        uint32_t bits;
+        memcpy(&bits, &state->progress, sizeof bits);
+        for(size_t j = 0; j < 4; ++j)
+            data[off++] = (uint8_t)(bits >> (8u * j));
+        technology_put16(data + off, state->status);
+        off += 2;
+        for(size_t j = 0; j < 3; ++j) {
+            technology_put16(data + off, state->cost_delta[j]);
+            off += 2;
+        }
+        technology_put16(data + off, state->time_delta);
+        off += 2;
+    }
+    *written = end;
+    return 1;
+}
+
 static const ps2_technology_definition_t *definition(
         const ps2_technology_table_view_t *table, size_t index) {
     if(table == NULL || table->records == NULL || index >= table->capacity) {
@@ -1134,6 +1771,101 @@ static const ps2_technology_definition_t *definition(
         return NULL;
     }
     return &table->records[index];
+}
+
+int ps2_func_2D4630(const ps2_technology_view_t *self, int16_t id,
+                    int16_t *percentage) {
+    const ps2_technology_state_t *state;
+    int16_t result = 0;
+    if(!valid(self) || percentage == NULL)
+        return technology_error("missing research percentage count/output binding");
+    if(id < 0 || id >= *self->count) {
+        *percentage = 0;
+        return 1;
+    }
+    if(self->states == NULL || (size_t)id >= self->capacity)
+        return technology_error("out-of-bounds research percentage state");
+    state = &self->states[id];
+    if(state->status == 2) {
+        const ps2_technology_definition_t *record = definition(self->table, (size_t)id);
+        int32_t duration;
+        if(record == NULL)
+            return -1;
+        duration = (int32_t)field(record, 0x20) + state->time_delta;
+        if(duration > 0)
+            result = half((uint32_t)ps2_func_123350((state->progress * 100.0f) / (float)duration));
+    } else if(state->status == 3) {
+        result = 100;
+    }
+    *percentage = result;
+    return 1;
+}
+
+static int grant_prerequisites(ps2_technology_view_t *self, int16_t id,
+                               uint8_t active[PS2_TECHNOLOGY_STATE_CAPACITY]) {
+    if(!valid(self))
+        return technology_error("missing prerequisite grant count");
+    if(id < 0 || id >= *self->count)
+        return 1;
+    if(*self->count > PS2_TECHNOLOGY_STATE_CAPACITY || self->states == NULL ||
+       (size_t)id >= self->capacity)
+        return technology_error("out-of-bounds prerequisite grant state");
+    if(active[id])
+        return technology_error("cyclic research prerequisite graph");
+    active[id] = 1;
+    for(size_t j = 0; j < 6; ++j) {
+        const ps2_technology_definition_t *record = definition(self->table, (size_t)id);
+        int16_t prerequisite, status;
+        if(record == NULL)
+            return -1;
+        prerequisite = field(record, 4 + j * 2);
+        if(prerequisite < 0)
+            continue;
+        if(self->states == NULL || prerequisite >= PS2_TECHNOLOGY_STATE_CAPACITY ||
+           (size_t)prerequisite >= self->capacity)
+            return technology_error("out-of-bounds prerequisite status");
+        status = self->states[prerequisite].status;
+        if(status >= 0 && status < 3 &&
+           grant_prerequisites(self, prerequisite, active) < 0)
+            return -1;
+    }
+    if(ps2_func_2D34A0(self, id) < 0)
+        return -1;
+    active[id] = 0;
+    return 1;
+}
+
+int ps2_func_2D47E0(ps2_technology_view_t *self, int16_t id) {
+    uint8_t active[PS2_TECHNOLOGY_STATE_CAPACITY] = {0};
+    return grant_prerequisites(self, id, active);
+}
+
+int ps2_func_2D48B0(ps2_technology_view_t *self, int16_t id) {
+    if(!valid(self))
+        return technology_error("missing dependent research count");
+    if(id < 0 || id >= *self->count)
+        return 0;
+    if(*self->count > PS2_TECHNOLOGY_STATE_CAPACITY)
+        return technology_error("dependent research count exceeds inline backing");
+    if(ps2_func_2D34A0(self, id) < 0)
+        return -1;
+    for(int32_t i = 0;; ++i) {
+        if(!valid(self))
+            return technology_error("missing live dependent research count");
+        if(i >= *self->count)
+            break;
+        if(*self->count > PS2_TECHNOLOGY_STATE_CAPACITY)
+            return technology_error("live dependent count exceeds inline backing");
+        for(size_t j = 0; j < 6; ++j) {
+            const ps2_technology_definition_t *record = definition(self->table, (size_t)i);
+            if(record == NULL)
+                return -1;
+            if(field(record, 4 + j * 2) == id && i != 408 &&
+               ps2_func_2D47E0(self, (int16_t)i) < 0)
+                return -1;
+        }
+    }
+    return 1;
 }
 
 static int player_resources(const ps2_technology_player_view_t *player, size_t i) {
@@ -1219,6 +1951,19 @@ int ps2_func_1C8490(const ps2_technology_master_view_t *self, uint32_t enabled) 
 
 int ps2_func_204290(ps2_technology_player_view_t *self, int16_t id, uint32_t enabled) {
     const ps2_technology_master_view_t *master;
+    if(self != NULL && self->native_table != NULL) {
+        if(id < 0 || (size_t)id >= self->master_capacity ||
+           id >= PS2_OBJECT_MASTER_LIMIT)
+            return technology_error("out-of-bounds native master availability slot");
+        if(self->native_table->master[id] == NULL)
+            return 1;
+        ps2_object_master_t *native =
+            native_master_fields(self->native_table, self->native_table->master[id]);
+        if(native == NULL)
+            return -1;
+        ps2_technology_master_view_t fields = {&native->f42, &native->f43};
+        return ps2_func_1C8490(&fields, enabled);
+    }
     if(self == NULL || self->masters == NULL || id < 0 ||
        (size_t)id >= self->master_capacity)
         return technology_error("out-of-bounds master availability slot");
@@ -1316,6 +2061,90 @@ static const ps2_technology_command_t *get_command(
         return NULL;
     }
     return &(*program->commands)[i];
+}
+
+int ps2_func_2D3D80(ps2_technology_view_t *self, int16_t id,
+                    int16_t resource, int16_t amount, uint8_t absolute) {
+    const ps2_technology_definition_t *record;
+    if(!valid(self))
+        return technology_error("missing civilization cost adjustment count");
+    if(id < 0 || id >= *self->count)
+        return 1;
+    if(self->states == NULL || (size_t)id >= self->capacity)
+        return technology_error("out-of-bounds civilization cost state");
+    record = definition(self->table, (size_t)id);
+    if(record == NULL)
+        return -1;
+    for(size_t i = 0; i < 3; ++i) {
+        if(record->bytes[0x3C + i] == 0 ||
+           field(record, 0x14 + 2 * i) != resource)
+            continue;
+        int32_t delta = absolute ? amount :
+            (int32_t)amount - field(record, 0x1A + 2 * i);
+        self->states[id].cost_delta[i] = half((uint32_t)delta);
+        break;
+    }
+    return 1;
+}
+
+int ps2_func_2D3E30(ps2_technology_view_t *self, int16_t id,
+                    int16_t time, uint8_t absolute) {
+    if(!valid(self))
+        return technology_error("missing civilization time adjustment count");
+    if(id < 0 || id >= *self->count)
+        return 1;
+    if(self->states == NULL || (size_t)id >= self->capacity)
+        return technology_error("out-of-bounds civilization time state");
+    if(absolute == 0) {
+        const ps2_technology_definition_t *record =
+            definition(self->table, (size_t)id);
+        if(record == NULL)
+            return -1;
+        time = half((uint32_t)((int32_t)time - field(record, 0x20)));
+    }
+    self->states[id].time_delta = time;
+    return 1;
+}
+
+int ps2_func_1AEE80(const ps2_technology_effect_view_t *effects,
+                    int16_t bonus, ps2_technology_player_view_t *player) {
+    const ps2_technology_program_view_t *program;
+    if(player == NULL || player->technology == NULL)
+        return technology_error("missing civilization-effect player research state");
+    if(get_program(effects, bonus, &program) < 0)
+        return -1;
+    if(program == NULL)
+        return 1;
+    if(*program->count < 0 || (size_t)*program->count > program->capacity)
+        return technology_error("invalid civilization-effect command count");
+    for(int32_t i = 0; i < *program->count; ++i) {
+        const ps2_technology_command_t *command = get_command(program, (size_t)i);
+        int32_t value;
+        int16_t converted;
+        if(command == NULL)
+            return -1;
+        if(command->opcode != 'e' && command->opcode != 'f' &&
+           command->opcode != 'g')
+            continue;
+        value = ps2_func_123350(command->value);
+        if(command->opcode == 'f') {
+            if(value != -1 &&
+               ps2_func_2E05F0(player, half((uint32_t)value), 0) < 0)
+                return -1;
+            continue;
+        }
+        converted = half((uint32_t)value);
+        if(command->opcode == 'g') {
+            if(ps2_func_2D3E30(player->technology, command->unit, converted,
+                               (uint8_t)command->attribute) < 0)
+                return -1;
+        } else if(ps2_func_2D3D80(player->technology, command->unit,
+                                  command->unit_class, converted,
+                                  (uint8_t)command->attribute) < 0) {
+            return -1;
+        }
+    }
+    return 1;
 }
 
 int ps2_func_1AED60(const ps2_technology_effect_view_t *self, int16_t id,
@@ -1513,6 +2342,64 @@ int ps2_func_2D3880(const ps2_technology_view_t *self, int16_t id,
     if(*c0 <= 0) *r0 = -1;
     if(*c1 <= 0) *r1 = -1;
     if(*c2 <= 0) *r2 = -1;
+    return 1;
+}
+
+int ps2_func_2E4240(const ps2_object_player_t *self, int16_t id, int32_t research,
+                   int16_t *food, int16_t *wood, int16_t *stone, int16_t *gold) {
+    int16_t resources[3], amounts[3];
+    int16_t *outputs[4] = {food, wood, stone, gold};
+    if(self == NULL || food == NULL || wood == NULL || stone == NULL || gold == NULL)
+        return technology_error("missing command cost player/outputs");
+    if(research == 0) {
+        const ps2_object_master_t *master;
+        if(id < 0 || (size_t)id >= self->master_count)
+            return 1;
+        if(self->master == NULL)
+            return technology_error("missing command cost private master bank");
+        master = self->master[id];
+        if(master == NULL || (master->type != GENIE_UNIT_CREATABLE &&
+                              master->type != GENIE_UNIT_BUILDING))
+            return 1;
+        for(int i = 0; i < 3; ++i) {
+            resources[i] = master->costs[i].id;
+            amounts[i] = master->costs[i].amount;
+        }
+    } else {
+        const ps2_technology_view_t *view = self->technology;
+        if(view == NULL)
+            return 1;
+        if(view->count == NULL)
+            return technology_error("missing command cost research count");
+        if(id < 0 || id >= *view->count)
+            return 1;
+        if(ps2_func_2D3880(view, id, &resources[0], &amounts[0],
+                          &resources[1], &amounts[1], &resources[2], &amounts[2]) < 0)
+            return -1;
+    }
+    for(int i = 0; i < 3; ++i)
+        if(resources[i] >= 0 && resources[i] < 4) {
+            int16_t *out = outputs[resources[i]];
+            *out = half((uint32_t)((int32_t)*out + amounts[i]));
+        }
+    return 1;
+}
+
+int ps2_func_2E44A0(ps2_object_player_t *self, int16_t id, int32_t research) {
+    int16_t costs[4] = {0};
+    if(ps2_func_2E4240(self, id, research, &costs[0], &costs[1], &costs[2], &costs[3]) < 0)
+        return -1;
+    for(int i = 0; i < 4; ++i)
+        self->resource_f3C[i] += (float)costs[i];
+    return 1;
+}
+
+int ps2_func_2E4580(ps2_object_player_t *self, int16_t id, int32_t research) {
+    int16_t costs[4] = {0};
+    if(ps2_func_2E4240(self, id, research, &costs[0], &costs[1], &costs[2], &costs[3]) < 0)
+        return -1;
+    for(int i = 0; i < 4; ++i)
+        self->resource_f3C[i] -= (float)costs[i];
     return 1;
 }
 

@@ -9,6 +9,8 @@ extern "C" {
 #endif
 
 struct ps2_live_world;
+struct ps2_object;
+struct ps2_object_registry;
 
 typedef struct ps2_ai_rule {
     uint16_t node_root;
@@ -48,7 +50,19 @@ typedef struct ps2_ai_player {
     uint32_t timer_trigger_ms[16];
     int32_t last_rand;
     uint32_t econ_accum_ms;
+    int32_t native_production_buildings[10]; /* original1F380..1F3A4 */
 } ps2_ai_player_t;
+
+/* Original building-category classifier and acceptance cache writer.
+ * The writer sign-extends the native16-bit object ID into its32-bit cache.
+ * 1=written,-1=diagnosed invalid binding; no production/AI services started. */
+int ps2_func_2A6750(int16_t master_id);
+int ps2_func_2A6840(ps2_ai_player_t *, const struct ps2_object *);
+/* Original2A6890: -1 cache skips world access; otherwise332E60 lookup.
+ * 1=found,0=absent (output NULL),-1=diagnosed binding/category error
+ * (output untouched). The registry represents the original owner's world. */
+int ps2_func_2A6890(const ps2_ai_player_t *, const struct ps2_object_registry *,
+                   int32_t, struct ps2_object **);
 
 /* Loads and compiles the matching E[4] .per script for an AI player in world w.
  * Frees the temporary E[4] archive buffer before returning. Returns NULL when no

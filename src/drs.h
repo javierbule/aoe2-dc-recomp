@@ -50,15 +50,20 @@ int drs_read_at(FILE *alldata, uint32_t off, void *dst, size_t size);
 /* Loads a 256-color JASC-PAL palette from Archive 1. */
 int drs_load_palette(FILE *alldata, const drs_archive_t *ar1, int32_t pal_id, uint8_t rgb[256][3]);
 
-/* Returns frame count of a 4.1k, 4.2k, or kind=3 sprite blob (0 on error). */
+/* Returns frame count of a 4.1k, 4.2k, kind=3 or kind=4 blob (0 on error). */
 unsigned drs_frame_count(const uint8_t *blob, size_t size);
 
-/* Decoders: 4.1k -> ARGB1555, 4.2k & kind=3 -> ARGB4444 (with team color & shadow). */
+/* Decoders: 4.1k -> ARGB1555, 4.2k & kinds3/4 -> ARGB4444. */
 int drs_decode_41k(const uint8_t *blob, size_t size, unsigned frame_idx,
                    const uint8_t pal[256][3], drs_bitmap_t *out);
 int drs_decode_42k(const uint8_t *blob, size_t size, unsigned frame_idx,
                    const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
 int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
+                  const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
+/* 31E110 kind4: 1024-wide packed atlas from resource195 (223FF0), per-frame
+ * 16-entry LUT; entries14/15 are transparent, team remapping only in8..13. */
+int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
+                  const uint8_t *atlas, size_t atlas_size,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
 
 void drs_bitmap_free(drs_bitmap_t *bm);

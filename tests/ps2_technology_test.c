@@ -2,10 +2,13 @@
 #include "ps2_tribe.h"
 #include "ps2_visibility.h"
 #include "ps2_sprite.h"
+#include "ps2_combat.h"
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { CAPACITY = 410 };
@@ -232,6 +235,177 @@ static void costs_and_errors(void) {
     reset(1);
     put(0, 4, CAPACITY); put(0, 0x10, 1);
     assert(ps2_func_2D42A0(&view) == -1);
+}
+
+static int production_reserve(ps2_object_player_t *owner, int16_t id,
+                              float amount, uint32_t mode) {
+    assert(id == 80 && mode == 0);
+    owner->resources[id] += amount;
+    return 1;
+}
+
+static int production_full(void *context, int32_t message, int32_t player,
+                           int32_t unit) {
+    int32_t *record = context;
+    record[0] = message;
+    record[1] = player;
+    record[2] = unit;
+    return 1;
+}
+
+static void production_native_queue(void) {
+    ps2_object_master_t unit = {.type = GENIE_UNIT_CREATABLE,
+        .costs = {{0, 50, 1}, {4, 1, 0}, {-1, 0, 0}},
+        .storage = {{4, -1.0f, 0}, {-1, 0, 0}, {-1, 0, 0}}};
+    const ps2_object_master_t *masters[2] = {&unit, &unit};
+    float wallet[81] = {[0] = 125};
+    const ps2_object_player_vtable_t vt = {.add_resource = production_reserve};
+    ps2_object_player_t owner = {.master = masters, .master_count = 2,
+        .resources = wallet, .resource_count = 81, .number = 7, .vtable = &vt};
+    ps2_object_t object = {.owner = &owner};
+    int32_t notification[3] = {0};
+    ps2_object_production_cancel_view_t game = {
+        .game = notification, .game_notify = production_full};
+    assert(ps2_func_26FCC0(&object, 0, 4, &game) == 1 &&
+           wallet[0] == 25.0f && wallet[80] == 2.0f &&
+           object.f156 == 15 && object.f157 == 1 &&
+           object.f158 == 2 && object.f159 == 1 && object.f150[0].count == 2);
+    assert(ps2_func_26FCC0(&object, 0, 1, &game) == 0 &&
+           wallet[0] == 25.0f && wallet[80] == 2.0f && object.f159 == 1);
+    wallet[0] = 600;
+    assert(ps2_func_26FCC0(&object, 0, 20, &game) == 1 &&
+           wallet[0] == 0.0f && wallet[80] == 14.0f && object.f150[0].count == 14 &&
+           object.f157 == 1 && object.f158 == 14 && object.f159 == 2);
+    wallet[0] = 50;
+    assert(ps2_func_26FCC0(&object, 1, 1, &game) == 1 &&
+           object.f157 == 2 && object.f150[0].id == 0 && object.f150[1].id == 1 &&
+           object.f150[1].count == 1 && object.f158 == 15 && wallet[80] == 15.0f);
+    wallet[0] = 50;
+    assert(ps2_func_26FCC0(&object, 0, 1, NULL) == -1 &&
+           ps2_func_26FCC0(&object, 0, 1, &game) == 0 &&
+           notification[0] == 0x84 && notification[1] == 7 && notification[2] == 0 &&
+           wallet[0] == 50.0f && wallet[80] == 15.0f && object.f159 == 3);
+    object.f157 = 0;
+    ps2_func_26FF60(&object);
+    object.f158 = 0;
+    object.f159 = 0;
+    wallet[0] = 0;
+    wallet[80] = 0;
+    for(int i = 0; i < 16; ++i)
+        assert(ps2_func_26FCC0(&object, (int16_t)(i % 2), 0, &game) == 1);
+    assert(object.f156 == 30 && object.f157 == 16 && object.f158 == 0);
+    for(int i = 0; i < 16; ++i)
+        assert(object.f150[i].id == i % 2 && object.f150[i].count == 0);
+    object.f157 = 0;
+    ps2_func_26FF60(&object);
+    unit.costs[0].amount = 1;
+    wallet[0] = 65537;
+    assert(ps2_func_26FCC0(&object, 0, 65537, &game) == 1 &&
+           wallet[0] == 0.0f && wallet[80] == 65537.0f &&
+           object.f150[0].count == 1 && object.f158 == 1);
+    object.f157 = 0;
+    ps2_func_26FF60(&object);
+    object.f158 = 0;
+    wallet[0] = 1;
+    owner.vtable = NULL;
+    assert(ps2_func_26FCC0(&object, 0, 1, &game) == -1 &&
+           wallet[0] == 0.0f && wallet[80] == 65537.0f && object.f150 == NULL);
+}
+
+static void production_purchase_costs(void) {
+    ps2_object_master_t unit = {.type = GENIE_UNIT_CREATABLE,
+        .costs = {{0, 50, 1}, {4, 1, 0}, {-1, 0, 0}}};
+    ps2_object_master_t building = {.type = GENIE_UNIT_BUILDING, .f1A0 = 0,
+        .costs = {{0, 90, 1}, {-1, 0, 0}, {-1, 0, 0}}};
+    const ps2_object_master_t *masters[3] = {&unit, &building, NULL};
+    float wallet[81] = {[0] = 100, [4] = 2, [11] = 3, [32] = 200};
+    ps2_object_player_t owner = {.master = masters, .master_count = 3,
+        .resources = wallet, .resource_count = 81,
+        .resource_f3C = {30}, .resource_f4C = {20}};
+    uint16_t failure = 7;
+    assert(ps2_func_2E01E0(&owner, 0, 2.0f, &failure, 0, 0, 0) == 1 &&
+           failure == UINT16_MAX);
+    assert(ps2_func_2E01E0(&owner, 0, 1.0f, &failure, 0, 1, 1) == 1 &&
+           ps2_func_2E01E0(&owner, 0, 1.1f, &failure, 0, 1, 1) == 0 && failure == 0);
+    wallet[80] = 1;
+    assert(ps2_func_2E01E0(&owner, 0, 2.0f, &failure, 0, 0, 0) == 0 && failure == 4);
+    wallet[32] = 5;
+    assert(ps2_func_2E01E0(&owner, 0, 2.0f, &failure, 0, 0, 0) == 0 && failure == 32);
+    wallet[11] = 5;
+    assert(ps2_func_2E01E0(&owner, 0, 0.0f, &failure, 0, 0, 0) == 0 && failure == 32);
+    assert(ps2_func_2E03F0(&owner, 0, 2.0f, 1) == 1 &&
+           wallet[0] == 0.0f && wallet[80] == 1.0f &&
+           owner.resource_f3C[0] == 30.0f && owner.resource_f4C[0] == 20.0f);
+    wallet[0] = 60;
+    assert(ps2_func_2E03F0(&owner, 1, 1.0f, 1) == 1 && wallet[0] == -30.0f);
+    unit.costs[1] = (ps2_object_cost_t){0, 50, 1};
+    wallet[0] = 60;
+    assert(ps2_func_2E03F0(&owner, 0, 1.0f, 1) == 1 && wallet[0] == -40.0f);
+    unit.costs[0].mode = 0;
+    unit.costs[1].id = -1;
+    wallet[0] = 40;
+    assert(ps2_func_2E03F0(&owner, 0, 1.0f, 1) == 0 && wallet[0] == 40.0f);
+    wallet[0] = 50;
+    assert(ps2_func_2E03F0(&owner, 0, 1.0f, 1) == 1 && wallet[0] == 50.0f);
+    assert(ps2_func_2E03F0(&owner, 2, 1.0f, 1) == 0 && wallet[0] == 50.0f);
+    unit.costs[0].id = 81;
+    assert(ps2_func_2E01E0(&owner, 0, 1.0f, &failure, 1, 0, 0) == -1 &&
+           failure == UINT16_MAX && wallet[0] == 50.0f);
+}
+
+static void command_cost_reservations(void) {
+    ps2_object_master_t master = {.type = GENIE_UNIT_CREATABLE,
+        .costs = {{0, 30000, 0}, {0, 30000, 0}, {2, -5, 0}}};
+    const ps2_object_master_t *masters[1] = {&master};
+    float wallet[4] = {1000, 2000, 3000, 4000};
+    ps2_object_player_t owner = {.master = masters, .master_count = 1,
+        .technology = &view, .resources = resources, .resource_count = 100};
+    int16_t totals[4] = {32000, 2, 3, 7};
+    assert(ps2_func_2E4240(&owner, 0, 0, &totals[0], &totals[1],
+                          &totals[2], &totals[3]) == 1);
+    assert(totals[0] == 26464 && totals[1] == 2 && totals[2] == -2 && totals[3] == 7);
+    int16_t aliased = 32000;
+    assert(ps2_func_2E4240(&owner, 0, 0, &aliased, &aliased, &aliased, &aliased) == 1 &&
+           aliased == 26459);
+    master.type = GENIE_UNIT_BUILDING;
+    master.costs[2].id = 7;
+    totals[0] = 0;
+    assert(ps2_func_2E4240(&owner, 0, 0, &totals[0], &totals[1],
+                          &totals[2], &totals[3]) == 1 &&
+           totals[0] == -5536 && totals[2] == -2);
+    reset(1);
+    put(0, 0x14, 0); put(0, 0x1A, 10);
+    put(0, 0x16, 3); put(0, 0x1C, 40);
+    put(0, 0x18, 3); put(0, 0x1E, 20);
+    records[0].bytes[0x3C] = records[0].bytes[0x3D] = records[0].bytes[0x3E] = 1;
+    states[0].cost_delta[0] = 5;
+    states[0].cost_delta[1] = -10;
+    resources[85] = 2.0f;
+    memcpy(resources, wallet, sizeof(wallet));
+    totals[0] = 1; totals[3] = 4;
+    assert(ps2_func_2E4240(&owner, 0, 1, &totals[0], &totals[1],
+                          &totals[2], &totals[3]) == 1 &&
+           totals[0] == 31 && totals[3] == 104);
+    assert(ps2_func_2E44A0(&owner, 0, 1) == 1 &&
+           owner.resource_f3C[0] == 30.0f && owner.resource_f3C[3] == 100.0f);
+    assert(ps2_func_2E4580(&owner, 0, 1) == 1 &&
+           owner.resource_f3C[0] == 0.0f && owner.resource_f3C[3] == 0.0f);
+    assert(ps2_func_2E4580(&owner, 0, 1) == 1 &&
+           owner.resource_f3C[0] == -30.0f && owner.resource_f3C[3] == -100.0f &&
+           resources[0] == 1000.0f && resources[3] == 4000.0f && calls == 0);
+    owner.technology = NULL;
+    assert(ps2_func_2E4240(&owner, 0, 1, &totals[0], &totals[1],
+                          &totals[2], &totals[3]) == 1 &&
+           totals[0] == 31 && totals[3] == 104);
+    owner.technology = &view;
+    const int16_t *saved_count = view.count;
+    view.count = NULL;
+    assert(ps2_func_2E4580(&owner, 0, 1) == -1 &&
+           owner.resource_f3C[0] == -30.0f && owner.resource_f3C[3] == -100.0f);
+    view.count = saved_count;
+    assert(ps2_func_2E4240(&owner, 0, 1, &totals[0], &totals[1],
+                          &totals[2], NULL) == -1 &&
+           totals[0] == 31 && totals[3] == 104);
 }
 
 typedef struct {
@@ -468,7 +642,7 @@ static void attached_unit_accounting(void) {
         {&child_master, &gate[1], &divisor[1], &ids[1], &counts[1], &attacks[1], 2},
         {&projectile_master, &gate[2], &divisor[2], &ids[2], &counts[2], &attacks[2], 2}
     };
-    const ps2_technology_cargo_view_t view = {masters, 3};
+    const ps2_technology_cargo_view_t view = {.masters = masters, .count = 3};
     parent.f20 = &child;
     child.f20 = &sibling;
     assert(ps2_func_2786F0(&view, &parent, &rate) == 1 && rate == 6);
@@ -584,7 +758,7 @@ static void object_and_player_attributes(void) {
     };
     const ps2_technology_attribute_object_t binding = {&object_vtable, 0x267750};
     const ps2_technology_attribute_view_t attributes = {
-        &owner, masters, 2, 2, &binding, 1, NULL
+        &owner, masters, 2, 2, &binding, 1, NULL, NULL
     };
     assert(ps2_func_204EA0(&attributes, 0, 7, 0, 15) == 1 &&
            a.hitpoints == 15 && b.hitpoints == 10 &&
@@ -622,6 +796,208 @@ static void object_and_player_attributes(void) {
     assert(ps2_func_2678A0(&objects[0], 0, 0) == 1);
     assert(ps2_func_2679A0(&objects[0], 0, 0.5f) == 1);
     assert(ps2_func_2E3F00(NULL, 0, 0, 0, 1) == -1);
+}
+
+static void complete_base_construction(void) {
+    ps2_graphic_t graphic = {0};
+    ps2_object_damage_graphic_t original[3] = {
+        {.graphic = &graphic, .graphic_id = 9, .f04 = 75, .f05 = 1},
+        {.graphic_id = -1, .f04 = 255, .f05 = 128}
+    };
+    ps2_object_damage_graphic_t damage[2] = {
+        {.padding06 = {11, 22}}, {.padding06 = {33, 44}}
+    };
+    ps2_object_master_t source = {
+        .id = -7, .base_id = 12, .f0C = 31, .type = 70, .unit_class = 5,
+        .f41 = 128, .f42 = 1, .f43 = 2, .f8C = 9,
+        .standing_graphic = &graphic, .standing_graphic_id = 8,
+        .damage_graphics = original, .damage_capacity = 3, .damage_count = 2,
+        .storage = {{.id = 3, .amount = 19, .mode = 2}},
+        .padding79 = {4, 5, 6}, .speed = 2
+    };
+    ps2_object_master_t destination = {
+        .type = 80, .id = 1, .base_id = 2, .f0C = 3, .speed = 99,
+        .create = ps2_func_2D5E60, .padding79 = {1, 2, 3}, .build_time = 17
+    };
+    ps2_object_master_t before;
+    const uint32_t nan = UINT32_C(0x7F800123);
+    memcpy(&source.f94, &nan, sizeof(nan));
+    assert(ps2_func_1C5B50(&destination, &source, damage, 2) == 1);
+    assert(destination.type == 10 && destination.id == -7 &&
+           destination.base_id == -7 && destination.f0C == -7);
+    assert(destination.unit_class == 5 && destination.f41 == 128 &&
+           destination.f42 == 1 && destination.f43 == 2 && destination.f8C == 9);
+    assert(destination.standing_graphic == &graphic && destination.standing_graphic_id == 8 &&
+           destination.storage[0].id == 3 && destination.storage[0].amount == 19 &&
+           destination.storage[0].mode == 2);
+    assert(destination.damage_graphics == damage && destination.damage_count == 2 &&
+           destination.damage_capacity == 2 && damage[0].graphic == &graphic &&
+           damage[0].graphic_id == 9 && damage[0].f04 == 75 && damage[0].f05 == 1 &&
+           damage[1].graphic_id == -1 && damage[1].f04 == 255 && damage[1].f05 == 128);
+    assert(destination.padding79[2] == 3 && damage[0].padding06[1] == 22 &&
+           damage[1].padding06[1] == 44 && destination.create == ps2_func_2D5E60 &&
+           destination.speed == 99 && destination.build_time == 17 &&
+           memcmp(&destination.f94, &nan, sizeof(nan)) == 0);
+    damage[0].f04 = 3;
+    assert(original[0].f04 == 75 && source.base_id == 12 &&
+           source.f0C == 31 && source.f41 == 128);
+    memcpy(&before, &destination, sizeof(before));
+    assert(ps2_func_1C5B50(&destination, &source, original + 1, 2) == -1);
+    assert(ps2_func_1C5B50(&destination, &source, damage, 1) == -1);
+    source.damage_capacity = 1;
+    assert(ps2_func_1C5B50(&destination, &source, damage, 2) == -1);
+    assert(memcmp(&destination, &before, sizeof(before)) == 0);
+    source.damage_count = 0;
+    assert(ps2_func_1C5B50(&destination, &source, NULL, 0) == 1 &&
+           destination.damage_graphics == NULL && destination.damage_capacity == 0);
+    assert(ps2_func_1C5B50(&source, &source, NULL, 0) == -1);
+}
+
+static void complete_derived_construction(void) {
+    ps2_graphic_t graphic = {.angles = 8};
+    ps2_sound_t sound = {0};
+    ps2_technology_attack_t attacks[6], armor[6], own_attacks[6], own_armor[6];
+    ps2_technology_master_clone_storage_t storage = {
+        .attacks = own_attacks, .attack_capacity = 6,
+        .armor = own_armor, .armor_capacity = 6
+    };
+    ps2_object_master_t source = {
+        .id = 109, .base_id = 4, .f0C = 5, .type = 80, .native_attributes = 1,
+        .attacks = attacks, .attack_count = 6, .attack_capacity = 6,
+        .armor = armor, .armor_count = 6, .armor_capacity = 6,
+        .walking_graphic = &graphic, .fB0 = 0.25f, .fBC = 7, .fC0 = 9, .fC4 = 11,
+        .f11C = 3, .f11E = 5, .f120 = 6, .f124 = 2, .f128 = 0.5f,
+        .f144 = 4, .f145 = 11, .f142 = 5, .f14C = 1, .f150 = 2, .f154 = 3,
+        .f164 = &graphic, .f164_id = 9, .construction_graphic = &graphic,
+        .construction_graphic_id = 10, .f1A4 = &sound, .f1A4_id = 8,
+        .building_sound = &sound, .building_sound_id = 9, .f1AC = 0.1f,
+        .f1B2 = {1, 0, 1, 0, 1, 0}, .cost_reserved = {0xAB, 0, 0}
+    };
+    ps2_object_master_t destination = {.paddingB7 = 17, .paddingCF = 19}, before;
+    int32_t initialized;
+    for(int i = 0; i < 6; ++i) {
+        attacks[i] = (ps2_technology_attack_t){(int16_t)(20 + i), (int16_t)(-100 - i)};
+        armor[i] = (ps2_technology_attack_t){(int16_t)(30 + i), (int16_t)(-200 - i)};
+    }
+    assert(ps2_func_2D53B0(&destination, &source, &storage) == 1);
+    assert(destination.type == 80 && destination.base_id == 109 && destination.f0C == 109);
+    assert(destination.attack_count == 6 && destination.armor_count == 6 &&
+           destination.attacks == own_attacks && destination.armor == own_armor &&
+           own_attacks[5].amount == -105 && own_armor[5].amount == -205);
+    assert(destination.fC0 == 2 && destination.fBC == destination.fC4 &&
+           destination.fC4 == 3.1415927410125732421875f && source.fBC == 7);
+    assert(destination.f11E == 5 && destination.f124 == 2 && destination.f128 == 0.5f &&
+           destination.f145 == 11 && destination.f154 == 3 && destination.f164 == &graphic &&
+           destination.construction_graphic == &graphic && destination.f1A4 == &sound &&
+           destination.building_sound == &sound && destination.f1B2[4] == 1 &&
+           destination.cost_reserved[0] == 0xAB && destination.paddingB7 == 17 &&
+           destination.paddingCF == 19);
+    own_attacks[5].amount = 3;
+    assert(attacks[5].amount == -105 && source.base_id == 4 && source.f0C == 5);
+    memcpy(&before, &destination, sizeof(before));
+    storage.attacks = attacks;
+    assert(ps2_func_1C3220(&destination, &source, &storage) == -1 &&
+           memcmp(&destination, &before, sizeof(before)) == 0);
+    storage.attacks = own_armor;
+    assert(ps2_func_1C3220(&destination, &source, &storage) == -1);
+    assert(ps2_func_1C47A0(&destination, &source, &storage) == 1 &&
+           destination.type == 25 && destination.f57 == 3);
+    assert(ps2_func_1C57C0(&destination, -0.0f) == 1 &&
+           signbit(destination.fC0) && destination.fC4 == FLT_MAX);
+    assert(ps2_func_1C57C0(&destination, -2) == 1 && destination.fC4 < 0);
+    destination.walking_graphic = NULL;
+    destination.fB0 = 1;
+    destination.fBC = 7;
+    assert(ps2_func_1C5700(&destination, &initialized) == 1 &&
+           initialized == 0 && destination.fBC == 7 && destination.fC0 == -2);
+    destination.fB0 = 0;
+    assert(ps2_func_1C5700(&destination, &initialized) == 1 &&
+           initialized == 0 && destination.fBC == FLT_MAX && destination.fC0 == 0);
+}
+
+static int upgrade_changes;
+static int upgrade_change_master(ps2_object_t *self, const ps2_object_master_t *master,
+                                  const struct ps2_action_queue_view *queue) {
+    (void)queue;
+    assert(ps2_func_207AB0(self->owner, self->master->id, -1) == 1);
+    assert(ps2_func_207C30(self->owner, self->master->id, -1) == 1);
+    self->master = master;
+    assert(ps2_func_207AB0(self->owner, self->master->id, 1) == 1);
+    assert(ps2_func_207C30(self->owner, self->master->id, 1) == 1);
+    ++upgrade_changes;
+    return 1;
+}
+
+static void native_player_upgrade(void) {
+    ps2_object_master_table_t *table = calloc(1, sizeof(*table));
+    ps2_object_player_t player = {0};
+    ps2_object_vtable_t methods = {.change_master = upgrade_change_master};
+    ps2_object_t objects[3] = {0};
+    ps2_object_t *main[] = {&objects[0]}, *flag1[] = {&objects[1]}, *flag4[] = {&objects[2]};
+    ps2_technology_attack_t attacks[6];
+    assert(table != NULL);
+    table->entries[0] = (ps2_object_master_t){
+        .id = 0, .base_id = 0, .f0C = 15, .type = 70, .unit_class = 5,
+        .f41 = 9, .f42 = 1, .f43 = 2, .f8C = 88, .train_location = -1,
+        .native_attributes = 1
+    };
+    table->entries[1] = (ps2_object_master_t){
+        .id = 1, .base_id = 1, .type = 70, .unit_class = 5, .train_location = -1,
+        .native_attributes = 1, .attacks = attacks, .attack_count = 6, .attack_capacity = 6
+    };
+    for(int i = 0; i < 6; ++i)
+        attacks[i] = (ps2_technology_attack_t){(int16_t)(20 + i), (int16_t)(-100 - i)};
+    table->master[0] = &table->entries[0]; table->master[1] = &table->entries[1];
+    player.master = table->master; player.master_count = PS2_OBJECT_MASTER_LIMIT;
+    player.objects = (ps2_object_list_t){.items = main, .count = 1, .capacity = 1};
+    player.flag1_objects = (ps2_object_list_t){.items = flag1, .count = 1, .capacity = 1};
+    player.flag4_objects = (ps2_object_list_t){.items = flag4, .count = 1, .capacity = 1};
+    player.counts_a.by_id[0] = player.counts_b.by_id[0] = 3;
+    player.counts_a.by_class[5] = player.counts_b.by_class[5] = 3;
+    for(int i = 0; i < 3; ++i) {
+        objects[i].master = table->master[0];
+        objects[i].owner = &player; objects[i].vtable = &methods;
+    }
+    ps2_technology_player_upgrade_view_t view = {.masters = table};
+    upgrade_changes = 0;
+    assert(ps2_func_2056E0(&player, 0, 1, &view) == 1);
+    assert(upgrade_changes == 2 && objects[0].master == table->master[1] &&
+           objects[1].master == table->master[1] && objects[2].master == table->master[0]);
+    assert(player.counts_a.by_id[0] == 0 && player.counts_a.by_id[1] == 3 &&
+           player.counts_b.by_id[0] == 0 && player.counts_b.by_id[1] == 3 &&
+           player.counts_a.by_class[5] == 3 && player.counts_b.by_class[5] == 3);
+    assert(table->entries[0].id == 0 && table->entries[0].f0C == 15 &&
+           table->entries[0].f41 == 9 && table->entries[0].f42 == 1 &&
+           table->entries[0].f43 == 2 && table->entries[0].f8C == 88 &&
+           table->entries[1].f41 == 1 && table->entries[1].f0C == 0);
+    assert(table->entries[0].attacks != attacks && table->entries[0].attack_count == 6 &&
+           table->entries[0].attacks[5].amount == -105 && table->entries[0].dynamic_attributes);
+    assert(ps2_func_2056E0(&player, 0, 1, &view) == 1 && upgrade_changes == 2 &&
+           player.counts_a.by_id[1] == 3 && player.counts_b.by_id[1] == 3);
+    assert(ps2_func_2056E0(&player, -1, 1, &view) == -1);
+    ps2_object_master_table_release(table);
+    free(table);
+}
+
+static void native_attribute_damage(void) {
+    genie_unit_t legacy = {.armour_count = 4, .armours = {[3] = {25, 99}}};
+    ps2_technology_attack_t armor[6], attacks[6];
+    ps2_object_master_t master = {
+        .type = 70, .fE8 = 1, .fF6 = -1, .native_attributes = 1,
+        .armor = armor, .armor_count = 6, .armor_capacity = 6, .genie_def = &legacy
+    };
+    ps2_object_t object = {.master = &master};
+    float damage = -1;
+    for(int i = 0; i < 6; ++i) {
+        armor[i] = (ps2_technology_attack_t){(int16_t)(20 + i), (int16_t)i};
+        attacks[i] = (ps2_technology_attack_t){(int16_t)(20 + i), 20};
+    }
+    armor[5].amount = 7;
+    assert(ps2_func_1960D0(&object, 6, attacks, 1, NULL, &damage) == 1 && damage == 103);
+    armor[5].amount = 13;
+    assert(ps2_func_1960D0(&object, 6, attacks, 1, NULL, &damage) == 1 && damage == 97);
+    master.armor_capacity = 5;
+    assert(ps2_func_1960D0(&object, 6, attacks, 1, NULL, &damage) == -1 && damage == 97);
 }
 
 static void complete_base_copy(void) {
@@ -929,11 +1305,326 @@ static void real_attribute_vision(void) {
     ps2_exploration_queue_release(&owner.explored_tiles);
 }
 
+static void construction_and_status(void) {
+    ps2_technology_state_t backing[PS2_TECHNOLOGY_STATE_CAPACITY + 1];
+    ps2_technology_state_t empty = {0};
+    ps2_technology_view_t constructed = {
+        .states = backing, .capacity = PS2_TECHNOLOGY_STATE_CAPACITY + 1,
+        .app = &live_app
+    };
+    int16_t copied_count = -1, status = 19;
+    reset(1);
+    memset(backing, 0x5a, sizeof backing);
+    ps2_technology_state_t sentinel = backing[PS2_TECHNOLOGY_STATE_CAPACITY];
+    assert(ps2_func_2D3310(&constructed, &copied_count, &table, &player, 0) == 1);
+    for(size_t i = 0; i < PS2_TECHNOLOGY_STATE_CAPACITY; ++i)
+        assert(memcmp(&backing[i], &empty, sizeof empty) == 0);
+    assert(memcmp(&backing[PS2_TECHNOLOGY_STATE_CAPACITY], &sentinel, sizeof sentinel) == 0);
+    table_count = 2;
+    assert(ps2_func_2D33E0(&constructed, 1, &status) == 1 && status == -1);
+    backing[0].status = 3;
+    assert(ps2_func_2D33E0(&constructed, 0, &status) == 1 && status == 3);
+    assert(ps2_func_2D33E0(&constructed, -1, &status) == 1 && status == -1);
+    status = 19;
+    constructed.capacity = 0;
+    assert(ps2_func_2D33E0(&constructed, 0, &status) == -1 && status == 19);
+    copied_count = -1;
+    assert(ps2_func_2D3310(&constructed, &copied_count, &table, &player, 0) == -1);
+    assert(copied_count == -1 && backing[0].status == 3);
+    constructed.capacity = PS2_TECHNOLOGY_STATE_CAPACITY + 1;
+    table_count = 0;
+    assert(ps2_func_2D3310(&constructed, &copied_count, &table, &player, 0) == 1);
+    assert(backing[0].status == 3);
+    assert(memcmp(&backing[PS2_TECHNOLOGY_STATE_CAPACITY], &sentinel, sizeof sentinel) == 0);
+    reset(1);
+    assert(ps2_func_2D3310(&constructed, &copied_count, &table, &player, 1) == 1);
+    assert(ps2_func_2D33E0(&constructed, 0, &status) == 1 && status == 1);
+}
+
+static void civilization_research_adjustments(void) {
+    ps2_technology_definition_t definitions[2] = {0};
+    ps2_technology_state_t states[2] = {0};
+    ps2_technology_command_t relative[] = {
+        {.opcode = 'e', .unit = 0, .unit_class = 3, .value = 80.0f},
+        {.opcode = 'g', .unit = 0, .value = 35.0f},
+        {.opcode = 'f', .value = 1.0f}
+    };
+    ps2_technology_command_t absolute[] = {
+        {.opcode = 'e', .unit = 0, .unit_class = 3,
+         .attribute = 1, .value = -7.0f},
+        {.opcode = 'g', .unit = 0, .attribute = 1, .value = -9.0f},
+        {.opcode = 'f', .value = -1.0f}
+    };
+    const ps2_technology_command_t *commands[] = {relative, absolute};
+    int16_t command_counts[] = {3, 3};
+    int32_t effect_count = 2;
+    ps2_technology_program_view_t programs[] = {
+        {&command_counts[0], &commands[0], 3},
+        {&command_counts[1], &commands[1], 3}
+    };
+    ps2_technology_effect_view_t effects = {programs, &effect_count, 2};
+    int16_t count = 2, definition_count = 2;
+    ps2_technology_table_view_t definitions_view = {
+        definitions, 2, &definition_count, &effects};
+    ps2_technology_view_t view = {
+        .states = states, .capacity = 2, .count = &count,
+        .table = &definitions_view};
+    ps2_technology_player_view_t owner = {.technology = &view};
+    definitions[0].bytes[0x14] = 3;
+    definitions[0].bytes[0x1A] = 50;
+    definitions[0].bytes[0x3C] = 1;
+    definitions[0].bytes[0x20] = 25;
+
+    assert(ps2_func_1AEE80(&effects, 0, &owner) == 1 &&
+           states[0].cost_delta[0] == 30 && states[0].time_delta == 10 &&
+           states[1].status == -1);
+    assert(ps2_func_1AEE80(&effects, 1, &owner) == 1 &&
+           states[0].cost_delta[0] == -7 && states[0].time_delta == -9 &&
+           states[1].status == -1);
+    assert(ps2_func_2D3D80(&view, 0, 4, 99, 0) == 1 &&
+           states[0].cost_delta[0] == -7);
+    assert(ps2_func_2D3E30(&view, -1, 21, 0) == 1 &&
+           states[0].time_delta == -9);
+    command_counts[0] = 4;
+    assert(ps2_func_1AEE80(&effects, 0, &owner) == -1 &&
+           states[0].cost_delta[0] == -7);
+    command_counts[0] = 3;
+    view.capacity = 0;
+    assert(ps2_func_2D3D80(&view, 0, 3, 80, 0) == -1 &&
+           states[0].cost_delta[0] == -7);
+}
+
+static void saved_construction(void) {
+    uint8_t data[] = {
+        1, 0,
+        0, 0, 0x20, 0x40, 3, 0, 0xfe, 0xff, 3, 0, 0xfc, 0xff, 5, 0,
+        0, 0, 0x60, 0x40, 2, 0, 0xf9, 0xff, 8, 0, 9, 0, 0xff, 0xff,
+        0xaa
+    };
+    const struct { float version; size_t size; } formats[] = {
+        {10.08f, 8}, {10.09f, 14}, {10.45f, 16}
+    };
+    ps2_technology_state_t backing[PS2_TECHNOLOGY_STATE_CAPACITY + 1];
+    ps2_technology_state_t empty = {0};
+    ps2_technology_view_t restored = {
+        .states = backing, .capacity = PS2_TECHNOLOGY_STATE_CAPACITY + 1,
+        .app = &live_app
+    };
+    int16_t restored_count = -1;
+    size_t consumed = 99;
+    reset(2);
+    for(size_t i = 0; i < sizeof formats / sizeof formats[0]; ++i) {
+        memset(backing, 0x5a, sizeof backing);
+        ps2_technology_state_t sentinel = backing[PS2_TECHNOLOGY_STATE_CAPACITY];
+        assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                              data, sizeof data, formats[i].version, 0, &consumed) == 1);
+        assert(restored_count == 1 && table_count == 2 && consumed == formats[i].size);
+        assert(backing[0].progress == 2.5f && backing[0].status == 3);
+        assert(backing[0].cost_delta[0] == (i > 0 ? -2 : 0));
+        assert(backing[0].cost_delta[1] == (i > 0 ? 3 : 0));
+        assert(backing[0].cost_delta[2] == (i > 0 ? -4 : 0));
+        assert(backing[0].time_delta == (i == 2 ? 5 : 0));
+        assert(backing[0].reserved == 0);
+        for(size_t j = 1; j < PS2_TECHNOLOGY_STATE_CAPACITY; ++j)
+            assert(memcmp(&backing[j], &empty, sizeof empty) == 0);
+        assert(memcmp(&backing[PS2_TECHNOLOGY_STATE_CAPACITY], &sentinel, sizeof sentinel) == 0);
+    }
+    data[0] = 2;
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, sizeof data, 10.45f, 0, &consumed) == 1);
+    assert(consumed == 30 && restored_count == 2);
+    assert(backing[1].progress == 3.5f && backing[1].status == 2);
+    assert(backing[1].cost_delta[0] == -7 && backing[1].cost_delta[1] == 8 &&
+           backing[1].cost_delta[2] == 9 && backing[1].time_delta == -1);
+    consumed = 99;
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, 29, 10.45f, 0, &consumed) == -1);
+    assert(consumed == 99 && restored_count == 2 && backing[1].status == 2);
+    data[0] = 1;
+    reset(1);
+    put(0, 0x22, 0);
+    command_counts[0] = 1;
+    commands[0][0] = (ps2_technology_command_t){
+        .opcode = 1, .unit = 4, .unit_class = 1, .value = 7
+    };
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, sizeof data, 10.45f, 0, &consumed) == 1);
+    assert(calls == 0 && backing[0].status == 3);
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, sizeof data, 10.45f, 1, &consumed) == 1);
+    assert(calls == 1 && call_ids[0] == 4 && call_amounts[0] == 7);
+    assert(backing[0].status == 3);
+    fail_resource = 1;
+    calls = 0;
+    consumed = 99;
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, sizeof data, 10.45f, 1, &consumed) == -1);
+    assert(consumed == 16 && restored_count == 1 && backing[0].status == 3 &&
+           calls == 1);
+    fail_resource = 0;
+    data[0] = 0;
+    resources[39] = 0;
+    backing[0].status = 2;
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          data, sizeof data, 10.45f, 1, &consumed) == 1);
+    assert(consumed == 2 && restored_count == 0 && backing[0].status == 2 &&
+           resources[39] == 0 && calls == 1);
+}
+
+static void saved_round_trip(void) {
+    const uint8_t expected[] = {
+        2, 0,
+        0, 0, 0x20, 0x40, 3, 0, 0xfe, 0xff, 3, 0, 0xfc, 0xff, 5, 0,
+        0, 0, 0x60, 0x40, 2, 0, 0xf9, 0xff, 8, 0, 9, 0, 0xff, 0xff
+    };
+    uint8_t encoded[sizeof expected + 1];
+    ps2_technology_state_t source[] = {
+        {.progress = 2.5f, .status = 3, .cost_delta = {-2, 3, -4},
+         .time_delta = 5, .reserved = 0xcafe},
+        {.progress = 3.5f, .status = 2, .cost_delta = {-7, 8, 9},
+         .time_delta = -1, .reserved = 0xbeef}
+    };
+    ps2_technology_state_t backing[PS2_TECHNOLOGY_STATE_CAPACITY];
+    int16_t source_count = 2, restored_count = -1;
+    size_t written = 99, consumed = 99;
+    ps2_technology_view_t original = {
+        .states = source, .capacity = 2, .count = &source_count
+    };
+    ps2_technology_view_t restored = {
+        .states = backing, .capacity = PS2_TECHNOLOGY_STATE_CAPACITY
+    };
+    reset(2);
+    memset(encoded, 0xaa, sizeof encoded);
+    assert(ps2_func_2D4540(&original, encoded, sizeof expected - 1, &written) == -1);
+    assert(written == 99 && encoded[0] == 0xaa && encoded[sizeof expected - 1] == 0xaa);
+    assert(ps2_func_2D4540(&original, encoded, sizeof encoded, &written) == 1);
+    assert(written == sizeof expected && memcmp(encoded, expected, sizeof expected) == 0);
+    assert(encoded[sizeof expected] == 0xaa);
+    assert(ps2_func_2D3150(&restored, &restored_count, &table, &player,
+                          encoded, written, 10.45f, 0, &consumed) == 1);
+    assert(consumed == written && restored_count == source_count);
+    for(size_t i = 0; i < 2; ++i) {
+        source[i].reserved = 0;
+        assert(memcmp(&source[i], &backing[i], sizeof source[i]) == 0);
+    }
+    original.states = NULL;
+    source_count = 0;
+    assert(ps2_func_2D4540(&original, encoded, sizeof encoded, &written) == 1);
+    assert(written == 2 && encoded[0] == 0 && encoded[1] == 0);
+}
+
+static void research_percentage(void) {
+    int16_t percentage = 99;
+    reset(1);
+    states[0].status = 2;
+    states[0].progress = 2.5f;
+    states[0].time_delta = 5;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == 16);
+    states[0].progress = 20;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == 133);
+    states[0].progress = -15;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == -100);
+    states[0].time_delta = -10;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == 0);
+    states[0].status = 3;
+    view.table = NULL;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == 100);
+    states[0].status = 1;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == 1 && percentage == 0);
+    states[0].status = 2;
+    percentage = 99;
+    assert(ps2_func_2D4630(&view, 0, &percentage) == -1 && percentage == 99);
+    assert(ps2_func_2D4630(&view, -1, &percentage) == 1 && percentage == 0);
+    assert(ps2_func_2D4630(&view, count, &percentage) == 1 && percentage == 0);
+    view.table = &table;
+}
+
+static void prerequisite_grants(void) {
+    reset(3);
+    put(0, 4, 1);
+    put(0, 6, 1);
+    put(0, 0x10, 2);
+    put(1, 4, 2);
+    put(1, 0x10, 1);
+    for(int i = 0; i < 3; ++i) {
+        put((size_t)i, 0x22, (int16_t)i);
+        command_counts[i] = 1;
+        commands[i][0] = (ps2_technology_command_t){
+            .opcode = 1, .unit = (int16_t)(10 + i), .unit_class = 1, .value = 7
+        };
+    }
+    assert(ps2_func_2D47E0(&view, 0) == 1);
+    assert(calls == 3 && call_ids[0] == 12 && call_ids[1] == 11 && call_ids[2] == 10);
+    assert(states[0].status == 3 && states[1].status == 3 && states[2].status == 3);
+    assert(ps2_func_2D47E0(&view, 0) == 1 && calls == 3);
+    for(int i = 0; i < 3; ++i)
+        states[i].status = 0;
+    calls = 0;
+    commands[1][0].opcode = 3;
+    assert(ps2_func_2D47E0(&view, 0) == -1);
+    assert(calls == 1 && call_ids[0] == 12);
+    assert(states[0].status == 0 && states[1].status == 3 && states[2].status == 3);
+    reset(2);
+    put(0, 4, 1);
+    put(0, 0x10, 1);
+    states[1].status = -1;
+    assert(ps2_func_2D47E0(&view, 0) == 1);
+    assert(states[0].status == 3 && states[1].status == -1);
+    reset(2);
+    put(0, 4, 1);
+    put(1, 4, 0);
+    assert(ps2_func_2D47E0(&view, 0) == -1);
+    assert(calls == 0 && states[0].status == 0 && states[1].status == 0);
+}
+
+static void dependent_grants(void) {
+    reset(3);
+    put(1, 4, 0);
+    put(1, 6, 0);
+    put(1, 0x10, 2);
+    put(2, 4, 1);
+    put(2, 0x10, 1);
+    for(int i = 0; i < 3; ++i) {
+        put((size_t)i, 0x22, (int16_t)i);
+        command_counts[i] = 1;
+        commands[i][0] = (ps2_technology_command_t){
+            .opcode = 1, .unit = (int16_t)(10 + i), .unit_class = 1, .value = 7
+        };
+    }
+    assert(ps2_func_2D48B0(&view, 0) == 1);
+    assert(calls == 2 && call_ids[0] == 10 && call_ids[1] == 11);
+    assert(states[0].status == 3 && states[1].status == 3 && states[2].status == 1);
+    assert(ps2_func_2D48B0(&view, -1) == 0 && calls == 2);
+    assert(ps2_func_2D48B0(&view, count) == 0 && calls == 2);
+    for(int i = 0; i < 3; ++i)
+        states[i].status = 0;
+    calls = 0;
+    commands[1][0].opcode = 3;
+    assert(ps2_func_2D48B0(&view, 0) == -1);
+    assert(calls == 1 && call_ids[0] == 10);
+    assert(states[0].status == 3 && states[1].status == 3 && states[2].status == 0);
+    reset(409);
+    put(408, 4, 0);
+    put(408, 0x10, 1);
+    assert(ps2_func_2D48B0(&view, 0) == 1);
+    assert(states[0].status == 3 && states[408].status == 1);
+}
+
 int main(void) {
+    construction_and_status();
+    civilization_research_adjustments();
+    saved_construction();
+    saved_round_trip();
+    research_percentage();
+    prerequisite_grants();
+    dependent_grants();
     grants_and_recalculation();
     timed_work_and_cancellation();
     availability_and_services();
     costs_and_errors();
+    command_cost_reservations();
+    production_purchase_costs();
+    production_native_queue();
     population_cost();
     effect_programs();
     resource_set_paths();
@@ -941,6 +1632,10 @@ int main(void) {
     attached_unit_accounting();
     combat_attributes();
     object_and_player_attributes();
+    complete_base_construction();
+    complete_derived_construction();
+    native_player_upgrade();
+    native_attribute_damage();
     complete_base_copy();
     complete_derived_copies();
     complete_family40_commands();

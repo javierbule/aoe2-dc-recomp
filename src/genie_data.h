@@ -137,6 +137,10 @@ typedef struct {
     float reload;
     genie_attr_t attacks[4];
     genie_attr_t armours[4];
+    /* Complete borrowed little-endian type/amount records, independent of
+     * the four-entry summaries above. Valid while the source blob is owned. */
+    const uint8_t *attack_data, *armour_data;
+    uint16_t attack_record_count, armour_record_count;
     genie_attr_t costs[3];
     int16_t base_id;                    /* original master+0x0A */
     uint8_t f77;                       /* original master+0x77 */
@@ -153,7 +157,11 @@ typedef struct {
     uint8_t f160;                     /* original type70+ master byte */
     int32_t f158;                     /* original type70+ master word */
     uint8_t cost_mode[3];             /* original master+0x130 + 6*i */
+    uint8_t cost_reserved[3];
     float f148;                      /* original type70+ master float */
+    float f14C, f150, f154;
+    int32_t f164_id;
+    uint8_t f144;
     int16_t building_f170, building_f1A2;
     uint8_t building_f1B0;
     float building_f180[4], building_f190[4];
@@ -164,6 +172,9 @@ typedef struct {
     int16_t building_f174, building_f176;
     uint8_t building_f1B1;
     int16_t building_sound_id;         /* serialized reference resolved to master+0x168 */
+    int16_t building_f1A4_id;
+    uint8_t building_f1A8, building_f1B2[6];
+    float building_f1AC;
     uint8_t f01, f41, f43, f56, f57, f73, f74, f75, f81, f92, f93;
     int16_t f04, f06, f0C, secondary_graphic, f3C, f46, f48, f4A, f54;
     int16_t f2C_id, f34_id, f38_id;
@@ -188,6 +199,13 @@ typedef struct {
     uint8_t projectile_smart_mode, projectile_hit_mode, projectile_vanish_mode;
     float projectile_arc;             /* original type60 +0x130 */
     float weapon_offset[3];            /* original type50 +0x10C/+0x110/+0x114 */
+    /* HUD base values of the 2E9630 stat rows. */
+    int16_t displayed_melee_armour;    /* original type50 +0x11C */
+    int16_t displayed_attack;          /* original type50 +0x11E */
+    float displayed_range;             /* original type50 +0x120 */
+    float displayed_reload;            /* original type50 +0x124 */
+    int16_t displayed_pierce_armour;   /* original type70 +0x142 */
+    uint8_t max_projectiles;           /* original type70 +0x145 */
 } genie_unit_t;
 
 #define GENIE_MAX_DELTAS 4u

@@ -150,6 +150,16 @@ struct ps2_action_queue_view {
  * one past a pool; native one-past pointers are diagnosed instead.
  * Pools must describe the actual live state. */
 int ps2_func_366AF0(ps2_action_pool_t *, ps2_action_state_t *);
+/* Original work queries retain signed16 percentages without clamping.
+ * Completed research/transform actions report100; training also treats
+ * state10 as completed. Unsupported dispatcher kinds leave outputs alone. */
+int ps2_func_3638E0(const ps2_action_state_t *, int16_t *, int16_t *);
+int ps2_func_35E400(const ps2_action_state_t *, int16_t *, int16_t *);
+int ps2_func_35CE40(const ps2_action_state_t *, int16_t *);
+int ps2_func_35FF90(const ps2_action_state_t *, int16_t *);
+int ps2_func_365680(const ps2_action_state_t *, int16_t *);
+int ps2_func_347810(const ps2_action_state_t *, int16_t *);
+int ps2_func_347880(const ps2_action_state_t *, int16_t *, int16_t *);
 /* Original first-free action slot allocation. Only pool_flag changes;
  * stale action fields/methods are deliberately preserved. 366AA0 returns
  * index0..999 or -1 exhausted/diagnosed error. The pointer variants return
@@ -285,6 +295,13 @@ int ps2_func_139430(ps2_object_action_list_t *list, ps2_action_state_t *action,
  * 139430(fCC, action). */
 int ps2_func_13A9D0(ps2_object_t *self, ps2_action_state_t *action,
                     const ps2_action_queue_view_t *view);
+/* Original RGE unit vt+318 13AE00: select a task from the master's task
+ * list (kind -1, mode0) for target at x/y; when none matches and master
+ * +CE is set, scan the owner's masters with the same class/type/+CE and
+ * switch to the first one with a task through vt+68 (villager job change).
+ * *task is NULL when nothing matched. 1 or -1 diagnosed. */
+int ps2_func_13AE00(ps2_object_t *self, ps2_object_t *target, float x, float y,
+                    const ps2_action_queue_view_t *view, ps2_object_task_t **task);
 /* Original RGE unit order body: returns0 (also target==self), 1 when the
  * current head action's vt+38 is nonzero, or -1 diagnosed. Allocates a
  * pooled action (34FB10 for a target, else 34FA60 at x/y/z), updates the

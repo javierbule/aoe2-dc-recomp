@@ -373,12 +373,21 @@ int ps2_func_1960D0(const ps2_object_t *self, int32_t n_atk,
 
     if(attacks != NULL) {
         const genie_unit_t *g = master->genie_def;
-        uint16_t arm_cnt = g != NULL ? (g->armour_count > 4 ? 4 : g->armour_count) : 0;
+        uint16_t arm_cnt = master->native_attributes ?
+            (master->armor_count > 0 ? (uint16_t)master->armor_count : 0) :
+            (g != NULL ? (g->armour_count > 4 ? 4 : g->armour_count) : 0);
         const genie_attr_t *arms = g != NULL ? g->armours : NULL;
+        if(master->native_attributes && arm_cnt != 0 &&
+           (master->armor == NULL || arm_cnt > master->armor_capacity))
+            return combat_error("missing native armor attribute backing");
         for(i = 0; i < n_atk; ++i) {
             int16_t arm = (int16_t)master->fE8;
             float diff, scaled, term;
-            if(arms != NULL) {
+            if(master->native_attributes) {
+                for(uint16_t j = 0; j < arm_cnt; ++j)
+                    if(master->armor[j].kind == attacks[i].kind)
+                        arm = master->armor[j].amount;
+            } else if(arms != NULL) {
                 uint16_t j;
                 for(j = 0; j < arm_cnt; ++j) {
                     if(arms[j].type == attacks[i].kind)
@@ -506,6 +515,14 @@ int ps2_func_195DD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
         return 1;
     if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
         return -1;
+    if(self->master->native_attributes) {
+        n_atk = self->master->attack_count;
+        if(n_atk > 0 && (self->master->attacks == NULL ||
+           (size_t)n_atk > self->master->attack_capacity))
+            return combat_error("missing native attack attribute backing");
+        return ps2_func_274320(target, mult * factor, n_atk, self->master->attacks,
+                               self->owner, source, view);
+    }
     g = self->master->genie_def;
     if(g != NULL && g->attack_count > 0) {
         uint16_t i;
@@ -744,6 +761,7 @@ int ps2_func_266780(ps2_object_t *self, const ps2_combat_damage_view_t *view,
                     ps2_object_t **out_trail) {
     const ps2_object_master_t *trail_m;
     ps2_object_t *trail = NULL;
+    int reserved;
 
     if(out_trail != NULL)
         *out_trail = NULL;
@@ -756,9 +774,16 @@ int ps2_func_266780(ps2_object_t *self, const ps2_combat_damage_view_t *view,
     trail_m = self->owner->master[self->master->trail_master_id];
     if(trail_m == NULL || trail_m->create == NULL)
         return 1;
+    reserved = ps2_func_208260(self->owner);
+    if(reserved <= 0)
+        return reserved < 0 ? -1 : 1;
     trail = trail_m->create(trail_m, self->owner, self->x, self->y, self->z);
-    if(trail != NULL)
-        trail->f60 = 1;
+    if(trail == NULL) {
+        if(ps2_func_2082A0(self->owner) < 0)
+            return -1;
+    } else {
+        trail->f62 = 1;
+    }
     (void)view;
     if(out_trail != NULL)
         *out_trail = trail;

@@ -47,7 +47,8 @@ const char *ps2_rms_civ_name(int civ_id);
 
 /* Generates a playable ps2_campaign_session_t from real ALL_DATA.BIN E[5] .rms
  * scripts and E[163..185] game data. Ownership transfers to caller, who frees
- * it via ps2_campaign_session_release(). */
+ * it via ps2_campaign_session_release(). Player counts outside 2..4 fail with
+ * a diagnostic in msg rather than generating a two-player match. */
 ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
                                                  const ps2_los_tables_t *los_tables,
                                                  char *msg, size_t msg_size);

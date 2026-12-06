@@ -29,7 +29,10 @@ typedef enum {
     DC_LIVE_DIALOG_RESTART,
     DC_LIVE_DIALOG_OPTIONS,
     DC_LIVE_DIALOG_MEMORY,
-    DC_LIVE_DIALOG_DIPLOMACY
+    DC_LIVE_DIALOG_DIPLOMACY,
+    DC_LIVE_DIALOG_GROUPING,
+    DC_LIVE_DIALOG_SHORTCUTS,
+    DC_LIVE_DIALOG_ERROR
 } dc_live_dialog_t;
 
 typedef struct {
@@ -45,28 +48,70 @@ typedef struct {
     int slider_mouse_x, slider_mouse_y;
     uint32_t slider_repeat_ms; /* +0x180 2261C0 stamp */
     uint32_t playtime_ms; /* 2261C0 snapshot, not simulated world time. */
+    int group_mode, group_number;
+    uint8_t group_present[9];
+    uint8_t shortcut_enabled[23];
+    int show_building_counts;
+    uint8_t error_input_ready, error_buttons;
 } dc_live_menu_t;
 
 enum {
+    DC_LIVE_MENU_ERROR_EXIT = -1,
     DC_LIVE_MENU_CONTINUE,
     DC_LIVE_MENU_EXIT,
     DC_LIVE_MENU_RESTART,
-    DC_LIVE_MENU_APPLY_OPTIONS
+    DC_LIVE_MENU_APPLY_OPTIONS,
+    DC_LIVE_MENU_CONTROL_GROUP,
+    DC_LIVE_MENU_SHORTCUT,
+    DC_LIVE_MENU_BUILDING_COUNTS
 };
 
 /* Device-independent menu transitions, shared by controller/mouse and host
  * tests. EXIT/RESTART are requests; these functions do not destroy a world. */
 int dc_live_menu_activate(dc_live_menu_t *menu);
 void dc_live_menu_back(dc_live_menu_t *menu);
+/* Fatal errors cannot resume the damaged world or become a game result. */
+void dc_live_menu_error(dc_live_menu_t *menu);
+/* First poll captures held buttons; only a later press can acknowledge. */
+int dc_live_menu_error_input(dc_live_menu_t *menu, int confirm_held,
+                             int mouse_held, int pointer_hit);
+int dc_live_play_render_error(uint16_t *fb, int stride, int width, int height,
+                              const char *error);
+/* A fresh A press or click on OK acknowledges the error before returning. */
+void dc_live_play_show_error(const char *error);
 void dc_live_menu_open(dc_live_menu_t *menu, const ps2_live_world_t *world,
                        const dc_options_t *options);
 void dc_live_menu_adjust(dc_live_menu_t *menu, int delta);
+void dc_live_menu_open_grouping(dc_live_menu_t *menu,
+                                const ps2_live_world_t *world,
+                                const dc_options_t *options);
+/* Shared pointer geometry, including the original grouping keypad. */
+int dc_live_menu_hit(const dc_live_menu_t *menu, int x, int y);
+void dc_live_menu_move(dc_live_menu_t *menu, int dx, int dy);
+void dc_live_menu_open_shortcuts(dc_live_menu_t *menu,
+                                 const ps2_live_world_t *world,
+                                 const dc_options_t *options);
+/* Dispatches the verified 1D9CC70/2460D0 building and centre-selection actions.
+ * Building-count visibility uses its own menu request. */
+int dc_live_menu_apply_shortcut(const dc_live_menu_t *menu,
+                                ps2_live_world_t *world);
 /* Original slider pointer handling (2146F0/214900/213FF0/214EB0): arrows and
  * page areas step on press and auto-repeat while held; the thumb drags.
  * Returns 1 while consuming the pointer, including release outside the
  * control; changes only the options draft. */
 int dc_live_menu_drag_slider(dc_live_menu_t *menu, int x, int y,
                              int pressed, int held, uint32_t now_ms);
+
+/* 2FC780 waits this long after the victory/defeat text before leaving. */
+enum { DC_LIVE_OUTCOME_DELAY_MS = 5001 };
+
+/* Snapshot of the finished game's players (names, colours, status, score)
+ * for the Achievements screen; names follow the diplomacy dialog rules. */
+void dc_live_play_capture_summary(const ps2_live_world_t *w, ps2_score_summary_t *out);
+/* Summary left by the last non-campaign game that reached victory/defeat,
+ * or NULL. Cleared by dc_live_play_clear_summary(). */
+const ps2_score_summary_t *dc_live_play_summary(void);
+void dc_live_play_clear_summary(void);
 
 /* Pointer edge scrolling: sets *dx and *dy to -1, 0 or 1 when the cursor rests
  * within the scroll margin of a screen border (left/right, top/bottom). */
@@ -79,6 +124,32 @@ int dc_live_play_pick_terrain(const ps2_scn_map_t *map, float cam_x,
                               float cam_y, int cursor_x, int cursor_y,
                               float *out_x, float *out_y);
 
+/* Inverse minimap diamond, clamped to valid map coordinates. Same return
+ * convention as terrain picking; does not change the camera. */
+int dc_live_play_pick_minimap(const ps2_scn_map_t *map, int x, int y,
+                              float *out_x, float *out_y);
+/* 1 if consumed inside the diamond (even with no selection), 0 outside,
+ * -1 on invalid input/order failure. */
+int dc_live_play_order_minimap(ps2_live_world_t *w, int x, int y);
+/* Native 1A2DC0/1A2EF0 row matrix, 1A4960 projection and 1A5010 picking.
+ * Picking returns tile centres, 0 outside, or a diagnosed -1. */
+int dc_live_play_native_minimap_project(const ps2_scn_map_t *map,
+                                         float x, float y, int *px, int *py);
+int dc_live_play_native_minimap_pick(const ps2_scn_map_t *map,
+                                      int px, int py, float *x, float *y);
+/* 307640 timed, double-outline event markers, using the native interface
+ * palette and the unscaled panel clock. Returns 0 or a diagnosed -1. */
+int dc_live_play_draw_minimap_events(const ps2_live_world_t *w,
+                                      const uint16_t *palette, uint16_t *fb,
+                                      int stride, int fb_w, int fb_h);
+
+/* Pixel hit-test of the visible object sprites, using their draw order,
+ * frame, hotspot, mirror and deltas. Does not consume animation sounds.
+ * Returns -1 on error, 0 for no object, 1 with an object (annex -> parent). */
+int dc_live_play_pick_object_host(const ps2_live_world_t *w, const char *data_path,
+                                  float cam_x, float cam_y, int x, int y,
+                                  ps2_object_t **out);
+
 typedef struct {
     float world_x, world_y;
     int16_t points[4][2];
@@ -90,8 +161,32 @@ int dc_live_play_build_preview(const ps2_live_world_t *w, int16_t master_id,
                                float cam_x, float cam_y, int cursor_x,
                                int cursor_y, dc_live_build_preview_t *out);
 
+enum {
+    DC_LIVE_COMMAND_PAGE_SIZE = 6,
+    DC_LIVE_COMMAND_PREVIOUS = 6,
+    DC_LIVE_COMMAND_NEXT = 7
+};
+
+typedef struct {
+    int page, cursor, total, player;
+    int32_t selected_id;
+} dc_live_commands_t;
+
+/* Shared catalogue, Y navigation, X activation and pointer hit/activation.
+ * Selection changes reset navigation; unavailable/stale choices return 0.
+ * The output buffer holds DC_LIVE_COMMAND_PAGE_SIZE entries. */
+int dc_live_commands_list(const ps2_live_world_t *w, dc_live_commands_t *view,
+                          ps2_live_cmd_t *out);
+int dc_live_commands_move(const ps2_live_world_t *w, dc_live_commands_t *view,
+                          int delta);
+int dc_live_commands_hit(const dc_live_commands_t *view, int icons, int x, int y);
+int dc_live_commands_activate(ps2_live_world_t *w, dc_live_commands_t *view,
+                              int hit, int16_t *build_master_id);
+
 /* Renders one live isometric frame (terrain, fog, sorted DRS SLP objects,
  * selection/HP overlays and HUD) into RGB565 fb16.
+ * Uses the owned sprite lists and consumes their pending animation sounds,
+ * including f19 reset, as in 183CC0. Not a side-effect-free snapshot.
  * Returns 0 on success, -1 on invalid args/data error. */
 int dc_live_play_render_host(const ps2_live_world_t *w, const char *data_path,
                              float cam_x, float cam_y, uint16_t *fb16,
@@ -100,6 +195,33 @@ int dc_live_play_render_menu_host(const ps2_live_world_t *w, const char *data_pa
                                   float cam_x, float cam_y, uint16_t *fb16,
                                   int fb_w, int fb_h, int stride,
                                   const dc_live_menu_t *menu);
+/* Same frame with the object panel in the narrow (0, state 2) or wide
+ * (1, state 0) layout toggled by the 0xAD HUD button; -1 means no
+ * pressed cell. */
+/* Host render with the 2F57F0 notification window holding `count` icons. */
+int dc_live_play_render_alerts_host(const ps2_live_world_t *w,
+                                    const char *data_path, float cam_x,
+                                    float cam_y, uint16_t *fb16, int fb_w,
+                                    int fb_h, int stride,
+                                    const ps2_live_alert_icon_t *alerts,
+                                    int count);
+int dc_live_play_render_panel_host(const ps2_live_world_t *w, const char *data_path,
+                                   float cam_x, float cam_y, uint16_t *fb16,
+                                   int fb_w, int fb_h, int stride, int wide,
+                                   int pressed_cell);
+int dc_live_play_render_commands_host(const ps2_live_world_t *w,
+                                      const char *data_path, float cam_x,
+                                      float cam_y, uint16_t *fb16, int fb_w,
+                                      int fb_h, int stride,
+                                      const dc_live_commands_t *view);
+/* 2EF250: topmost cell in a multiple-selection panel; 1 for a hit, 0 for
+ * empty space, -1 for invalid arguments. Does not change the selection. */
+int dc_live_play_pick_panel_host(const ps2_live_world_t *w, int wide, int x,
+                                  int y, ps2_object_t **out);
+/* Selects the clicked multiple-selection cell; returns 1 if consumed,
+ * 0 for an empty cell, -1 for invalid arguments. */
+int dc_live_play_select_panel(ps2_live_world_t *w, int wide, int x, int y,
+                               int append);
 int dc_live_play_render_build_host(const ps2_live_world_t *w, const char *data_path,
                                    float cam_x, float cam_y, uint16_t *fb16,
                                    int fb_w, int fb_h, int stride,

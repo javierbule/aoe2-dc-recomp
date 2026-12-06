@@ -1263,16 +1263,21 @@ typedef struct {
     size_t block_pos;
     int s1[2], s2[2], loop_s1, loop_s2;
     uint8_t loop_valid, loop_pending;
+    int repeat;
+    uint64_t remaining_frames;
 } audio_stream_state_t;
 
 static audio_stream_state_t stream_pcm;
 
-static void audio_stream_begin(const ps2_audio_stream_t *sample) {
+static void audio_stream_begin(const ps2_audio_stream_t *sample, int repeat) {
     memset(&stream_pcm, 0, sizeof(stream_pcm));
     stream_pcm.sample = *sample;
     stream_pcm.cursor = sample->lead_bytes != 0 ? sample->lead_offset : sample->file_offset;
     stream_pcm.unread = sample->lead_bytes != 0 ? sample->lead_bytes : sample->bytes;
     stream_pcm.block_pos = 28;
+    stream_pcm.repeat = repeat;
+    stream_pcm.remaining_frames = ((uint64_t)sample->lead_bytes + sample->bytes) /
+                                  (16u * sample->channels) * 28u;
 }
 
 int ps2_audio_stream_read(int16_t *out, size_t frames) {
@@ -1285,6 +1290,11 @@ int ps2_audio_stream_read(int16_t *out, size_t frames) {
         return audio_error("original stream PCM size overflow");
     while(count < frames) {
         size_t take;
+        if(!state->repeat && state->remaining_frames == 0) {
+            memset(out + count * channels, 0,
+                    (frames - count) * channels * sizeof(int16_t));
+            return 0;
+        }
         if(state->block_pos == 28u) {
             if(state->loop_pending) {
                 state->loop_pending = 0;
@@ -1316,7 +1326,8 @@ int ps2_audio_stream_read(int16_t *out, size_t frames) {
                                        c * (state->input_size / channels) +
                                        state->input_pos;
                 uint8_t flags = adpcm[1];
-                if(channels == 1 && state->sample.lead_bytes == 0 && !state->loop_valid &&
+                if(state->repeat && channels == 1 && state->sample.lead_bytes == 0 &&
+                   !state->loop_valid &&
                    (flags & 4u) != 0) {
                     uint32_t block_offset = state->cursor -
                                             (uint32_t)state->input_size +
@@ -1343,6 +1354,8 @@ int ps2_audio_stream_read(int16_t *out, size_t frames) {
         take = 28u - state->block_pos;
         if(take > frames - count)
             take = frames - count;
+        if(!state->repeat && take > state->remaining_frames)
+            take = (size_t)state->remaining_frames;
         if(channels == 1)
             memcpy(out + count, state->block[0] + state->block_pos,
                    take * sizeof(int16_t));
@@ -1352,6 +1365,8 @@ int ps2_audio_stream_read(int16_t *out, size_t frames) {
                     out[(count + f) * channels + c] = state->block[c][state->block_pos + f];
         state->block_pos += take;
         count += take;
+        if(!state->repeat)
+            state->remaining_frames -= take;
     }
     return 0;
 }
@@ -1571,7 +1586,7 @@ void ps2_audio_stream_stop(void) {
 static void menu_effect_prewarm(void);
 #endif
 
-int ps2_audio_stream_start(uint16_t cue, int master_volume) {
+static int audio_stream_start(uint16_t cue, int master_volume, int repeat) {
     ps2_audio_stream_t sample;
     int resolved = ps2_audio_stream_resolve(cue, &sample);
     if(resolved <= 0)
@@ -1589,7 +1604,7 @@ int ps2_audio_stream_start(uint16_t cue, int master_volume) {
         snd_stream_shutdown();
         return audio_error("cannot allocate AICA stream");
     }
-    audio_stream_begin(&sample);
+    audio_stream_begin(&sample, repeat);
     stream_queue_head = 0;
     stream_queue_count = 0;
     stream_decoder_quit = 0;
@@ -2284,13 +2299,13 @@ static void backend_reset(void) {
 }
 static void music_stop_playback(void) {}
 
-int ps2_audio_stream_start(uint16_t cue, int master_volume) {
+static int audio_stream_start(uint16_t cue, int master_volume, int repeat) {
     ps2_audio_stream_t sample;
     int resolved = ps2_audio_stream_resolve(cue, &sample);
     (void)master_volume;
     if(resolved <= 0)
         return resolved == 0 ? audio_error("unknown original stream cue") : -1;
-    audio_stream_begin(&sample);
+    audio_stream_begin(&sample, repeat);
     return 0;
 }
 
@@ -2334,3 +2349,11 @@ int ps2_audio_play_civ(uint32_t cue, unsigned civilization, int32_t pan,
     return 0;
 }
 #endif
+
+int ps2_audio_stream_start(uint16_t cue, int master_volume) {
+    return audio_stream_start(cue, master_volume, 1);
+}
+
+int ps2_audio_stream_start_once(uint16_t cue, int master_volume) {
+    return audio_stream_start(cue, master_volume, 0);
+}

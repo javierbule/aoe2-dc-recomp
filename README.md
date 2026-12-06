@@ -19,12 +19,17 @@ replaces the PS2 hardware services with Dreamcast equivalents:
 | PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
 | Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
 
-Status: **Beta 0.1.0 (development version; no packaged release published yet)**.
+Status: **[Beta 0.1.1](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.1)
+(experimental pre-release)**. Packaged Builders are available for Windows, macOS
+and Linux (x86-64). See the [changelog](CHANGELOG.md) for what changed.
 The menus, the campaign flow and the William Wallace
 tutorial run in the Flycast emulator; testing on real hardware is welcome.
 Bugs and missing features remain; see
 the [documentation index](docs/README.md) for the current developer guide and
 the historical investigation notes (Spanish).
+
+Since 0.1.1 the disc also includes the original five-language startup selector
+and localized UI text; see [language support and limits](docs/DEVELOPMENT.md#original-language-selection).
 
 ## Historical context
 
@@ -60,9 +65,13 @@ Mode 2 sectors), as made by common disc-dumping tools.
 
 ## Using the Builder
 
-When a packaged release is available, download the Builder for your system
+Download the Builder for your system
 from the [Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
 For local setup and packaging, see the [Builder guide](builder/README.md).
+
+The standalone applications pass automated checks with synthetic disc headers.
+Full disc generation and boot testing with the published applications remain
+unverified; these checks do not establish real-hardware compatibility.
 
 ### Windows
 
@@ -80,6 +89,15 @@ For local setup and packaging, see the [Builder guide](builder/README.md).
 2. The app is not notarised. On the first launch, right-click it and choose
    **Open**; on recent macOS versions, go to **System Settings → Privacy &
    Security → Open Anyway**.
+3. Follow steps 2–4 of the Windows instructions.
+
+### Linux
+
+1. Download `AoE2DC-Builder-Linux-x86_64.tar.gz` and extract it:
+   `tar -xzf AoE2DC-Builder-Linux-x86_64.tar.gz`.
+2. Run `./AoE2DC-Builder` from a desktop session (or use
+   `./AoE2DC-Builder --cli /path/to/your/PS2.iso -o disc.cdi` without a GUI).
+   The build targets x86-64 with glibc 2.35 or newer (Ubuntu 22.04 or later).
 3. Follow steps 2–4 of the Windows instructions.
 
 ### What the Builder does
@@ -147,12 +165,13 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 1. `make builder-payload`.
 2. Follow the [release checklist](builder/README.md#release-checklist), including
    the runtime redistribution review. The tag must match the Builder version
-   (`v0.1.0` for version `0.1.0`).
+   (`v0.1.1` for version `0.1.1`).
 3. Create a draft GitHub release and attach `build/aoe2dc-payload.zip`
    before publishing the release.
 4. The [build-release](.github/workflows/build-release.yml) workflow verifies
    the payload checksums, runs the tests and attaches
-   `AoE2DC-Builder-Windows.exe` and `AoE2DC-Builder-macOS.dmg`, built with
+   `AoE2DC-Builder-Windows.exe`, `AoE2DC-Builder-macOS.dmg` and
+   `AoE2DC-Builder-Linux-x86_64.tar.gz`, built with
    PyInstaller, plus SHA-256 checksum files. It builds the tagged source and
    smoke-tests each frozen application with synthetic disc headers.
 

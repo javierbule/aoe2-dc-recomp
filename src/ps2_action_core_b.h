@@ -34,7 +34,7 @@ typedef struct ps2_action_core_b_view {
      * 1, target, x, y); only the low byte is used. */
     int (*master_vt3C)(const ps2_object_master_t *master, ps2_object_player_t *player,
                        ps2_object_t *target, float x, float y);
-    /* 2E03F0(player, id, 1, 1.0f): original 0/nonzero affordability. */
+    /* 2E03F0(player, id, 1, 1.0f): original affordability AND direct payment. */
     int (*func_2E03F0)(ps2_object_player_t *player, int32_t id, int32_t a2, float f12);
     /* TRIBE player+1B30 vt+164(a1, a2, a3, t0). */
     int (*player_vt164)(ps2_object_player_t *player, int32_t a1, int32_t a2,

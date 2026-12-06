@@ -3,6 +3,7 @@
 #include "ps2_audio.h"
 #include "ps2_random.h"
 #include "ps2_triggers.h"
+#include "ps2_ui.h"
 
 #include <float.h>
 #include <math.h>
@@ -56,11 +57,11 @@ static int live_game_vt44(void *game, int32_t a1, int32_t a2, int32_t a3,
   return 0;
 }
 
+static int live_game_text_2FC2D0(ps2_live_world_t *w, int32_t text,
+                                 int32_t player);
+
 static int live_game_vt48(void *game, int32_t msg, int32_t num) {
-  (void)game;
-  (void)msg;
-  (void)num;
-  return 0;
+  return live_game_text_2FC2D0(game, msg, num);
 }
 
 static int live_game_vt38(void *game, void **panel) {
@@ -205,10 +206,32 @@ static int live_load_sounds(ps2_live_world_t *w) {
   return 0;
 }
 
-static int live_behavior_vt5C(ps2_behavior_state_t *state, int32_t value) {
-  (void)state;
-  (void)value;
+/* Owner vt+0x1AC: 197A90 in the TRIBE unit/building tables (4DC670/4DC2D0,
+ * the only ones whose behavior factory 276D50 creates UnitAI states) clears
+ * every action through 138D10(fCC) and, for a live object (state 2), sets
+ * the master standing graphic through vt+4C; the base 4D7230 entry 13B640
+ * returns 0. */
+static int live_object_1AC(ps2_object_t *self) {
+  ps2_live_world_t *w = world_from_object(self);
+  if (w == NULL || self->master == NULL)
+    return live_error("invalid object vt+1AC owner");
+  if (self->master->type < 70)
+    return 0;
+  if (ps2_func_138D10(self->fCC, &w->action_queue_view) < 0)
+    return -1;
+  if (self->state == 2) {
+    if (self->vtable == NULL || self->vtable->set_graphic == NULL)
+      return live_error("unbound object vt+4C in 197A90");
+    if (self->vtable->set_graphic(self, &w->graphic_view,
+                                  self->master->standing_graphic) < 0)
+      return -1;
+  }
   return 1;
+}
+
+/* Shared behavior vt+5C 149E30 with the owner's real vt+1AC. */
+static int live_behavior_vt5C(ps2_behavior_state_t *state, int32_t value) {
+  return ps2_func_149E30(state, value, live_object_1AC);
 }
 
 static int live_behavior_vt1C(ps2_behavior_state_t *state, int32_t a1,
@@ -428,27 +451,84 @@ static int live_head_vt168(ps2_behavior_slot_t *head, int32_t value,
   return 1;
 }
 
-/* Port of 149EE0 with a1 = 1: owner vt+0x180 (276120) retargets a running
- * kind 0x6E gather action; the action-creation branch of 276120 and the
- * 13B5A0 default of other owners are not ported (returns 0 like 13B5A0). */
-static int live_behavior_149EE0(ps2_behavior_state_t *state, int32_t id) {
-  ps2_object_t *owner = state->owner, *obj;
+/* TRIBE unit/building vt+0x180 276120 (the base 4D7230 entry 13B5A0
+ * returns 0). a1 == 0 keeps a head kind 0x6E action already aimed at the
+ * target; a head kind 0x6E action is otherwise retargeted; else vt+0x318
+ * 13AE00 picks a task (with the villager job change) and a pooled 35A210
+ * action replaces the cleared list through vt+0x310 13A9D0. */
+static int live_object_276120(ps2_object_t *self, int32_t id, int32_t a1) {
+  ps2_live_world_t *w = world_from_object(self);
+  ps2_object_t *target, *current;
   ps2_action_state_t *action;
+  ps2_object_task_t *task = NULL;
+  int16_t kind;
+  if (w == NULL || self->master == NULL)
+    return live_error("invalid 276120 owner");
+  if (self->master->type < 70)
+    return 0;
+  if ((target = ps2_func_332E60(&w->registry, id)) == NULL)
+    return 0;
+  if (self->fCC == NULL)
+    return live_error("missing 276120 action list");
+  action = ps2_func_139720(self->fCC) ? ps2_func_139860(self->fCC) : NULL;
+  if (action != NULL &&
+      (action->methods == NULL || action->methods->kind_of == NULL ||
+       action->methods->target_object == NULL || action->methods->retarget == NULL))
+    return live_error("unbound 276120 head action vt+20/3C/54");
+  if (action != NULL && a1 == 0) {
+    if (action->methods->target_object(action, &current) < 0)
+      return -1;
+    if (current == target) {
+      if (action->methods->kind_of(action, &kind) < 0)
+        return -1;
+      if (kind == 0x6E)
+        return 1;
+    }
+  }
+  if (action != NULL) {
+    if (action->methods->kind_of(action, &kind) < 0)
+      return -1;
+    if (kind == 0x6E)
+      return action->methods->retarget(action, target, target->x, target->y,
+                                       target->z) < 0 ? -1 : 1;
+  }
+  if (ps2_func_13AE00(self, target, target->x, target->y,
+                      &w->action_queue_view, &task) < 0)
+    return -1;
+  if (task == NULL)
+    return 0;
+  if ((action = ps2_func_366B70(&w->action_pool)) == NULL)
+    return 0;
+  if (ps2_func_35A210(action, self, task, target, &w->action_queue_view) < 0 ||
+      ps2_func_138D10(self->fCC, &w->action_queue_view) < 0)
+    return -1;
+  if (self->vtable == NULL || self->vtable->queue_action == NULL)
+    return live_error("unbound 276120 object vt+310");
+  return self->vtable->queue_action(self, action, &w->action_queue_view) < 0 ? -1 : 1;
+}
+
+/* Behavior vt+0x68 149EE0 (2C4A80 passes a1 = 1). */
+static int live_behavior_149EE0(ps2_behavior_state_t *state, int32_t id,
+                                int32_t a1) {
+  ps2_object_t *owner = state->owner, *obj;
   ps2_live_world_t *w = world_from_object(owner);
-  if (w == NULL || live_behavior_vt5C(state, 1) < 0)
-    return -1;
-  if ((obj = ps2_func_332E60(&w->registry, id)) == NULL)
+  int r;
+  if (w == NULL)
+    return live_error("invalid 149EE0 owner");
+  if (a1 == 0 && state->f44[2] == 0x265)
     return 0;
-  action = owner->fCC != NULL ? ps2_func_139860(owner->fCC) : NULL;
-  if (action == NULL || action->kind != 0x6E || action->methods == NULL ||
-      action->methods->retarget == NULL)
-    return 0;
-  if (action->methods->retarget(action, obj, obj->x, obj->y, obj->z) < 0)
+  if (live_behavior_vt5C(state, 1) < 0)
     return -1;
+  if ((r = live_object_276120(owner, id, a1)) != 1)
+    return r < 0 ? -1 : 0;
+  obj = ps2_func_332E60(&w->registry, id);
   ps2_func_1471B0(state, 0x265);
-  ps2_func_14BD90(state, (int16_t)id,
-                  obj->master != NULL ? obj->master->unit_class : -1,
-                  obj->x, obj->y, obj->z);
+  if (obj == NULL)
+    ps2_func_14BD90(state, (int16_t)id, -1, 0.0f, 0.0f, 0.0f);
+  else
+    ps2_func_14BD90(state, (int16_t)id,
+                    obj->master != NULL ? obj->master->unit_class : -1,
+                    obj->x, obj->y, obj->z);
   return 1;
 }
 
@@ -487,7 +567,7 @@ static int live_behavior_event_2C4A80(ps2_behavior_state_t *state,
                                 category == 0 ? 2 : -1, 0, &id) < 0)
     return -1;
   if (id != -1) {
-    if ((r = live_behavior_149EE0(state, id)) < 0)
+    if ((r = live_behavior_149EE0(state, id, 1)) < 0)
       return -1;
     if (r == 1)
       return 3;
@@ -502,25 +582,45 @@ static int live_behavior_event_2C4A80(ps2_behavior_state_t *state,
   return 2;
 }
 
-/* Event loop of UnitAI update 1471F0: each queued record goes to vt+0xDC
- * (2C3530 -> 2C4A80); 4 stops the update, 3/0xD stop the loop; the queue is
- * then flushed by 150F50. The pre/post task bookkeeping of 1471F0 (vt+0x38,
- * vt+0xE0, vt+0x9C, 151120/1511A0 ...) is not ported. */
+/* Event loop and pending-order drain of UnitAI update 1471F0. The remaining
+ * pre/post task bookkeeping (vt+0x38, vt+0xE0, vt+0x9C, 151120/1511A0 ...)
+ * is not ported. */
 static int live_behavior_1471F0(ps2_behavior_state_t *state, uint32_t time) {
+  int event_result = 2;
+  int active_action;
   if (state == NULL || state->owner == NULL)
     return -1;
   if (state->owner->state >= 3)
     return 0;
+  if (state->f31 != 0 && state->f3C == NULL)
+    return live_error("invalid UnitAI pending order queue");
+  active_action = state->owner->fCC != NULL &&
+                  ps2_func_139720(state->owner->fCC) != 0;
+  if (state->owner->master != NULL &&
+      state->owner->master->type == GENIE_UNIT_BUILDING)
+    active_action |= state->owner->f14C != NULL &&
+                     ps2_func_139720(state->owner->f14C) != 0;
   for (int32_t i = 0; i < state->f32; ++i) {
-    int r = live_behavior_event_2C4A80(state, &state->f40[i]);
-    if (r < 0)
+    event_result = live_behavior_event_2C4A80(state, &state->f40[i]);
+    if (event_result < 0)
       return -1;
-    if (r == 4)
+    if (event_result == 4)
       return ps2_func_150F50(state, time, live_behavior_vt5C) < 0 ? -1 : 0;
-    if (r == 3 || r == 0xD)
+    if (event_result == 3 || event_result == 0xD)
       break;
   }
-  return ps2_func_150F50(state, time, live_behavior_vt5C) < 0 ? -1 : 1;
+  if (ps2_func_150F50(state, time, live_behavior_vt5C) < 0)
+    return -1;
+  if (!active_action && state->f44[2] == -1 && event_result != 0xD) {
+    for (int32_t i = 0; i < state->f31;) {
+      uint8_t before = state->f31;
+      if (ps2_func_14CAC0(state, state->f3C + i, i, live_behavior_vt5C) < 0)
+        return -1;
+      if (state->f31 == before)
+        ++i;
+    }
+  }
+  return 1;
 }
 
 static int live_14BDC0(ps2_behavior_state_t *state, struct ps2_visibility *vis,
@@ -574,8 +674,11 @@ static int live_remove_vision(const ps2_object_t *self,
                               ps2_object_player_t *player, int32_t rect,
                               int32_t range, int32_t mode) {
   if (self != NULL && self->master != NULL &&
-      self->master->type == GENIE_UNIT_BUILDING)
+      self->master->type == GENIE_UNIT_BUILDING) {
+    if (ps2_func_26AD20(self, 0x4000) == 0)
+      rect = 1;
     return ps2_func_26DA20(self, player, rect, range, mode);
+  }
   return ps2_func_368AB0(self, player, rect, range, mode);
 }
 
@@ -613,11 +716,16 @@ static void live_set_angle_C4(ps2_object_t *self, float angle) {
     (void)live_refresh_heading_2E8(self, &w->sprite_creation_view);
 }
 
+static int live_detach_annexes(ps2_object_t *self);
+
 static void live_destroy_14(ps2_object_t *self, int mode) {
   ps2_live_world_t *w = world_from_object(self);
   (void)mode;
-  if (w != NULL && self != NULL)
+  if (w != NULL && self != NULL) {
+    if (live_detach_annexes(self) < 0)
+      return;
     (void)ps2_func_2637C0(self, &w->destruction_view);
+  }
 }
 
 static void live_recycle_398(ps2_object_t *self) {
@@ -626,18 +734,65 @@ static void live_recycle_398(ps2_object_t *self) {
     (void)ps2_func_367470(&w->object_pool, self);
 }
 
-static int live_retire_projectile(ps2_object_t *self) {
-  ps2_live_world_t *w = world_from_object(self);
-  if (w == NULL || self->fCC == NULL)
-    return live_error("missing projectile retirement world/action list");
-  if (ps2_func_138AB0(self->fCC, &w->action_queue_view) < 0)
+/* 139B20/26B710: return the pooled slot through 3669F0, then run the list's
+ * vt+2C (138AB0) and clear the owner's pointer. */
+static int live_release_action_list(ps2_live_world_t *w,
+                                    ps2_object_action_list_t **list) {
+  if (*list == NULL)
+    return 1;
+  if (ps2_func_3669F0(&w->action_lists, *list) < 0 ||
+      ps2_func_138AB0(*list, &w->action_queue_view) < 0)
     return -1;
-  self->fCC = NULL;
+  *list = NULL;
+  return 1;
+}
+
+static int live_retire_object(ps2_object_t *self) {
+  ps2_live_world_t *w = world_from_object(self);
+  if (w == NULL || self->pool_type == 0 ||
+      (self->pool_type == 0x3C && self->fCC == NULL))
+    return live_error("missing object retirement world/type/action list");
+  if (self->pool_type == 0x50) {
+    /* 26B710: unlink annexes and parent, then release the three building
+     * lists and the production array. */
+    for (unsigned i = 0; i < 4; ++i)
+      if (self->child[i] != NULL) {
+        self->child[i]->f130 = NULL;
+        self->child[i] = NULL;
+      }
+    if (self->f130 != NULL) {
+      for (unsigned i = 0; i < 4; ++i)
+        if (self->f130->child[i] == self) {
+          self->f130->child[i] = NULL;
+          break;
+        }
+      self->f130 = NULL;
+    }
+    if (self->owner != NULL && self->owner->footprints != NULL &&
+        ps2_func_1ECD00(self->owner->footprints, self) < 0)
+      return -1;
+    if (live_release_action_list(w, &self->f128) < 0 ||
+        live_release_action_list(w, &self->f12C) < 0 ||
+        live_release_action_list(w, &self->f14C) < 0)
+      return -1;
+    free(self->f150);
+    self->f150 = NULL;
+  }
+  if (live_release_action_list(w, &self->fCC) < 0)
+    return -1;
+  if (self->fC8 != NULL) {
+    if (ps2_func_2C2DC0(&w->behavior_pool, self->fC8, &w->path_pools,
+                        &w->behavior_points) < 0)
+      return -1;
+    self->fC8 = NULL;
+  }
   /* The live sprite list is pooled, whereas the base destructor frees it. */
   if (ps2_func_1820F0(self->sprites, &w->sprite_nodes, 0) < 0)
     return -1;
   self->sprites = NULL;
   if (ps2_func_2637C0(self, &w->destruction_view) < 0)
+    return -1;
+  if (ps2_object_pool_release_destroyed(&w->object_pool, self) < 0)
     return -1;
   memset(self, 0, sizeof(*self));
   return 1;
@@ -662,9 +817,34 @@ static int live_func_1EE040(ps2_obstruction_view_t *manager,
   return ps2_func_1EDA80(manager, object);
 }
 
+static int live_detach_annexes(ps2_object_t *self) {
+  if (self != NULL && self->master != NULL &&
+      self->master->type == GENIE_UNIT_BUILDING) {
+    if (self->f130 != NULL) {
+      for (unsigned i = 0; i < 4; ++i)
+        if (self->f130->child[i] == self)
+          self->f130->child[i] = NULL;
+      self->f130 = NULL;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+      ps2_object_t *child = self->child[i];
+      if (child == NULL)
+        continue;
+      if (child->vtable == NULL || child->vtable->set_state == NULL ||
+          child->vtable->set_state(child, 7) < 0)
+        return live_error("could not retire building annex");
+      child->f130 = NULL;
+      self->child[i] = NULL;
+    }
+  }
+  return 1;
+}
+
 static int live_delete_object_08(ps2_object_t *self,
                                  const ps2_object_destruction_view_t *view,
                                  int32_t mode) {
+  if (live_detach_annexes(self) < 0)
+    return -1;
   return ps2_func_2639D0(self, view, mode);
 }
 
@@ -684,7 +864,33 @@ static void live_initialize_0C(ps2_object_t *self,
     (void)ps2_func_263700(self, &w->init_view, master, owner, mode, x, y, z);
 }
 
+static int live_building_research(ps2_live_world_t *w, ps2_object_t *building,
+                                   int grant) {
+  int player;
+  int16_t tech = building->master->f176;
+  if (tech < 0)
+    return 0;
+  player = building->owner->number;
+  if (player < 0 || player >= PS2_SCN_MAX_PLAYERS ||
+      w->native_tech_states[player] == NULL)
+    return live_error("missing building completion research view");
+  if (!grant) {
+    for (int i = 0; i < w->registry.capacity; ++i) {
+      const ps2_object_t *other = w->registry.objects[i];
+      if (other != NULL && other->owner == building->owner &&
+          other->master != NULL && other->master->id == building->master->id &&
+          other->state >= 1 && other->state <= 2)
+        return 0;
+    }
+    return ps2_func_2D3430(&w->native_tech_views[player], tech);
+  }
+  return ps2_func_2D34A0(&w->native_tech_views[player], tech);
+}
+
 static int live_set_state_70(ps2_object_t *self, int32_t state) {
+  int revoke = self != NULL && self->master != NULL &&
+               self->master->type == GENIE_UNIT_BUILDING &&
+               self->state == 2 && (uint8_t)state == 3;
   if (self != NULL && self->master != NULL &&
       self->master->type == GENIE_UNIT_BUILDING &&
       self->state == 0 && (uint8_t)state == 2) {
@@ -695,8 +901,40 @@ static int live_set_state_70(ps2_object_t *self, int32_t state) {
     if (live_set_graphic(self, &w->graphic_view,
                          self->master->standing_graphic) < 0)
       return -1;
+    if (ps2_func_26AD20(self, 0x4000) == 0) {
+      if (live_remove_vision(self, self->owner, 1, -1, 0) < 0)
+        return -1;
+      ps2_func_26AD30(self, 0x4000, 1);
+      if (live_reveal(self, self->owner, 0, -1, 0) < 0)
+        return -1;
+    }
+    if (self->master->f174 >= 0) {
+      ps2_building_terrain_view_t terrain = w->building_terrain_view;
+      terrain.deferred = &self->f15A;
+      if (ps2_func_270A20(self, &terrain, self->master->f174) < 0)
+        return -1;
+    }
+    /* 26C7xx grants master+176, including age building prerequisites. */
+    if (live_building_research(w, self, 1) < 0)
+      return -1;
   }
-  return ps2_func_268200(self, state);
+  if (ps2_func_268200(self, state) < 0)
+    return -1;
+  if (revoke) {
+    ps2_live_world_t *w = world_from_object(self);
+    if (w == NULL)
+      return live_error("missing building removal research world");
+    if (live_building_research(w, self, 0) < 0)
+      return -1;
+  }
+  if (self->master != NULL && self->master->type == GENIE_UNIT_BUILDING &&
+      state >= 3) {
+    for (unsigned i = 0; i < 4; ++i)
+      if (self->child[i] != NULL &&
+          live_set_state_70(self->child[i], state) < 0)
+        return -1;
+  }
+  return 1;
 }
 
 static int live_state7_7C(ps2_object_t *self) {
@@ -750,11 +988,6 @@ static int live_notify_event_168(ps2_object_t *self, int32_t sender,
 static int live_get_behavior_164(const ps2_object_t *self,
                                  ps2_behavior_slot_t **slot) {
   return ps2_func_1392B0_behavior(self, slot);
-}
-
-static int live_no_behavior_164(const ps2_object_t *self,
-                                ps2_behavior_slot_t **slot) {
-  return ps2_func_144D00_behavior(self, slot);
 }
 
 static int live_ignore_obstruction_2C0(const ps2_object_t *self,
@@ -815,8 +1048,9 @@ static int live_object_138(ps2_object_t *self, float *result) {
 
 static int live_work_state_36C(ps2_object_t *self, int16_t *task, int16_t *a2,
                                int16_t *a3, uint8_t *flag, int32_t mode) {
-  (void)self;
   (void)mode;
+  if(self != NULL && self->master != NULL && self->master->type == GENIE_UNIT_CREATABLE)
+    return ps2_func_2794A0(self, task, a2, a3);
   if (task != NULL)
     *task = -1;
   if (a2 != NULL)
@@ -1251,11 +1485,18 @@ static int live_action_update30_method(ps2_action_state_t *s,
   (void)q;
   if (w == NULL)
     return 0;
+  if(s->kind == 0x67) {
+    ps2_action_update_view_t view = w->action_update_view;
+    view.k67 = &w->action_research_view;
+    return ps2_func_346050(s, &view);
+  }
   return ps2_func_346050(s, &w->action_update_view);
 }
 
 static int live_action_query34_method(ps2_action_state_t *s) {
   ps2_live_world_t *w = s != NULL ? world_from_object(s->owner) : NULL;
+  if(w != NULL && s->kind == 0x67)
+    return ps2_func_345C60(s, &w->action_dispatch_view);
   if (w != NULL && s->kind < PS2_ACTION_DISPATCH_KIND_COUNT &&
       w->action_dispatch_view.save_1C[s->kind] != NULL)
     return ps2_func_345C60(s, &w->action_dispatch_view);
@@ -1511,6 +1752,26 @@ static int live_func_34B350(ps2_action_state_t *s, float *x, float *y,
   return 1;
 }
 
+/* Game 2FEAA0 returns game+119C. After a world load, TRIBE world vt44
+ * 3145E0 stores that map-size index from the map width; the port has no
+ * original setup-menu index, so every live world uses that width table. */
+static int live_game_2FEAA0(void *game, int32_t *map_size) {
+  const ps2_live_world_t *w = game;
+  if (w == NULL || map_size == NULL)
+    return live_error("invalid original game 2FEAA0 binding");
+  switch (w->map_copy.width) {
+  case 0xFF:
+  case 0xF0: *map_size = 5; break;
+  case 0xDC: *map_size = 4; break;
+  case 200: *map_size = 3; break;
+  case 0xA8: *map_size = 2; break;
+  case 0x90: *map_size = 1; break;
+  case 0x78: *map_size = 0; break;
+  default: *map_size = 3; break;
+  }
+  return 1;
+}
+
 static int live_gate_271640(ps2_object_t *s) {
   (void)s;
   return 1;
@@ -1530,16 +1791,70 @@ static int live_building_work_state(ps2_object_t *self, int16_t *kind,
                                     int32_t a5) {
   (void)a4;
   (void)a5;
-  return live_work_state_36C(self, kind, a2, a3, NULL, 0);
+  return ps2_func_26EC90(self, kind, a2, a3, NULL, 0);
 }
 
-static int live_player_vt168(ps2_object_player_t *p, int32_t a1, int32_t a2,
+/* 2A6070 -> 2B6180(AI+1E374, object). object -1 only reaches the empty
+ * 1454C0. Otherwise 2BBCD0 updates the tactical AI's production records (not
+ * modelled: the live AI is the script-rule AI) and 2B9770 calls player vt38
+ * (202D00 in both TRIBE tables), which queues a 19EF50 opcode-10 command:
+ * order 0x2C2 (STOP), target -1, word 100, immediate (+24 = 1, +25 = 0),
+ * floats -1. The command waits for ps2_live_world_flush_ai_orders. */
+static int live_player_ai_2A6070(ps2_live_world_t *w, ps2_object_player_t *p,
+                                 int32_t object) {
+  if (object == -1)
+    return 1;
+  if (w->ai_stop_count >= sizeof w->ai_stop_objects / sizeof w->ai_stop_objects[0])
+    return live_error("AI STOP command queue full");
+  w->ai_stop_objects[w->ai_stop_count] = object;
+  w->ai_stop_players[w->ai_stop_count] = (uint8_t)p->number;
+  ++w->ai_stop_count;
+  return 1;
+}
+
+/* Command execution 19C590 for one queued AI STOP: 26A420(object), then
+ * player vt3C 202D60 resolves the object, requires its vt164 behavior slot
+ * and the issuing player's ownership, and calls the state's vt1C 147A50. */
+static int live_execute_ai_stop(ps2_live_world_t *w, int32_t number, int32_t id) {
+  static const float none[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+  ps2_object_t *obj = ps2_func_332E60(&w->registry, id);
+  ps2_behavior_slot_t *slot = NULL;
+  if (obj == NULL)
+    return 1;
+  if (ps2_func_26A420(obj) < 0)
+    return -1;
+  if (obj->vtable == NULL || obj->vtable->get_behavior == NULL)
+    return live_error("unbound object vt164 in 202D60");
+  if (obj->vtable->get_behavior(obj, &slot) < 0)
+    return -1;
+  if (slot == NULL || obj->owner == NULL || obj->owner->number != number)
+    return 1;
+  if (slot->state == NULL)
+    return live_error("missing behavior state in 202D60");
+  return ps2_func_147A50(slot->state, (int16_t)number, 0x2C2, -1, 1, 0, 100,
+                         none, live_behavior_vt5C) < 0 ? -1 : 1;
+}
+
+int ps2_live_world_flush_ai_orders(ps2_live_world_t *w) {
+  uint32_t i, count = w->ai_stop_count;
+  w->ai_stop_count = 0;
+  for (i = 0; i < count; ++i)
+    if (live_execute_ai_stop(w, w->ai_stop_players[i], w->ai_stop_objects[i]) < 0)
+      return -1;
+  return 1;
+}
+
+static int live_player_2E1930(ps2_object_player_t *p, int32_t a1, int32_t a2,
                              int32_t a3, int32_t a4) {
-  (void)p;
+  ps2_live_world_t *w = p == NULL ? NULL : world_from_registry(p->registry);
   (void)a1;
-  (void)a2;
   (void)a3;
   (void)a4;
+  if (w == NULL || p->number < 0 || p->number >= PS2_SCN_MAX_PLAYERS ||
+      p != &w->players[p->number])
+    return live_error("invalid native player168 completion binding");
+  if (w->ai_players[p->number] != NULL)
+    return live_player_ai_2A6070(w, p, a2);
   return 1;
 }
 
@@ -1661,21 +1976,438 @@ static int live_play_sound_25D060(int32_t sound) {
   return result < 0 ? -1 : 1;
 }
 
+static void live_push_alert_icon(ps2_live_world_t *w, int32_t picture,
+                                 int32_t frame, int32_t player) {
+  ps2_live_alert_icon_t *icon;
+  if (w->icon_queue_count == PS2_LIVE_ICON_QUEUE) {
+    memmove(w->icon_queue, w->icon_queue + 1,
+            sizeof w->icon_queue[0] * (PS2_LIVE_ICON_QUEUE - 1));
+    --w->icon_queue_count;
+  }
+  icon = &w->icon_queue[w->icon_queue_count++];
+  icon->picture = picture;
+  icon->frame = frame;
+  icon->player = player;
+}
+
+int ps2_live_world_pop_alert_icon(ps2_live_world_t *w,
+                                  ps2_live_alert_icon_t *out) {
+  if (w == NULL || out == NULL || w->icon_queue_count <= 0)
+    return 0;
+  *out = w->icon_queue[0];
+  memmove(w->icon_queue, w->icon_queue + 1,
+          sizeof w->icon_queue[0] * (size_t)(--w->icon_queue_count));
+  return 1;
+}
+
+static void live_event_ring_init(ps2_live_event_ring_t *r) {
+  memset(r, 0, sizeof *r);
+  r->last = -1;
+}
+
+void ps2_live_world_record_event(ps2_live_world_t *w, const ps2_object_t *object) {
+  ps2_live_event_ring_t *r;
+  int i;
+  if (w == NULL || object == NULL)
+    return;
+  r = &w->events;
+  if (r->last != -1 && r->valid[r->last] == 1 &&
+      r->object_id[r->last] == object->id) {
+    i = r->last;
+    r->timestamp[i] = w->panel_time_ms;
+    r->x[i] = object->x;
+    r->y[i] = object->y;
+    r->z[i] = object->z;
+    r->cursor = (uint8_t)r->last;
+    return;
+  }
+  i = r->write;
+  r->timestamp[i] = w->panel_time_ms;
+  r->x[i] = object->x;
+  r->y[i] = object->y;
+  r->z[i] = object->z;
+  r->object_id[i] = object->id;
+  r->valid[i] = 1;
+  r->cursor = r->write;
+  r->last = r->write;
+  if (++r->write > 4) {
+    r->wrapped = 1;
+    r->write = 0;
+  }
+}
+
+int ps2_live_world_next_event(ps2_live_world_t *w, float *x, float *y) {
+  ps2_live_event_ring_t *r;
+  int found = 0, i;
+  if (w == NULL || x == NULL || y == NULL)
+    return 0;
+  r = &w->events;
+  i = r->cursor;
+  if (!r->valid[i]) {
+    if (r->last == -1)
+      return 0;
+    r->cursor = (uint8_t)r->last;
+    i = r->cursor;
+  }
+  if (r->valid[i]) {
+    /* 204920 clamps the player's view to [0, size - 1]. */
+    float mx = (float)(w->map_copy.width - 1), my = (float)(w->map_copy.height - 1);
+    *x = r->x[i] < 0.0f ? 0.0f : r->x[i] > mx ? mx : r->x[i];
+    *y = r->y[i] < 0.0f ? 0.0f : r->y[i] > my ? my : r->y[i];
+    found = 1;
+  }
+  --r->cursor;
+  if (r->cursor > 0x7F)
+    r->cursor = r->wrapped ? 4 : (uint8_t)r->last;
+  return found;
+}
+
+int ps2_live_world_player_notify(ps2_live_world_t *w, ps2_object_player_t *player,
+                                 int32_t victim_id, int32_t event,
+                                 int32_t attacker_id) {
+  ps2_object_t *victim, *attacker;
+  ps2_behavior_slot_t *slot = NULL;
+  int16_t attacker_class, victim_class;
+  uint8_t kind;
+  int i;
+
+  if (w == NULL || player == NULL)
+    return -1;
+  if ((event != 0x212 && event != 0x201) || player->number != w->active_player)
+    return 1;
+  victim = ps2_func_332E60(&w->registry, victim_id);
+  attacker = ps2_func_332E60(&w->registry, attacker_id);
+  if (victim == NULL || attacker == NULL || victim->master == NULL ||
+      attacker->master == NULL || attacker->owner == NULL ||
+      attacker->vtable == NULL || attacker->vtable->get_behavior == NULL)
+    return 1;
+  if (attacker->vtable->get_behavior(attacker, &slot) < 0)
+    return -1;
+  if (slot == NULL || slot->state == NULL ||
+      ps2_func_1471C0(slot->state) != victim_id)
+    return 1;
+  attacker_class = attacker->master->unit_class;
+  if (attacker_class == 0x12 || attacker->master->id == 0x30)
+    return 1;
+  victim_class = victim->master->unit_class;
+  if (attacker_class == 0x0A)
+    kind = 8;
+  else if (victim_class == 0x15 || victim_class == 0x04 || victim_class == 0x34 ||
+           victim_class == 0x1B || victim_class == 0x03)
+    kind = 1;
+  else
+    kind = 2;
+  for (i = 0; i < w->attack_alert_count; ++i) {
+    ps2_live_attack_alert_t *a = &w->attack_alerts[i];
+    if (fabsf(victim->x - a->x) < 10.0f && fabsf(victim->y - a->y) < 10.0f &&
+        a->player == attacker->owner->number) {
+      if ((kind & 1) && (a->flags & 2)) {
+        a->flags = 5;
+        a->x = victim->x;
+        a->y = victim->y;
+        a->player = attacker->owner->number;
+        a->object_id = victim->id;
+      }
+      a->ttl = 15;
+      return 1;
+    }
+  }
+  /* 2E2050 allocates unbounded nodes; the port keeps the oldest 64. */
+  if (w->attack_alert_count == PS2_LIVE_ATTACK_ALERTS)
+    --w->attack_alert_count;
+  memmove(w->attack_alerts + 1, w->attack_alerts,
+          sizeof w->attack_alerts[0] * (size_t)w->attack_alert_count);
+  ++w->attack_alert_count;
+  w->attack_alerts[0].flags = (uint8_t)(kind + 4);
+  w->attack_alerts[0].ttl = 15;
+  w->attack_alerts[0].x = victim->x;
+  w->attack_alerts[0].y = victim->y;
+  w->attack_alerts[0].player = attacker->owner->number;
+  w->attack_alerts[0].object_id = victim->id;
+  return 1;
+}
+
+/* RGE 147FC0 is empty; the TRIBE player uses 2E2050. */
+static int live_player_upgrade_2E4140(ps2_object_player_t *self,
+                                     int16_t from_id, int16_t to_id) {
+  ps2_live_world_t *w = self != NULL ? world_from_registry(self->registry) : NULL;
+  if(w == NULL || self->number < 0 || self->number >= PS2_SCN_MAX_PLAYERS ||
+     self != &w->players[self->number])
+    return live_error("invalid native player upgrade identity");
+  return ps2_live_world_upgrade_unit(w, self->number, from_id, to_id);
+}
+
+static ps2_technology_view_t *live_player_research(const ps2_object_player_t *player) {
+  ps2_live_world_t *w = player != NULL ? world_from_registry(player->registry) : NULL;
+  if(w == NULL || player->number < 0 ||
+     (size_t)player->number >= w->registry.player_count ||
+     player->number >= PS2_SCN_MAX_PLAYERS ||
+     w->player_ptrs[player->number] != player ||
+     w->native_tech_states[player->number] == NULL ||
+     player->technology != &w->native_tech_views[player->number]) {
+    live_error("invalid native research player binding");
+    return NULL;
+  }
+  return player->technology;
+}
+
+static int live_research_progress_2D3790(ps2_object_player_t *player,
+                                         int16_t tech, float work) {
+  ps2_technology_view_t *view = live_player_research(player);
+  return view != NULL ? ps2_func_2D3790(view, tech, work) : -1;
+}
+
+static int live_research_cancel_2D4110(ps2_object_player_t *player,
+                                       int16_t tech, int32_t refund) {
+  ps2_technology_view_t *view = live_player_research(player);
+  return view != NULL ? ps2_func_2D4110(view, tech, refund) : -1;
+}
+
+static int live_research_admission_2D3EA0(ps2_object_player_t *player,
+                                          int16_t tech, int32_t charge,
+                                          int16_t *failure, int16_t building) {
+  ps2_technology_view_t *view = live_player_research(player);
+  return view != NULL ? ps2_func_2D3EA0(view, tech, charge, failure, building) : -1;
+}
+
+static int live_research_begin_363590(ps2_action_state_t *action, int32_t mode,
+                                      const ps2_action_dispatch_view_t *view) {
+  return ps2_func_363590(action, mode, view->k67);
+}
+
+static int live_research_cleanup_363460(ps2_action_state_t *action,
+                                        const ps2_action_dispatch_view_t *view) {
+  return ps2_func_363460(action, view->k67);
+}
+
+static int live_research_state_363670(ps2_action_state_t *action, int32_t state,
+                                      const ps2_action_dispatch_view_t *view) {
+  (void)view;
+  return ps2_func_363670(action, state);
+}
+
+static int live_research_cancel_notification_2E1980(ps2_object_player_t *player,
+                                                     int32_t tech, int32_t object,
+                                                     int32_t a3, int32_t value) {
+  /* Original 2E1980 is exactly jr ra / nop. */
+  (void)player; (void)tech; (void)object; (void)a3; (void)value;
+  return 1;
+}
+
+static int live_make_refusal_2E1920(ps2_object_player_t *player, int32_t a1,
+                                   int32_t unit, int32_t object, int32_t value) {
+  /* Both original TRIBE player tables select jr ra / nop at2E1920. */
+  (void)player; (void)a1; (void)unit; (void)object; (void)value;
+  return 1;
+}
+
+static int live_research_complete_notification_2E1990(ps2_object_player_t *player,
+                                                       int32_t tech, int32_t object,
+                                                       int32_t value) {
+  ps2_live_world_t *w;
+  (void)tech; (void)value;
+  if(live_player_research(player) == NULL)
+    return -1;
+  w = world_from_registry(player->registry);
+  /* 2E1990 is 2E1930's body: 2A6070(player+1B6C, object) only with an AI. */
+  if(w->ai_players[player->number] != NULL)
+    return live_player_ai_2A6070(w, player, object);
+  return 1;
+}
+
+static int live_research_game_notification(void *game, int32_t message,
+                                           int32_t player, int32_t tech,
+                                           int32_t object, int32_t a5) {
+  ps2_live_world_t *w = game;
+  (void)player; (void)tech; (void)object; (void)a5;
+  if(w == NULL)
+    return live_error("missing native research application binding");
+  /* 2F9F30 has no case101. Case100's age and active-player branches both
+   * skip all effects when app+1468 is NULL. */
+  if(message == 101 || (message == 100 && w->native_primary_panel == NULL))
+    return 1;
+  return live_error("unbound original game-panel research notification");
+}
+
+static int live_native_training_game_notification(void *game, int32_t message,
+                                                   int32_t player, int32_t unit,
+                                                   int32_t object, int32_t a5) {
+  ps2_live_world_t *w = game;
+  (void)unit; (void)a5;
+  if (w == NULL)
+    return live_error("missing native training application binding");
+  if (message == 0x67)
+    return 1;
+  if (message == 0x66 &&
+      (player != w->registry.current_player || w->native_primary_panel == NULL))
+    return 1;
+  if (message == 0x66)
+    return live_error("unbound original unit-created panel notification");
+  if (message == 0x68) {
+    /* Case0x68: 332E60(t0, the producer id) precedes the world98/app1468 gate; the panel
+     * text, 248840 and 3074B0 run only for the current player with a panel.
+     * The owner's player118 call is unconditional. */
+    ps2_object_t *obj = ps2_func_332E60(&w->registry, object);
+    ps2_object_player_t *owner;
+    if (player == w->registry.current_player && w->native_primary_panel != NULL)
+      return live_error("unbound original blocked-exit panel notification");
+    if (obj == NULL || (owner = obj->owner) == NULL || owner->vtable == NULL ||
+        owner->vtable->notify_event == NULL)
+      return live_error("blocked-exit object missing for original player118");
+    if (owner->number < 0 || owner->number >= PS2_SCN_MAX_PLAYERS ||
+        &w->players[owner->number] != owner)
+      return live_error("blocked-exit owner outside the world player table");
+    return owner->vtable->notify_event(owner, owner->number, owner->number,
+                                       0x68, (int16_t)obj->id, 0, 0) < 0
+               ? -1
+               : 1;
+  }
+  return live_error("unsupported native training game notification");
+}
+
+static int live_native_production_game_notification(void *game, int32_t message,
+                                                     int32_t player, int32_t unit) {
+  ps2_live_world_t *w = game;
+  (void)unit;
+  if(w == NULL)
+    return live_error("missing native production application binding");
+  if(message != 0x84)
+    return live_error("unbound native production game notification");
+  /* 2F9F30 case132 calls2FC2D0(3088, player). Its world98 comparison
+   * precedes the app1468 NULL-panel guard and all sound/text effects. */
+  return live_game_text_2FC2D0(w, 3088, player);
+}
+
+/* Player vt184 2E2510 (both TRIBE tables). Events outside its list need a
+ * sender with a behavior state (vt164); only the listed effect events reach
+ * the tactical AI at player1B6C. That receiver (2C2AA0, 297880, 1E374 vt48,
+ * 2A6200, 13FB50, 295440/2B6180/2BB230, 2BE490/2BDE20) belongs to the
+ * original tactical AI, which the live script-rule AI does not model; such
+ * events are counted rather than aborting the world update. */
+static int live_player_ai_2E2510(ps2_live_world_t *w, ps2_object_player_t *self,
+                                 int32_t sender, int32_t event, int32_t value0) {
+  ps2_object_t *object = ps2_func_332E60(&w->registry, sender);
+  int listed = event == 0x20A || event == 0x72 || event == 0x73 ||
+               event == 0x74 || event == 0x75 || event == 0x6D ||
+               event == 0x6E || event == 0x6C || event == 0x88 ||
+               event == 0x68 || event == 0x20D;
+  int effect;
+  (void)self;
+  if (!listed) {
+    ps2_behavior_slot_t *slot = NULL;
+    if (object == NULL)
+      return 1;
+    if (object->vtable == NULL || object->vtable->get_behavior == NULL)
+      return live_error("missing original AI notification sender vt+164");
+    if (object->vtable->get_behavior(object, &slot) < 0)
+      return -1;
+    if (slot == NULL)
+      return 1;
+  }
+  if (event == 0x209)
+    effect = ps2_func_332E60(&w->registry, value0) != NULL;
+  else if (event == 0x202)
+    effect = value0 == 0x26F || value0 == 0x25D;
+  else if (event == 0x1F9)
+    effect = value0 == 0x25D;
+  else
+    effect = listed || event == 0x207 || event == 0x201;
+  if (effect)
+    ++w->unported_ai_notifications;
+  return 1;
+}
+
+static int live_game_text_2FC2D0(ps2_live_world_t *w, int32_t text, int32_t player) {
+  (void)text;
+  if (w == NULL)
+    return live_error("missing original game for 2FC2D0 text");
+  /* The world98 player comparison precedes the app1468 panel guard. */
+  if (player != w->registry.current_player || w->native_primary_panel == NULL)
+    return 1;
+  return live_error("unbound original 2FC2D0 panel text notification");
+}
+
+static int live_player_notify_2E2050(ps2_object_player_t *self, int32_t sender,
+                                     int32_t target, int32_t event,
+                                     int32_t value0, int32_t value1,
+                                     int32_t value2) {
+  ps2_live_world_t *w;
+  int32_t seed;
+  int result = 1;
+  (void)target;
+  (void)value1;
+  (void)value2;
+  if (self == NULL || (w = world_from_registry(self->registry)) == NULL)
+    return live_error("invalid original player118 notification");
+  /* game44 cases2/1/3 are vt48 2FC2D0 texts0xBC0/0xBBF/0xBC3. */
+  if (event == 0x206)
+    result = live_game_text_2FC2D0(w, 0xBC0, self->number);
+  else if (event == 0x207)
+    result = live_game_text_2FC2D0(w, 0xBBF, self->number);
+  else if (event == 0x20C) {
+    if (value0 == 0x267)
+      result = live_game_text_2FC2D0(w, 0xBC3, self->number);
+  } else if (event == 0x212 || event == 0x201)
+    result = ps2_live_world_player_notify(w, self, sender, event, value0);
+  if (result < 0)
+    return -1;
+  /* Common tail: seed=1AAB30, 1E9130 on the A801D0 controller bounds,
+   * vt184 only with player1B6C, then 1AAB70(seed). */
+  seed = ps2_func_1AAB30();
+  for (int i = 0; i < 4; ++i)
+    w->collision_input.bounds[i] = -1;
+  if (self->number >= 0 && self->number < PS2_SCN_MAX_PLAYERS &&
+      w->ai_players[self->number] != NULL)
+    result = live_player_ai_2E2510(w, self, sender, event, value0);
+  ps2_func_119858((uint32_t)seed);
+  return result < 0 ? -1 : 1;
+}
+
+static int live_play_sound_25D060(int32_t sound);
+
+/* 2DD3F0 one-second pass over player+0x1B60. */
+static void live_attack_alerts_second(ps2_live_world_t *w) {
+  int i = 0;
+  while (i < w->attack_alert_count) {
+    ps2_live_attack_alert_t *a = &w->attack_alerts[i];
+    if (a->flags & 4) {
+      ps2_object_t *o = ps2_func_332E60(&w->registry, a->object_id);
+      if (o != NULL) {
+        (void)live_play_sound_25D060((a->flags & 1) ? 0x404A
+                                     : (a->flags & 8) ? 0x40FD : 0x4006);
+        ps2_live_world_record_event(w, o);
+        if (a->flags & 8)
+          live_push_alert_icon(w, -1, 5, -1);
+        else
+          live_push_alert_icon(w, -1, 0, a->player);
+      }
+      a->flags = (uint8_t)(a->flags - 4);
+    }
+    if (--a->ttl < 0) {
+      memmove(a, a + 1,
+              sizeof *a * (size_t)(w->attack_alert_count - i - 1));
+      --w->attack_alert_count;
+    } else {
+      ++i;
+    }
+  }
+}
+
 static int live_notify_3074B0(void *panel, ps2_object_t *object, int32_t mode) {
-  (void)panel;
-  (void)object;
   (void)mode;
+  ps2_live_world_record_event((ps2_live_world_t *)panel, object);
   return 1;
 }
 
 static int live_message_252D40(void *game, int32_t a1, int32_t a2,
                                int32_t player_number) {
-  (void)game;
-  (void)a1;
-  (void)a2;
-  (void)player_number;
+  if (game != NULL)
+    live_push_alert_icon((ps2_live_world_t *)game, a1, a2, player_number);
   return 1;
 }
+
+/* Game screen+0x1064: the last-event ring lives in the world. */
+static void *live_game_panel_3C(void *game) { return game; }
 
 static int live_selector_332DA0(ps2_object_registry_t *world) {
   (void)world;
@@ -1698,64 +2430,287 @@ static int live_building_exit_271B40(ps2_object_t *owner,
                                      const ps2_object_master_t *master,
                                      float *x, float *y) {
   ps2_live_world_t *w = world_from_object(owner);
-  float sx, sy, px, py;
-  int mw, mh, i;
-  static const float dirs[8][2] = {{1.0f, 1.0f},  {1.0f, 0.0f},  {0.0f, 1.0f},
-                                   {-1.0f, 1.0f}, {1.0f, -1.0f}, {-1.0f, 0.0f},
-                                   {0.0f, -1.0f}, {-1.0f, -1.0f}};
+  ps2_object_master_table_t *table;
+  ps2_object_master_t *mutable = NULL;
+  ps2_terrain_placement_t placement;
+  ps2_terrain_update_view_t terrain = {0};
+  ps2_object_spawn_search_view_t search;
+  int player;
   if (w == NULL || owner == NULL || owner->master == NULL || master == NULL ||
-      x == NULL || y == NULL)
-    return -1;
-  mw = w->map_copy.width;
-  mh = w->map_copy.height;
-  sx = owner->master->size_x + master->size_x + 0.6f;
-  sy = owner->master->size_y + master->size_y + 0.6f;
-  if (owner->f15B != 0 && owner->f168 != owner->id) {
-    float dx = owner->f15C - owner->x;
-    float dy = owner->f160 - owner->y;
-    float len = sqrtf(dx * dx + dy * dy);
-    if (len > 0.25f) {
-      px = owner->x + (dx / len) * sx;
-      py = owner->y + (dy / len) * sy;
-      if (px >= 1.0f && py >= 1.0f && px < (float)(mw - 1) &&
-          py < (float)(mh - 1)) {
-        *x = px;
-        *y = py;
-        return 1;
-      }
+      owner->owner == NULL || owner->owner->master == NULL || x == NULL || y == NULL)
+    return live_error("missing native training exit object/master/outputs");
+  player = owner->owner->number;
+  if (player < 0 || player >= PS2_SCN_MAX_PLAYERS ||
+      owner->owner != &w->players[player] ||
+      (table = w->player_master_tables[player]) == NULL)
+    return live_error("missing native training exit private master table");
+  for (unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT &&
+                       i < owner->owner->master_count; ++i)
+    if (table->master[i] == master && owner->owner->master[i] == master &&
+        master == &table->entries[i]) {
+      mutable = &table->entries[i];
+      break;
     }
-  }
-  for (i = 0; i < 8; ++i) {
-    px = owner->x + dirs[i][0] * sx;
-    py = owner->y + dirs[i][1] * sy;
-    if (px >= 1.0f && py >= 1.0f && px < (float)(mw - 1) &&
-        py < (float)(mh - 1)) {
-      *x = px;
-      *y = py;
-      return 1;
-    }
-  }
-  *x = owner->x + 1.0f;
-  *y = owner->y + 1.0f;
-  return 1;
+  if (mutable == NULL || master->type != 70)
+    return live_error("unbound native training exit master vt+3C");
+  if (!isfinite(owner->x) || !isfinite(owner->y) || !isfinite(*x) || !isfinite(*y) ||
+      !(owner->x >= 0.0f && owner->x < w->map_copy.width) ||
+      !(owner->y >= 0.0f && owner->y < w->map_copy.height) ||
+      !(owner->master->size_x >= 0.0f && owner->master->size_x <= w->map_copy.width) ||
+      !(owner->master->size_y >= 0.0f && owner->master->size_y <= w->map_copy.height) ||
+      !(master->size_x >= 0.0f && master->size_x <= w->map_copy.width) ||
+      !(master->size_y >= 0.0f && master->size_y <= w->map_copy.height))
+    return live_error("unsafe native training exit geometry");
+  if (w->session == NULL || w->session->terrain_tables == NULL ||
+      master->terrain_effect_id < 0 ||
+      (size_t)master->terrain_effect_id >= GENIE_TERRAIN_TABLE_COUNT)
+    return live_error("missing native training exit terrain costs");
+  placement = (ps2_terrain_placement_t){
+    .master = mutable, .adjacent = master->f46,
+    .terrain_a = master->f48, .terrain_b = master->f4A, .slope = master->f56,
+    .costs = w->session->terrain_tables->costs[master->terrain_effect_id],
+    .cost_count = GENIE_TERRAIN_COST_COUNT, .check = ps2_func_2D7F90
+  };
+  terrain.terrain = &w->terrain_map_view;
+  terrain.objects = w->map_objects;
+  terrain.game_mode = w->game_mode;
+  search = (ps2_object_spawn_search_view_t){&placement, &terrain};
+  return ps2_func_271B40(owner, &search, master, x, y);
 }
+
+static ps2_object_t *spawn_unit_internal(
+    ps2_live_world_t *w, int p, int16_t master_id, float ux, float uy,
+    float uz, float angle, uint8_t state, int32_t scn_id, ps2_object_t *parent);
 
 static ps2_object_t *live_master_create(const ps2_object_master_t *self,
                                         ps2_object_player_t *owner, float x,
                                         float y, float z) {
   ps2_live_world_t *w;
-  (void)z;
   if (self == NULL || owner == NULL || owner->registry == NULL)
     return NULL;
   w = world_from_registry(owner->registry);
   if (w == NULL)
     return NULL;
-  return ps2_live_world_spawn_unit(w, owner->number, self->id, x, y, 0.0f, 2);
+  return spawn_unit_internal(w, owner->number, self->id, x, y, z, 0.0f, 2, -1, NULL);
 }
 
-static ps2_object_t *spawn_unit_internal(
-    ps2_live_world_t *w, int p, int16_t master_id, float ux, float uy,
-    float uz, float angle, uint8_t state, int32_t scn_id);
+static int live_signal_routes_valid(const ps2_live_signal_routes_t *routes) {
+  if (routes == NULL)
+    return live_error("missing native signal routing view");
+  for (size_t slot = 0; slot < 9; ++slot)
+    if (routes->slot_players[slot] >= 9)
+      return live_error("native signal slot maps outside player flags");
+  return 1;
+}
+
+int ps2_live_signal_assign_slots(ps2_live_signal_routes_t *routes,
+                                  int slot_count, uint16_t comms_slot_count,
+                                  const int32_t states[9], uint8_t orders[8]) {
+  int32_t mapping[9] = {0}, assigned[9];
+  uint8_t updated_orders[8], reserved[8] = {0};
+  int count = 0;
+  if (routes == NULL || states == NULL || orders == NULL ||
+      slot_count < 0 || slot_count > 8)
+    return live_error("invalid native signal slot setup inputs");
+  for (int slot = 1; slot <= slot_count; ++slot)
+    if (slot <= comms_slot_count && states[slot] == 2 &&
+        (orders[slot - 1] < 1 || orders[slot - 1] > 9))
+      return live_error("native human slot order outside player positions");
+  memcpy(updated_orders, orders, sizeof updated_orders);
+  for (int position = 0; position < 9; ++position)
+    assigned[position] = -1;
+  for (int slot = 1; slot < 9; ++slot) {
+    if (slot <= comms_slot_count && states[slot] == 2 &&
+        orders[slot - 1] > 0 && orders[slot - 1] <= 8)
+      reserved[orders[slot - 1] - 1] = 1;
+  }
+  for (int slot = 1; slot <= slot_count; ++slot) {
+    int32_t state = slot <= comms_slot_count ? states[slot] : 0;
+    if (state == 2) {
+      size_t position = orders[slot - 1] - 1u;
+      if (assigned[position] == -1)
+        assigned[position] = count++;
+      mapping[slot] = assigned[position] + 1;
+    } else if (state == 4) {
+      size_t position = 0;
+      while (position < 8 && (assigned[position] != -1 || reserved[position]))
+        ++position;
+      if (position == 8)
+        return live_error("no native player position for AI slot");
+      updated_orders[slot - 1] = (uint8_t)(position + 1);
+      assigned[position] = count++;
+      mapping[slot] = assigned[position] + 1;
+    }
+  }
+  memcpy(routes->slot_players, mapping, sizeof mapping);
+  memcpy(orders, updated_orders, sizeof updated_orders);
+  return count;
+}
+
+int ps2_live_signal_mark_local(ps2_live_signal_routes_t *routes, int32_t player) {
+  if (live_signal_routes_valid(routes) < 0)
+    return -1;
+  if (player < 1 || player > 8)
+    return live_error("invalid native signal local player");
+  for (size_t slot = 1; slot < 9; ++slot)
+    if (routes->slot_players[slot] == player)
+      routes->recipients[slot] = 1;
+  return 1;
+}
+
+static void live_signal_store_word(uint8_t *out, uint32_t value) {
+  for (unsigned byte = 0; byte < 4; ++byte)
+    out[byte] = (uint8_t)(value >> (byte * 8u));
+}
+
+static uint32_t live_signal_load_word(const uint8_t *in) {
+  return (uint32_t)in[0] | (uint32_t)in[1] << 8 |
+         (uint32_t)in[2] << 16 | (uint32_t)in[3] << 24;
+}
+
+int ps2_live_signal_build_command(const ps2_live_signal_routes_t *routes,
+                                   uint8_t command[32], float x, float y,
+                                   int32_t context_id, uint8_t sender,
+                                   uint8_t context_slot) {
+  uint8_t packet[32] = {0};
+  uint32_t word;
+  if (live_signal_routes_valid(routes) < 0)
+    return -1;
+  if (command == NULL || sender > 8 || context_slot > 9 ||
+      !isfinite(x) || !isfinite(y))
+    return live_error("invalid native signal command input");
+  packet[0] = 0x73;
+  memcpy(&word, &context_id, sizeof word);
+  live_signal_store_word(packet + 4, word);
+  memcpy(&word, &x, sizeof word);
+  live_signal_store_word(packet + 0x14, word);
+  memcpy(&word, &y, sizeof word);
+  live_signal_store_word(packet + 0x18, word);
+  packet[0x1C] = sender;
+  packet[0x1D] = context_slot;
+  for (size_t slot = 1; slot < 9; ++slot) {
+    int32_t player = routes->slot_players[slot];
+    if (player > 0 && routes->recipients[slot] != 0)
+      packet[player + 8] = 1;
+  }
+  memcpy(command, packet, sizeof packet);
+  return 1;
+}
+
+int ps2_live_world_receive_signal_command(ps2_live_world_t *w,
+                                           const ps2_live_signal_routes_t *routes,
+                                           const uint8_t command[32]) {
+  uint32_t word;
+  int32_t context_id;
+  float x, y;
+  if (routes == NULL || command == NULL || command[0] != 0x73 ||
+      command[0x1C] > 8 || command[0x1D] > 9)
+    return live_error("invalid native received signal command");
+  word = live_signal_load_word(command + 4);
+  memcpy(&context_id, &word, sizeof context_id);
+  word = live_signal_load_word(command + 0x14);
+  memcpy(&x, &word, sizeof x);
+  word = live_signal_load_word(command + 0x18);
+  memcpy(&y, &word, sizeof y);
+  return ps2_live_world_receive_signal(
+      w, command[0x1C], command + 8, x, y, context_id,
+      routes->muted[command[0x1D]] != 0);
+}
+
+static int live_release_command_marker(ps2_live_world_t *w, int32_t slot) {
+  ps2_effect_t *effect = w->command_markers[slot];
+  if (effect != NULL && (effect->flags & 4u) != 0 &&
+      effect->graphic != NULL &&
+      effect->graphic->id == w->command_marker_graphics[slot]) {
+    if (ps2_func_260ED0(&w->effect_manager, effect) < 0)
+      return -1;
+    w->command_markers[slot] = NULL;
+  }
+  return 1;
+}
+
+int ps2_live_world_clear_command_markers(ps2_live_world_t *w) {
+  if (w == NULL)
+    return live_error("invalid command marker clear input");
+  for (int32_t slot = 0; slot < 10; ++slot)
+    if (live_release_command_marker(w, slot) < 0)
+      return -1;
+  w->command_marker_write = 0;
+  return 1;
+}
+
+int ps2_live_world_emit_command_marker(ps2_live_world_t *w, int32_t graphic_id,
+                                       uint32_t extra_flags, int32_t lifetime,
+                                       float x, float y, int clear) {
+  const ps2_graphic_t *graphic;
+  ps2_effect_t *effect;
+  int32_t slot;
+  uint32_t flags = graphic_id == 0xB92 ? 0x23u : 0x22u;
+  if (w == NULL || w->graphic_view.graphics == NULL ||
+      w->command_marker_write < 0 || w->command_marker_write > 10 ||
+      graphic_id < 0 || (size_t)graphic_id >= w->graphic_view.graphic_count ||
+      !isfinite(x) || !isfinite(y))
+    return live_error("invalid command marker emission input");
+  graphic = w->graphic_view.graphics[graphic_id];
+  if (graphic == NULL)
+    return live_error("missing original command marker graphic");
+  if (clear != 0) {
+    if (ps2_live_world_clear_command_markers(w) < 0)
+      return -1;
+  } else {
+    if (w->command_marker_write == 10)
+      w->command_marker_write = 0;
+    if (live_release_command_marker(w, w->command_marker_write) < 0)
+      return -1;
+  }
+  slot = w->command_marker_write;
+  flags |= extra_flags & 0xFFu;
+  effect = ps2_func_260AB0(&w->effect_manager, graphic, 0, flags, lifetime,
+                           x, y, 0.0f, &w->effect_emission_view);
+  w->command_markers[slot] = effect;
+  w->command_marker_graphics[slot] = graphic_id;
+  ++w->command_marker_write;
+  return effect != NULL ? 1 : live_error("native command marker emission failed");
+}
+
+int ps2_live_world_receive_signal(ps2_live_world_t *w, uint8_t sender,
+                                  const uint8_t *recipients, float x, float y,
+                                  int32_t context_id, int muted) {
+  const ps2_object_t *context = NULL;
+  float z = 0.0f;
+  int created = 0;
+  if (w == NULL || recipients == NULL || w->session == NULL ||
+      w->session->world == NULL || w->registry.player_count == 0 ||
+      w->registry.player_count > PS2_SCN_MAX_PLAYERS || (muted != 0 && muted != 1))
+    return live_error("invalid signal receiver input");
+  if (context_id != -1)
+    context = ps2_func_332E60(&w->registry, context_id);
+  if (context != NULL) {
+    x = context->x;
+    y = context->y;
+    z = context->z;
+  }
+  if (!isfinite(x) || !isfinite(y) || !isfinite(z) || x < 0.0f || y < 0.0f ||
+      x >= w->map_copy.width || y >= w->map_copy.height)
+    return live_error("signal coordinates outside map");
+  if (sender == w->active_player && live_play_sound_25D060(0) < 0)
+    return -1;
+  for (size_t p = 1; p < w->registry.player_count; ++p) {
+    ps2_object_t *signal;
+    if (recipients[p] == 0)
+      continue;
+    signal = spawn_unit_internal(w, (int)p, 0x112, x, y, z, 0.0f, 2, -1, NULL);
+    if (signal == NULL)
+      return live_error("failed creating native signal object");
+    ++created;
+    if (p == (size_t)w->active_player && !muted) {
+      if (live_play_sound_25D060(0x4069) < 0)
+        return -1;
+      ps2_live_world_record_event(w, signal);
+    }
+  }
+  return created;
+}
 
 static const size_t live_index_capacities[PS2_LIVE_INDEX_CATEGORIES] = {
   PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY,
@@ -1838,7 +2793,7 @@ static int live_spawn_projectile(ps2_object_t *shooter,
     return live_error("invalid projectile spawn");
   *projectile =
       spawn_unit_internal(w, shooter->owner->number, master->id, x, y, z, 0.0f,
-                          2, -1);
+                          2, -1, NULL);
   return *projectile != NULL ? 1 : live_error("could not spawn projectile");
 }
 
@@ -1848,11 +2803,10 @@ static int32_t live_func_1AAB30(void) { return (int32_t)ps2_func_1AAB30(); }
  * Vtable + View initialization
  * ------------------------------------------------------------------------- */
 
-static int live_func_2E03F0(ps2_object_player_t *player, int32_t id, int32_t a2,
-                            float f12) {
+static int live_can_afford_legacy(ps2_object_player_t *player, int32_t id,
+                                  float f12) {
   const ps2_object_master_t *m;
   int i;
-  (void)a2;
   if (player == NULL || player->master == NULL || id < 0 ||
       (size_t)id >= player->master_count)
     return 0;
@@ -1869,23 +2823,97 @@ static int live_func_2E03F0(ps2_object_player_t *player, int32_t id, int32_t a2,
   return 1;
 }
 
+static int live_func_2E03F0(ps2_object_player_t *player, int32_t id,
+                            int32_t skip_population, float quantity) {
+  uint16_t low = (uint16_t)id;
+  int16_t native_id;
+  memcpy(&native_id, &low, sizeof native_id);
+  return ps2_func_2E03F0(player, native_id, quantity, (uint32_t)skip_population);
+}
+
+static int live_init_collision(ps2_live_world_t *w) {
+  ps2_path_collision_search_view_t *s = &w->collision_search;
+  int i;
+  /* 1ED150 reserves the four map-edge records consumed by 1EF450. */
+  for (i = 0; i < 4; ++i) {
+    w->obs_view->query_boundaries[i] = ps2_func_1F2320(w->obs_pool);
+    if (w->obs_view->query_boundaries[i] == NULL)
+      return -1;
+  }
+  w->collision_candidates.banks[0].sentinel = &w->collision_sentinels[0];
+  w->collision_candidates.banks[1].sentinel = &w->collision_sentinels[1];
+  w->collision_candidates.pool = w->collision_candidate_pool;
+  w->collision_candidates.pool_count = 256;
+  w->collision_candidates.pool_used = &w->collision_pool_used;
+  w->collision_query.obstructions = w->obs_view;
+  w->collision_query.initial_records = w->collision_query_records;
+  w->collision_query.initial_record_slots = 256;
+  w->collision_polygons.initial_polygons = w->collision_polygon_slots;
+  w->collision_polygons.initial_polygon_slots = 256;
+  w->collision_polygons.pool = w->collision_polygon_pool;
+  w->collision_polygons.pool_count = 256;
+  w->collision_polygons.shared = &w->collision_polygon_shared;
+  w->collision_ignored.initial_storage = w->collision_ignored_ids;
+  w->collision_ignored.initial_storage_count = 64;
+  w->collision_input.bank = &w->collision_polygons;
+  w->collision_input.grid = &w->obs_grid;
+  w->collision_input.map_objects = w->map_objects;
+  w->collision_input.ignored = &w->collision_ignored;
+  for (i = 0; i < 4; ++i)
+    w->collision_input.bounds[i] = -1;
+  for (i = 0; i < 8; ++i)
+    if (ps2_func_1FD400(&w->collision_routes[i], -1) == NULL)
+      return -1;
+  s->candidates = &w->collision_candidates;
+  s->query = &w->collision_query;
+  s->input = &w->collision_input;
+  s->registry = &w->registry;
+  s->ignored = &w->collision_ignored;
+  s->routes[0] = &w->collision_routes[0];
+  s->routes[1] = &w->collision_routes[4];
+  s->route_slots[0] = s->route_slots[1] = 4;
+  s->limit = 64;
+  w->collision_ready = 1;
+  return 1;
+}
+
+static void live_release_collision(ps2_live_world_t *w) {
+  int i;
+  if (!w->collision_ready)
+    return;
+  for (i = 0; i < 8; ++i)
+    (void)ps2_func_1FDFC0(&w->collision_routes[i]);
+  for (i = 0; i < 256; ++i)
+    (void)ps2_func_1E4090(&w->collision_polygon_pool[i],
+                          &w->collision_polygon_shared);
+  for (i = 0; i < 2; ++i)
+    if (w->collision_candidates.banks[i].closed.owned)
+      free(w->collision_candidates.banks[i].closed.items);
+  if (w->collision_candidates.recycled.owned)
+    free(w->collision_candidates.recycled.items);
+  w->collision_ready = 0;
+}
+
 static void init_vtables_and_views(ps2_live_world_t *w) {
   int k;
   w->axis[0] = 0.0f;
   w->axis[1] = 1.0f;
   w->axis[2] = 0.0f;
-  w->grid_enabled = 0;
-  w->polygon_enabled = 0;
+  /* The grid gate requires a populated cache; an empty cache misses into a
+   * straight segment through obstacles. */
+  w->grid_enabled = w->path_cache != NULL;
+  w->polygon_enabled = w->collision_ready;
   w->tile_enabled = 1;
 
   w->player_vtable.add = ps2_func_2077B0;
   w->player_vtable.remove = ps2_func_207890;
-  w->player_vtable.add_resource = ps2_func_204160;
+  w->player_vtable.add_resource = ps2_tribe_add_resource;
   w->player_vtable.notify_tile = ps2_func_2E6EA0;
   w->player_vtable.is_ally = ps2_func_202B90;
   w->player_vtable.is_enemy = ps2_func_202B20;
-  w->player_vtable.notify_event = ps2_func_147FC0;
+  w->player_vtable.notify_event = live_player_notify_2E2050;
   w->player_vtable.notify_location = ps2_func_2E1870;
+  w->player_vtable.upgrade = live_player_upgrade_2E4140;
 
   w->sound_view.disabled = 0;
   w->sound_view.set_levels = live_sound_set_levels;
@@ -1984,7 +3012,8 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
 
   w->building_vtable = w->unit_vtable;
   w->building_vtable.motion_member_id = ps2_func_2719E0;
-  w->building_vtable.get_behavior = live_no_behavior_164;
+  w->building_vtable.get_behavior = live_get_behavior_164;
+  w->building_vtable.work_state = ps2_func_26EC90;
 
   w->action_methods.set_target = live_action_set_target_method;
   w->action_methods.set_secondary = ps2_func_13C010;
@@ -2021,8 +3050,8 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->graphic_view.graphic_count = GENIE_MAX_GRAPHICS;
 
   w->damage_view.graphics = &w->graphic_view;
-  w->damage_view.scale_x = 96;
-  w->damage_view.scale_y = 48;
+  w->damage_view.scale_x = PS2_SCN_SCALE_X;
+  w->damage_view.scale_y = PS2_SCN_SCALE_Y;
 
   w->base_motion_view.map_objects = w->map_objects;
   w->base_motion_view.obstructions = w->obs_view;
@@ -2040,6 +3069,18 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
     w->derived_motion_view.terrain_effect_count = GENIE_TERRAIN_TABLE_COUNT;
   }
   w->derived_motion_view.regions = &w->region_table;
+  w->derived_motion_view.effects = &w->effect_manager;
+  w->derived_motion_view.emission = &w->effect_emission_view;
+
+  w->effect_world_view.map = &w->map_copy;
+  w->effect_world_view.tile_heads = w->effect_tile_heads;
+  w->effect_world_view.tile_count =
+      (size_t)w->map_copy.width * (size_t)w->map_copy.height;
+  w->effect_world_view.scale_x = PS2_SCN_SCALE_X;
+  w->effect_world_view.scale_y = PS2_SCN_SCALE_Y;
+  w->effect_audio_view.viewport_height = 1;
+  w->effect_audio_view.graphics = &w->graphic_sound_view;
+  w->effect_emission_view.audio = &w->effect_audio_view;
 
   w->region_view.cache = &w->region_cache;
   if (w->session->terrain_tables != NULL) {
@@ -2105,9 +3146,12 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->motion_tick_view.game_world = &w->path_world_view;
   w->motion_tick_view.game_registry = &w->registry;
   w->motion_tick_view.tile = &w->tile_search_view;
+  w->motion_tick_view.collision =
+      w->collision_ready ? &w->collision_search : NULL;
   w->motion_tick_view.segment = &w->segment_query_view;
   w->motion_tick_view.point = &w->point_query_view;
   w->motion_tick_view.terrain = &w->region_view;
+  w->motion_tick_view.cache = ps2_path_cache_view(w->path_cache);
   w->motion_tick_view.motion = &w->derived_motion_view;
   w->motion_tick_view.sprites = &w->sprite_creation_view;
   w->motion_tick_view.ignored = &w->ignore_workspace;
@@ -2146,6 +3190,14 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->terrain_map_view.map = &w->map_copy;
   w->terrain_map_view.definitions = w->terrain_defs;
   w->terrain_map_view.definition_count = GENIE_MAX_TERRAINS;
+  w->terrain_update_view.terrain = &w->terrain_map_view;
+  w->terrain_update_view.terrain_count = GENIE_MAX_TERRAINS;
+  w->terrain_update_view.objects = w->map_objects;
+  w->terrain_update_view.game_mode = w->game_mode;
+  w->building_terrain_view.updates = &w->terrain_update_view;
+  w->building_terrain_view.map_f8ECE = w->object_audio_view.map_f8ECE;
+  w->update_view.building_terrain = &w->building_terrain_view;
+  w->init_view.building_terrain = &w->building_terrain_view;
   w->action_queue_view.terrain = &w->terrain_map_view;
   w->action_queue_view.create_rge_task_action = ps2_func_138F90;
   w->action_queue_view.create_tribe_task_action = ps2_func_27FF20;
@@ -2154,6 +3206,8 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
 
   w->action_factory_view.func_34B350 = live_func_34B350;
   w->action_factory_view.k6A = &w->action_k6A_view;
+  w->action_factory_view.game = w;
+  w->action_factory_view.game_2FEAA0 = live_game_2FEAA0;
 
   w->action_k3_view.queue = &w->action_queue_view;
   w->action_k3_view.world_step = &w->path_world_view.step;
@@ -2190,6 +3244,9 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_missile_view.motion = &w->derived_motion_view;
   w->action_missile_view.collect_hits = live_missile_collect_hits;
   w->action_missile_view.release_hits = live_missile_release_hits;
+  w->action_missile_view.effects = &w->effect_manager;
+  w->action_missile_view.emission = &w->effect_emission_view;
+  w->action_missile_view.emit_effect = ps2_func_260AB0;
 
   w->action_build_view.queue = &w->action_queue_view;
   w->action_build_view.game_world = &w->registry;
@@ -2203,7 +3260,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_make_view.world_step = &w->path_world_view.step;
   w->action_make_view.game = w;
   w->action_make_view.game_f9C4 = &w->game_f9C4;
-  w->action_make_view.game_vt44 = live_game_vt44;
+  w->action_make_view.game_vt44 = live_native_training_game_notification;
   w->action_make_view.func_332DA0 = live_selector_332DA0;
   w->action_make_view.func_1AAB30 = live_func_1AAB30;
   w->action_make_view.func_271B40 = live_building_exit_271B40;
@@ -2211,7 +3268,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_make_view.func_2E6C60 = ps2_func_2E6C60;
   w->action_make_view.func_2E04D0 = ps2_func_2E04D0;
   w->action_make_view.func_1EC080 = live_make_find_1EC080;
-  w->action_make_view.player_vt168 = live_player_vt168;
+  w->action_make_view.player_vt168 = live_player_2E1930;
   w->action_make_view.object_vt20C = live_building_vt20C;
   w->action_make_view.object_vtE4 = live_object_vtE4;
   w->action_make_view.object_vt300 = live_object_vt300;
@@ -2237,7 +3294,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_k6B_view.game_world = &w->registry;
   w->action_k6B_view.game = w;
   w->action_k6B_view.game_panel_38 = live_game_panel;
-  w->action_k6B_view.game_panel_3C = live_game_panel;
+  w->action_k6B_view.game_panel_3C = live_game_panel_3C;
   w->action_k6B_view.flare_31A160 = live_flare_31A160;
   w->action_k6B_view.play_sound_25D060 = live_play_sound_25D060;
   w->action_k6B_view.notify_3074B0 = live_notify_3074B0;
@@ -2248,6 +3305,15 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_k67_view.game_f9C4 = &w->game_f9C4;
   w->action_k67_view.game_vt44 = live_game_vt44;
   w->action_k67_view.func_14BDC0 = live_14BDC0;
+  w->action_research_view = w->action_k67_view;
+  w->action_research_view.game = w;
+  w->action_research_view.game_vt44 = live_research_game_notification;
+  w->action_research_view.func_2D3790 = live_research_progress_2D3790;
+  w->action_research_view.func_2D4110 = live_research_cancel_2D4110;
+  w->action_research_view.func_2D3EA0 = live_research_admission_2D3EA0;
+  w->action_research_view.world_f31 = &w->native_world_f31;
+  w->action_research_view.player_vt170 = live_research_cancel_notification_2E1980;
+  w->action_research_view.player_vt174 = live_research_complete_notification_2E1990;
 
   w->action_k6E_view.queue = &w->action_queue_view;
   w->action_k6E_view.step = w->path_world_view.step;
@@ -2286,6 +3352,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_k87_view.func_25F6E0 = live_sound_dummy;
 
   w->action_core_a_view.game_f9C4 = &w->game_f9C4;
+  w->action_core_a_view.game = w;
   w->action_core_a_view.game_vt48 = live_game_vt48;
   w->action_core_a_view.target_vt17C = live_target_vt17C;
   w->action_core_a_view.func_34B350 = live_func_34B350;
@@ -2300,6 +3367,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_core_b_view.game_world = &w->registry;
   w->action_core_b_view.game_vt44 = live_game_vt44;
   w->action_core_b_view.func_2E03F0 = live_func_2E03F0;
+  w->action_core_b_view.player_vt164 = live_make_refusal_2E1920;
   w->action_core_b_view.behavior_1C = live_behavior_vt1C;
   w->action_core_b_view.func_25F6E0 = live_sound_dummy;
 
@@ -2309,7 +3377,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_dispatch_view.missile = &w->action_missile_view;
   w->action_dispatch_view.attack = &w->action_attack_view;
   w->action_dispatch_view.make = &w->action_make_view;
-  w->action_dispatch_view.k67 = &w->action_k67_view;
+  w->action_dispatch_view.k67 = &w->action_research_view;
   w->action_dispatch_view.k6A = &w->action_k6A_view;
   w->action_dispatch_view.k7A = &w->action_k7A_view;
   w->action_dispatch_view.k87 = &w->action_k87_view;
@@ -2349,6 +3417,9 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->action_dispatch_view.cleanup_68[0x65] = live_action_k65_cleanup;
   w->action_dispatch_view.begin_24[0x66] = live_action_k66_begin;
   w->action_dispatch_view.state_64[0x66] = live_action_k66_state;
+  w->action_dispatch_view.begin_24[0x67] = live_research_begin_363590;
+  w->action_dispatch_view.state_64[0x67] = live_research_state_363670;
+  w->action_dispatch_view.cleanup_68[0x67] = live_research_cleanup_363460;
   w->action_dispatch_view.begin_24[0x6B] = live_action_k6B_begin;
   w->action_dispatch_view.state_64[0x6B] = live_action_k6B_state;
   w->action_dispatch_view.begin_24[0x6E] = live_action_k6E_begin;
@@ -2392,7 +3463,7 @@ static void init_vtables_and_views(ps2_live_world_t *w) {
   w->update_view.action_28 = live_action_28;
   w->update_view.object_304 = live_object_304;
   w->update_view.object_C8 = live_object_C8;
-  w->update_view.retire_projectile = live_retire_projectile;
+  w->update_view.retire_object = live_retire_object;
   w->update_view.object_264 = live_object_264_step;
   w->update_view.sprites_20 = live_sprites_20;
   w->update_view.sprites_30 = live_sprites_30;
@@ -2508,12 +3579,51 @@ static int bind_player_masters(ps2_live_world_t *w, int p) {
         m->turn_rate = ps2_func_1C3090;
       }
       m->create = live_master_create;
-      w->civ_masters[p][i] = m;
     }
   }
+  if(p != 0) {
+    w->player_master_tables[p] = calloc(1, sizeof(*w->player_master_tables[p]));
+    if(w->player_master_tables[p] == NULL)
+      return live_error("could not allocate native player master table");
+    if(ps2_object_master_table_clone(w->player_master_tables[p], &civ->masters) < 0)
+      return live_error("could not construct native player master copies");
+  }
+  for(i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i)
+    w->civ_masters[p][i] = p == 0 ? civ->masters.master[i] :
+      w->player_master_tables[p]->master[i];
   w->players[p].master = w->civ_masters[p];
   w->players[p].master_count = PS2_OBJECT_MASTER_LIMIT;
   return 0;
+}
+
+int ps2_live_world_upgrade_unit(ps2_live_world_t *w, int player,
+                                int16_t from_id, int16_t to_id) {
+  ps2_technology_player_upgrade_view_t view = {0};
+  int result;
+  if(w == NULL || player < 0 || player >= PS2_SCN_MAX_PLAYERS ||
+     from_id < 0 || to_id < 0 || (size_t)from_id >= w->players[player].master_count ||
+     (size_t)to_id >= w->players[player].master_count)
+    return live_error("invalid native live player upgrade request");
+  if(player == 0) {
+    ps2_object_civ_t *civ = mutable_player_civ(w, 0);
+    if(civ == NULL) return live_error("missing Gaia upgrade master table");
+    view.masters = &civ->masters;
+  } else {
+    view.masters = w->player_master_tables[player];
+  }
+  if(view.masters == NULL)
+    return live_error("missing isolated live upgrade master table");
+  view.cargo_capacity = w->players[player].master_count;
+  view.cargo_records = calloc(view.cargo_capacity, sizeof(*view.cargo_records));
+  view.cargo_attacks = calloc(view.cargo_capacity, sizeof(*view.cargo_attacks));
+  if(view.cargo_records == NULL || view.cargo_attacks == NULL) {
+    free(view.cargo_records); free(view.cargo_attacks);
+    return live_error("native upgrade cargo view allocation failed");
+  }
+  view.queue = &w->action_queue_view;
+  result = ps2_func_2E4140(&w->players[player], from_id, to_id, &view);
+  free(view.cargo_records); free(view.cargo_attacks);
+  return result;
 }
 
 static void init_player_resources(ps2_live_world_t *w, int p) {
@@ -2534,14 +3644,200 @@ static void init_player_resources(ps2_live_world_t *w, int p) {
     pl->resources[32] = 75.0f;
 }
 
+static int live_technology_upgrade(void *player, int16_t from, int16_t to) {
+  return live_player_upgrade_2E4140(player, from, to);
+}
+
+static int live_technology_add_resource(void *player, int16_t id,
+                                        float amount, uint32_t mode) {
+  return ps2_tribe_add_resource(player, id, amount, mode);
+}
+
+static int live_technology_is_ally(void *player, int32_t other, int *result) {
+  int ally = ps2_func_202B90(player, other);
+  if(ally < 0) return -1;
+  *result = ally;
+  return 1;
+}
+
+static const ps2_tribe_panel_view_t *live_native_primary_panel(void *self) {
+  return ((ps2_live_world_t *)self)->native_primary_panel;
+}
+
+static const ps2_tribe_panel_view_t *live_native_secondary_panel(void *self) {
+  return ((ps2_live_world_t *)self)->native_secondary_panel;
+}
+
+static int live_native_resource_notification(void *self, int32_t event,
+                                              int32_t argument, int32_t a3,
+                                              int32_t t0, int32_t t1) {
+  ps2_live_world_t *w = self;
+  (void)argument; (void)a3; (void)t0; (void)t1;
+  /* 2F9F30 cases128/139 skip before any work when app+1468 is NULL.
+   * The live renderer polls fields; it has no original game panel. */
+  if((event == 128 || event == 139) && w->native_primary_panel == NULL)
+    return 1;
+  return live_error("unbound original game-panel resource notification");
+}
+
+static int init_native_research_catalog(ps2_live_world_t *w, int player_count) {
+  enum { definition_capacity = 0x6B00 / sizeof(ps2_technology_definition_t) };
+  size_t definitions_size = 0, effects_size = 0, effect_capacity, command_capacity;
+  uint8_t *definitions = ps2_campaign_load_resource(165, &definitions_size);
+  uint8_t *effects = ps2_campaign_load_resource(166, &effects_size);
+  ps2_technology_effect_record_t *records = NULL;
+  int result = -1;
+  static const ps2_technology_opcode_services_t opcodes = {
+      .upgrade = live_technology_upgrade};
+
+  if (player_count < 0 || player_count > PS2_SCN_MAX_PLAYERS) {
+    live_error("invalid native research player count");
+    goto done;
+  }
+  if (definitions == NULL || effects == NULL) {
+    live_error("missing native research definitions or effects");
+    goto done;
+  }
+  effect_capacity = effects_size / 33;
+  command_capacity = effects_size / 11;
+  w->native_tech_defs = calloc(definition_capacity, sizeof(*w->native_tech_defs));
+  records = calloc(effect_capacity ? effect_capacity : 1, sizeof(*records));
+  w->effect_cmds = calloc(command_capacity ? command_capacity : 1,
+                          sizeof(*w->effect_cmds));
+  if (w->native_tech_defs == NULL || records == NULL || w->effect_cmds == NULL) {
+    live_error("could not allocate native research catalog");
+    goto done;
+  }
+  if (ps2_technology_parse_definitions(definitions, definitions_size,
+                                         w->native_tech_defs, definition_capacity,
+                                         &w->native_tech_count) < 0 ||
+      ps2_technology_parse_effects(effects, effects_size, records, effect_capacity,
+                                   w->effect_cmds, command_capacity,
+                                   &w->effect_count) < 0) {
+    live_error("invalid native research catalog");
+    goto done;
+  }
+  w->effect_cmd_counts = calloc(w->effect_count ? (size_t)w->effect_count : 1,
+                                 sizeof(*w->effect_cmd_counts));
+  w->effect_cmd_ptrs = calloc(w->effect_count ? (size_t)w->effect_count : 1,
+                               sizeof(*w->effect_cmd_ptrs));
+  w->effect_programs = calloc(w->effect_count ? (size_t)w->effect_count : 1,
+                               sizeof(*w->effect_programs));
+  if (w->effect_cmd_counts == NULL || w->effect_cmd_ptrs == NULL ||
+      w->effect_programs == NULL) {
+    live_error("could not allocate native research effects");
+    goto done;
+  }
+  for (int32_t i = 0; i < w->effect_count; ++i) {
+    w->effect_cmd_counts[i] = records[i].count;
+    w->effect_cmd_ptrs[i] = records[i].commands;
+    w->effect_programs[i] = (ps2_technology_program_view_t){
+        &w->effect_cmd_counts[i], &w->effect_cmd_ptrs[i],
+        (size_t)records[i].count};
+  }
+  w->tech_effect_view = (ps2_technology_effect_view_t){
+      w->effect_programs, &w->effect_count, (size_t)w->effect_count};
+  w->native_tech_table = (ps2_technology_table_view_t){
+      w->native_tech_defs, definition_capacity, &w->native_tech_count,
+      &w->tech_effect_view};
+  w->native_tech_app_flags[0] = w->session->all_techs != 0;
+  w->native_tech_app_view = (ps2_technology_app_view_t){
+      &w->native_tech_app_flags[0], &w->native_tech_app_flags[1],
+      &w->native_tech_app_flags[2], &w->native_tech_app_flags[3]};
+  w->native_tech_app = &w->native_tech_app_view;
+  w->native_tech_player_count = (int16_t)player_count;
+  w->native_tech_world = (ps2_technology_world_view_t){
+      &w->native_tech_player_count, w->native_tech_player_ptrs, PS2_SCN_MAX_PLAYERS};
+  w->native_tribe_app = (ps2_tribe_app_view_t){
+      w, live_native_primary_panel, live_native_secondary_panel,
+      live_native_resource_notification};
+  w->native_tribe_resources = (ps2_tribe_resource_view_t){
+      w->native_tribe_players, (size_t)player_count, &w->native_tribe_app};
+  for (int p = 0; p < player_count; ++p) {
+    ps2_object_player_t *pl = &w->players[p];
+    ps2_object_civ_t *civ = mutable_player_civ(w, p);
+    ps2_technology_player_view_t *owner = &w->native_tech_players[p];
+    ps2_technology_view_t *view = &w->native_tech_views[p];
+    ps2_object_master_table_t *table = p == 0 && civ != NULL ?
+        &civ->masters : w->player_master_tables[p];
+    w->native_tech_states[p] =
+        calloc(PS2_TECHNOLOGY_STATE_CAPACITY, sizeof(*w->native_tech_states[p]));
+    if (w->native_tech_states[p] == NULL) {
+      live_error("could not allocate native player research state");
+      goto done;
+    }
+    *owner = (ps2_technology_player_view_t){
+        .self = pl, .id = &pl->number, .resources = pl->resources,
+        .resource_capacity = pl->resource_count, .technology = view,
+        .native_table = table, .master_capacity = pl->master_count,
+        .attributes = &w->native_tech_attributes[p], .opcodes = &opcodes,
+        .add_resource = live_technology_add_resource,
+        .set_resource = ps2_technology_tribe_set_resource,
+        .cheat_resources = &pl->resource_f00, .state = &pl->fBA6,
+        .civilization = &w->native_tech_civilization[p],
+        .world = &w->native_tech_world, .is_ally = live_technology_is_ally,
+        .events = &w->native_tech_events[p]};
+    w->native_tech_civilization[p] = (uint8_t)live_civilization_id(w, p);
+    w->native_tech_player_ptrs[p] = owner;
+    w->native_tech_events[p] = (ps2_event_view_t){
+        &w->score_event_head[p], w->score_history[p].events, PS2_EVENT_POOL_COUNT,
+        &w->score_history[p].count, &w->world_time_ms};
+    w->native_tribe_players[p].diplomacy = pl->diplomacy;
+    w->native_tribe_players[p].diplomacy_count = pl->diplomacy_count;
+    pl->tribe_resources = &w->native_tribe_resources;
+    w->native_tech_cargo[p] = (ps2_technology_cargo_view_t){
+        .native_table = table};
+    w->native_tech_attributes[p] = (ps2_technology_attribute_view_t){
+        .player = pl, .master_capacity = pl->master_count,
+        .cargo = &w->native_tech_cargo[p], .native_table = table};
+    view->states = w->native_tech_states[p];
+    view->capacity = PS2_TECHNOLOGY_STATE_CAPACITY;
+    view->app = &w->native_tech_app;
+    if (ps2_func_2D3310(view, &w->native_player_tech_count[p],
+                        &w->native_tech_table, owner, 0) < 0) {
+      live_error("could not construct native player research state");
+      goto done;
+    }
+    pl->technology = view;
+    if (p != 0 && !w->session->all_techs &&
+        civ != NULL && civ->info.tech_tree_id >= 0 &&
+        ps2_func_1AEE80(&w->tech_effect_view, civ->info.tech_tree_id,
+                        owner) < 0) {
+      live_error("could not apply native civilization research restrictions");
+      goto done;
+    }
+  }
+  for(int p = 1; p < player_count; ++p)
+    if(ps2_func_2D42A0(&w->native_tech_views[p]) < 0) {
+      live_error("could not recalculate native player technologies");
+      goto done;
+    }
+  result = 0;
+done:
+  free(records);
+  free(effects);
+  free(definitions);
+  return result;
+}
+
+int ps2_live_world_apply_technology_effect(ps2_live_world_t *w, int player,
+                                           int16_t effect_id) {
+  if(w == NULL || player < 0 || (size_t)player >= w->registry.player_count ||
+     player >= PS2_SCN_MAX_PLAYERS || effect_id < 0 || effect_id >= w->effect_count)
+    return live_error("invalid native live technology effect request");
+  return ps2_func_1AED60(&w->tech_effect_view, effect_id,
+                        &w->native_tech_players[player]);
+}
+
 static ps2_object_t *spawn_unit_internal(
     ps2_live_world_t *w, int p, int16_t master_id, float ux, float uy,
-    float uz, float angle, uint8_t state, int32_t scn_id) {
+    float uz, float angle, uint8_t state, int32_t scn_id, ps2_object_t *parent) {
     const ps2_object_master_t *master;
     const ps2_graphic_t *graphic;
     ps2_object_t *obj;
     uint8_t ptype;
     int idx, building_ready;
+    int32_t object_id, registry_cursor;
     float hx, hy;
 
     if (p < 0 || p >= w->session->world->player_count)
@@ -2551,6 +3847,13 @@ static ps2_object_t *spawn_unit_internal(
     master = w->players[p].master[master_id];
     if (master == NULL)
       return NULL;
+    for (const ps2_object_t *ancestor = parent; ancestor != NULL;
+         ancestor = ancestor->f130) {
+      if (ancestor->master == master) {
+        live_error("cyclic building annex definitions");
+        return NULL;
+      }
+    }
 
     ptype = master_pool_type(master);
     graphic = master->standing_graphic;
@@ -2566,8 +3869,13 @@ static ps2_object_t *spawn_unit_internal(
       }
       graphic = id < 0 ? NULL : w->graphic_view.graphics[id];
     }
+    registry_cursor = w->registry.cursor;
+    object_id = ps2_func_332EA0(&w->registry);
+    if (object_id < 0)
+      return NULL;
     obj = ps2_func_367230(&w->object_pool, ptype);
     if (obj == NULL) {
+      w->registry.cursor = registry_cursor;
       if (ptype == 0x0A) {
         ++w->skipped_eyecandy;
         return NULL;
@@ -2579,13 +3887,15 @@ static ps2_object_t *spawn_unit_internal(
     obj->master = master;
     obj->owner = &w->players[p];
     obj->pool_type = ptype;
-    obj->id = (int16_t)w->next_spawn_id++;
+    obj->id = (int16_t)object_id;
     obj->player_index = -1;
     obj->state = state;
-    obj->flags = 0;
+    obj->flags = ptype == 0x50 &&
+                         (state == 2 || master->unit_class == 51 ||
+                          master->unit_class == 54)
+                     ? 0x4000 : 0;
+    obj->f130 = parent;
     obj->hitpoints = (float)master->hitpoints;
-    if (obj->hitpoints <= 0.0f)
-      obj->hitpoints = 1.0f;
     if (ptype == 0x50 && state == 0 && !building_ready &&
         master->build_time > 0)
       obj->hitpoints = 1.0f;
@@ -2651,9 +3961,18 @@ static ps2_object_t *spawn_unit_internal(
                               ? (float)master->build_time : 0.0f;
     }
 
-    idx = ps2_func_2077B0(&w->players[p], obj, 0, 0);
-    if (idx < 0)
-      return NULL;
+    /* 263A30's list selection: live type10 objects go to flag1, type25
+     * masters to flag4. */
+    ps2_func_26AD30(obj, 1, ptype == 0x0A && obj->hitpoints > 0.0f);
+    ps2_func_26AD30(obj, 4, master->type == 25);
+    {
+      uint8_t flag1 = (uint8_t)ps2_func_26AD20(obj, 1);
+      uint8_t flag4 = (uint8_t)ps2_func_26AD20(obj, 4);
+      idx = ps2_func_2077B0(&w->players[p], obj, flag1, flag4);
+      if (idx < 0 &&
+          !ps2_object_player_add_skipped(&w->players[p], idx, flag1, flag4))
+        return NULL;
+    }
     obj->player_index = (int16_t)idx;
 
     if (w->map_objects != NULL) {
@@ -2667,7 +3986,8 @@ static ps2_object_t *spawn_unit_internal(
     if (w->obs_view != NULL && master->obstruction_kind != 0)
       (void)ps2_func_1EDA80(w->obs_view, obj);
 
-    (void)live_reveal(obj, &w->players[p], 0, -1, 0);
+    if (live_reveal(obj, &w->players[p], 0, -1, 0) < 0)
+      return NULL;
     if (live_index_created(w, obj) < 0)
       return NULL;
     if (scn_id >= 0 && w->scn_unit_ids != NULL && w->live_unit_ids != NULL &&
@@ -2677,6 +3997,21 @@ static ps2_object_t *spawn_unit_internal(
       ++w->scn_id_count;
     }
     ++w->spawn_count;
+    if (ptype == 0x50) {
+      for (unsigned i = 0; i < 4; ++i) {
+        if (master->f178[i] == -1)
+          continue;
+        obj->child[i] = spawn_unit_internal(
+            w, p, master->f178[i], obj->x + master->f180[i],
+            obj->y + master->f190[i], obj->z, 0.0f, state, -1, obj);
+        if (obj->child[i] == NULL) {
+          live_error("could not create building annex");
+          return NULL;
+        }
+      }
+      if (obj->state == 2 && live_building_research(w, obj, 1) < 0)
+        return NULL;
+    }
     return obj;
 }
 
@@ -2684,7 +4019,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
                                        const ps2_scn_unit_t *u) {
     uint8_t state = u->state != 0 ? u->state : 2;
     return spawn_unit_internal(w, p, u->type, u->x, u->y, u->z, u->angle, state,
-                               u->id);
+                               u->id, NULL);
   }
 
   ps2_object_t *ps2_live_world_spawn_unit(ps2_live_world_t * w, int player,
@@ -2693,7 +4028,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     if (w == NULL)
       return NULL;
     return spawn_unit_internal(w, player, master_id, wx, wy, 0.0f, angle, state,
-                               -1);
+                               -1, NULL);
   }
 
   ps2_object_t *ps2_live_world_find_scn_id(ps2_live_world_t * w,
@@ -2722,6 +4057,11 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       return NULL;
     }
 
+    if (session->player_setup_pending) {
+      live_error("non-identity player setup requires application/trigger remapping");
+      return NULL;
+    }
+
 #ifdef _arch_dreamcast
     {
       struct mallinfo mi = mallinfo();
@@ -2735,9 +4075,10 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       live_error("OOM calloc ps2_live_world_t");
       return NULL;
     }
+    w->native_world_f31 = 2;
     w->session = session;
     w->active_player = 1;
-    w->next_spawn_id = 1;
+    live_event_ring_init(&w->events);
 
     if (ps2_math_tables_load(&w->math, elf_path) != 0) {
       ps2_live_world_release(w);
@@ -2769,8 +4110,23 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       free(tbuf);
     }
 
-    w->map_copy = session->world->map;
+    w->map_copy.width = session->world->map.width;
+    w->map_copy.height = session->world->map.height;
+    if(w->map_copy.width <= 0 || w->map_copy.height <= 0 ||
+       w->map_copy.width > 200 || w->map_copy.height > 200) {
+      live_error("invalid live map shape");
+      ps2_live_world_release(w);
+      return NULL;
+    }
     tile_count = (size_t)w->map_copy.width * (size_t)w->map_copy.height;
+    w->map_copy.tiles = malloc(tile_count * sizeof(*w->map_copy.tiles));
+    if(w->map_copy.tiles == NULL) {
+      live_error("OOM copying mutable live map tiles");
+      ps2_live_world_release(w);
+      return NULL;
+    }
+    memcpy(w->map_copy.tiles, session->world->map.tiles,
+           tile_count * sizeof(*w->map_copy.tiles));
     w->visibility_tile_count = tile_count;
     w->visibility_tiles =
         calloc(tile_count > 0 ? tile_count : 1, sizeof(uint32_t));
@@ -2780,8 +4136,13 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         calloc(PS2_BEHAVIOR_SLOT_COUNT, sizeof(ps2_behavior_state_t));
     w->sprite_lists =
         calloc(PS2_LIVE_SPRITE_LIST_CAP, sizeof(ps2_sprite_list_t));
+    w->effect_tile_heads =
+        calloc(tile_count > 0 ? tile_count : 1, sizeof(ps2_effect_t *));
+    w->terrain_map_view.items = calloc(tile_count, sizeof(void *));
+    w->terrain_map_view.item_count = tile_count;
     if (w->visibility_tiles == NULL || w->obs_grid_tiles == NULL ||
-        w->behavior_states == NULL || w->sprite_lists == NULL) {
+        w->behavior_states == NULL || w->sprite_lists == NULL ||
+        w->effect_tile_heads == NULL || w->terrain_map_view.items == NULL) {
       live_error("OOM allocating live world auxiliary tables");
       ps2_live_world_release(w);
       return NULL;
@@ -2791,6 +4152,11 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     w->obs_grid.height = w->map_copy.height;
     w->obs_grid.tiles = w->obs_grid_tiles;
     w->obs_grid.tile_count = tile_count;
+    /* 330524/330FB0 refresh the manager terrain classes after map load. */
+    if (ps2_func_1ED9B0(&w->obs_grid, &w->map_copy) < 0) {
+      ps2_live_world_release(w);
+      return NULL;
+    }
     w->region_bank = ps2_region_bank_create();
     w->region_cache.map = &w->map_copy;
     w->region_cache.bank = w->region_bank;
@@ -2813,8 +4179,17 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     w->obs_view->query_hits = w->obs_query_hits;
     w->obs_view->query_hit_count = &w->obs_query_hit_count;
     w->obs_view->query_hit_capacity = 64;
+    if (live_init_collision(w) < 0) {
+      live_error("could not initialize obstruction boundaries/collision search");
+      ps2_live_world_release(w);
+      return NULL;
+    }
 
     ps2_func_366F90(&w->object_pool);
+    /* 1C48C0 calls vt+2DC on the reserved type25 slot without constructing
+     * it, so those slots carry their class before any factory use. */
+    for (i = 0; i < PS2_POOL_TYPE25_COUNT; ++i)
+      w->object_pool.type25[i].vtable = &w->unit_vtable;
     ps2_object_registry_init(&w->registry);
     (void)ps2_scn_region_table_init(&w->region_table);
     for (i = 0; i < PS2_BEHAVIOR_SLOT_COUNT; ++i)
@@ -2830,6 +4205,22 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     }
 
     init_vtables_and_views(w);
+    w->path_cache = ps2_path_cache_create(&w->map_copy, &w->obs_grid,
+                                           &w->region_view);
+    if (w->path_cache == NULL ||
+        ps2_func_1EE700(&w->obs_grid, ps2_path_cache_changed,
+                         w->path_cache) < 0) {
+      live_error("could not initialize the navigation grid cache");
+      ps2_live_world_release(w);
+      return NULL;
+    }
+    w->motion_tick_view.cache = ps2_path_cache_view(w->path_cache);
+    w->grid_enabled = 1;
+    if (ps2_func_260950(&w->effect_manager, &w->effect_world_view) < 0) {
+      live_error("could not initialize the effect manager");
+      ps2_live_world_release(w);
+      return NULL;
+    }
     if (live_load_sounds(w) < 0 || live_bind_task_sounds(w) < 0) {
       live_error("could not load live sound definitions");
       ps2_live_world_release(w);
@@ -2849,18 +4240,16 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       pl->registry = &w->registry;
       pl->number = p;
       pl->resource_count = PS2_LIVE_PLAYER_RESOURCE_COUNT;
-#ifdef _arch_dreamcast
       {
-        int cap = (p == 0) ? 2048 : 512;
-#else
-      {
-        int cap = PS2_LIVE_MAX_PLAYER_OBJECTS;
-#endif
+        /* 202770: gaia main/flag1/flag4 = 1000/4000/10, others 800/10/200. */
+        int cap = p == 0 ? 1000 : 800;
+        int cap1 = p == 0 ? 4000 : 10;
+        int cap4 = p == 0 ? 10 : 200;
         w->player_resources[p] =
             calloc(PS2_LIVE_PLAYER_RESOURCE_COUNT, sizeof(float));
         w->player_object_items[p] = calloc((size_t)cap, sizeof(ps2_object_t *));
-        w->player_flag1_items[p] = calloc((size_t)cap, sizeof(ps2_object_t *));
-        w->player_flag4_items[p] = calloc((size_t)cap, sizeof(ps2_object_t *));
+        w->player_flag1_items[p] = calloc((size_t)cap1, sizeof(ps2_object_t *));
+        w->player_flag4_items[p] = calloc((size_t)cap4, sizeof(ps2_object_t *));
         w->visibility[p] = calloc(1, sizeof(ps2_visibility_t));
         if (w->player_resources[p] == NULL ||
             w->player_object_items[p] == NULL ||
@@ -2874,9 +4263,9 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         pl->objects.items = w->player_object_items[p];
         pl->objects.capacity = (int16_t)cap;
         pl->flag1_objects.items = w->player_flag1_items[p];
-        pl->flag1_objects.capacity = (int16_t)cap;
+        pl->flag1_objects.capacity = (int16_t)cap1;
         pl->flag4_objects.items = w->player_flag4_items[p];
-        pl->flag4_objects.capacity = (int16_t)cap;
+        pl->flag4_objects.capacity = (int16_t)cap4;
       }
 
       pl->visibility = w->visibility[p];
@@ -2921,6 +4310,10 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       init_player_resources(w, p);
     }
     w->registry.player_count = (size_t)session->world->player_count;
+    if (init_native_research_catalog(w, session->world->player_count) < 0) {
+      ps2_live_world_release(w);
+      return NULL;
+    }
 
     w->scn_id_cap = (int)session->unit_count + 64;
     w->scn_unit_ids = calloc((size_t)w->scn_id_cap, sizeof(int32_t));
@@ -2934,9 +4327,23 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     for (p = 0; p < session->world->player_count && p < PS2_SCN_MAX_PLAYERS;
          ++p) {
       const ps2_scn_player_t *sp = &session->world->player[p];
-      for (int32_t u = 0; u < sp->unit_count; ++u)
-        (void)spawn_unit_object(w, p, &sp->units[u]);
+      for (int32_t u = 0; u < sp->unit_count; ++u) {
+        if (spawn_unit_object(w, p, &sp->units[u]) == NULL &&
+            session->campaign_resource == 0) {
+          char error[sizeof g_live_last_error];
+          snprintf(error, sizeof error,
+                   "RMS initial object failed p=%d master=%d id=%ld: %.40s",
+                   p, sp->units[u].type, (long)sp->units[u].id,
+                   ps2_live_world_last_error());
+          live_error(error);
+          ps2_live_world_release(w);
+          return NULL;
+        }
+      }
     }
+
+    for (p = 0; p < PS2_SCN_MAX_PLAYERS; ++p)
+      ps2_score_init(&w->scores[p]);
 
     if (ps2_triggers_init(w) != 0) {
       live_error("OOM initializing scenario triggers");
@@ -2949,14 +4356,29 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     {
       size_t ai_size = 0;
       uint8_t *ai_raw = ps2_campaign_load_resource(4, &ai_size);
+      if (ai_raw == NULL && session->campaign_resource == 0) {
+        live_error("missing RMS AI archive");
+        ps2_live_world_release(w);
+        return NULL;
+      }
       if (ai_raw != NULL) {
         for (p = 2; p < session->world->player_count && p < PS2_SCN_MAX_PLAYERS;
-             ++p)
+             ++p) {
           w->ai_players[p] = ps2_ai_create_for_player(w, p, ai_raw, ai_size);
+          if (w->ai_players[p] == NULL && session->campaign_resource == 0) {
+            char error[96];
+            snprintf(error, sizeof error, "RMS AI initialization failed for player %d", p);
+            live_error(error);
+            free(ai_raw);
+            ps2_live_world_release(w);
+            return NULL;
+          }
+        }
         free(ai_raw);
       }
     }
 
+    w->native_world_f31 = 0;
     return w;
   }
 
@@ -2993,10 +4415,24 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     int p, q;
     if (w == NULL)
       return;
+    w->native_world_f31 = 2;
+    for(size_t i = 0; i < PS2_ACTION_COUNT; ++i) {
+      ps2_action_state_t *action = &w->action_pool.actions[i];
+      if(action->pool_flag != 0 && action->kind == 0x67 &&
+         ps2_func_363460(action, &w->action_research_view) < 0)
+        live_error("could not clean native research action during world release");
+    }
     if (g_audio_world == w)
       g_audio_world = NULL;
     free(w->sound_defs);
     free(w->sound_entries);
+    free(w->native_tech_defs);
+    free(w->effect_programs);
+    free(w->effect_cmd_ptrs);
+    free(w->effect_cmd_counts);
+    free(w->effect_cmds);
+    for (p = 0; p < PS2_SCN_MAX_PLAYERS; ++p)
+      free(w->native_tech_states[p]);
     for (p = 0; p < PS2_LIVE_MESSAGE_CAPACITY; ++p)
       free(w->messages[p]);
     ps2_triggers_release(w);
@@ -3033,6 +4469,11 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         (void)ps2_func_1824A0(&w->sprite_lists[i], &w->sprite_nodes);
     }
     ps2_func_2C2C80(&w->behavior_pool, &w->path_pools, &w->behavior_points);
+    ps2_effect_manager_release(&w->effect_manager);
+    free(w->effect_tile_heads);
+    (void)ps2_func_1EE700(&w->obs_grid, NULL, NULL);
+    ps2_path_cache_release(w->path_cache);
+    live_release_collision(w);
     ps2_obstruction_view_release(w->obs_view);
     ps2_obstruction_pool_release(w->obs_pool);
     ps2_map_objects_release(w->map_objects);
@@ -3042,6 +4483,12 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     free(w->sprite_lists);
     free(w->behavior_states);
     free(w->visibility_tiles);
+    free(w->terrain_map_view.items);
+    free(w->map_copy.tiles);
+    for(p = 0; p < PS2_SCN_MAX_PLAYERS; ++p) {
+      ps2_object_master_table_release(w->player_master_tables[p]);
+      free(w->player_master_tables[p]);
+    }
     free(w);
   }
 
@@ -3058,8 +4505,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
           continue;
         if (u->fCC->head != NULL)
           continue;
-        if (u->master->type < GENIE_UNIT_COMBAT ||
-            u->master->type == GENIE_UNIT_BUILDING ||
+        if (u->master->type != GENIE_UNIT_CREATABLE ||
             u->master->unit_class == 4 || u->master->speed <= 0.0f)
           continue;
         scan_r = u->master->los > 5.0f ? u->master->los : 5.0f;
@@ -3078,7 +4524,8 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
             ps2_object_t *e = el->items[j];
             float dx, dy, d2;
             if (e == NULL || e->master == NULL || e->state > 2 ||
-                e->master->type < GENIE_UNIT_BIRD)
+                (e->master->type != GENIE_UNIT_CREATABLE &&
+                 e->master->type != GENIE_UNIT_BUILDING))
               continue;
             dx = e->x - u->x;
             dy = e->y - u->y;
@@ -3092,6 +4539,235 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         if (best != NULL)
           (void)ps2_func_13A280(u, best, -1, best->x, best->y, best->z,
                                 &w->action_queue_view);
+      }
+    }
+  }
+
+  static int live_status_player_count(const ps2_live_world_t *w) {
+    int n = (int)w->registry.player_count;
+    return n > PS2_SCN_MAX_PLAYERS ? PS2_SCN_MAX_PLAYERS : n;
+  }
+
+  static void live_refresh_outcome(ps2_live_world_t *w) {
+    int status;
+    if (w->active_player < 1 || w->active_player >= PS2_SCN_MAX_PLAYERS)
+      return;
+    status = w->players[w->active_player].fBA6;
+    if (w->outcome == 0 && status != 0)
+      w->audio_events |= PS2_LIVE_AUDIO_OUTCOME;
+    if (status == 1)
+      w->outcome = 1;
+    else if (status == 2)
+      w->outcome = -1;
+  }
+
+  void ps2_live_world_set_player_status(ps2_live_world_t *w, int player,
+                                        int status) {
+    ps2_object_player_t *pl;
+    if (w == NULL || player < 0 || player >= live_status_player_count(w) ||
+        status < 0 || status > 2)
+      return;
+    pl = &w->players[player];
+    if (pl->fBA6 == (uint8_t)status)
+      return;
+    pl->fBA6 = (uint8_t)status;
+    /* 202830: single player only kills the loser's objects after 60 s. */
+    if (status == 2 && w->world_time_ms > 60000u) {
+      for (int16_t i = 0; i < pl->objects.count; ++i) {
+        ps2_object_t *o = pl->objects.items[i];
+        if (o != NULL && o->state <= 2) {
+          o->hitpoints = 0.0f;
+          o->state = 3;
+        }
+      }
+    }
+    live_refresh_outcome(w);
+  }
+
+  void ps2_live_world_declare_victory(ps2_live_world_t *w, int player) {
+    const ps2_scn_world_t *scn;
+    int n, q;
+    if (w == NULL || w->session == NULL || w->session->world == NULL)
+      return;
+    n = live_status_player_count(w);
+    if (player < 1 || player >= n)
+      return;
+    scn = w->session->world;
+    ps2_live_world_set_player_status(w, player, 1);
+    for (q = 1; q < n; ++q) {
+      int lose;
+      if (q == player)
+        continue;
+      if (scn->player[player].fC58 == 0 || w->diplomacy[player][q] != 0)
+        lose = 1;
+      else
+        lose = w->diplomacy[q][player] != 0 || scn->player[q].fC58 == 0;
+      ps2_live_world_set_player_status(w, q, lose ? 2 : 1);
+    }
+  }
+
+  static int live_master_keeps_alive(const ps2_object_master_t *m) {
+    static const int16_t classes[] = {0x0b, 0x1e, 0x1b, 0x34, 0x27, 0x01,
+                                      0x2a, 0x15, 0x14, 0x02, 0x13, 0x31,
+                                      0x25, 0x3a, 0x0e};
+    static const int16_t ids[] = {0x46, 0x67, 0xd1, 0x80, 0x256,
+                                  0x248, 0x44, 0x232};
+    size_t i;
+    for (i = 0; i < sizeof classes / sizeof classes[0]; ++i)
+      if (m->unit_class == classes[i])
+        return 0;
+    for (i = 0; i < sizeof ids / sizeof ids[0]; ++i)
+      if (m->id == ids[i])
+        return 0;
+    if ((m->id >= 0x270 && m->id <= 0x272) || (m->id >= 0x2c8 && m->id <= 0x2cf))
+      return 0;
+    return 1;
+  }
+
+  /* 2DD3F0 defeat scan: any live qualifying object or pending foundation. */
+  static int live_player_has_presence(const ps2_object_player_t *pl) {
+    for (int16_t i = 0; i < pl->objects.count; ++i) {
+      const ps2_object_t *o = pl->objects.items[i];
+      if (o == NULL || o->master == NULL)
+        continue;
+      if (o->state == 2 && live_master_keeps_alive(o->master))
+        return 1;
+      if (o->state == 0 &&
+          (o->master->unit_class == 0x33 || o->master->unit_class == 0x36))
+        return 1;
+    }
+    return 0;
+  }
+
+  static void live_fill_score_attrs(const ps2_live_world_t *w,
+                                    ps2_score_attrs_t *attrs) {
+    int p;
+    memset(attrs, 0, sizeof *attrs);
+    attrs->player_count = live_status_player_count(w);
+    for (p = 0; p < attrs->player_count && p < PS2_SCORE_MAX_PLAYERS; ++p) {
+      attrs->rows[p] = w->players[p].resources;
+      attrs->counts[p] = w->players[p].resource_count;
+    }
+  }
+
+  void ps2_live_world_update_status(ps2_live_world_t *w, uint32_t dt_ms) {
+    ps2_score_attrs_t attrs;
+    int n, p, won = 0, lost = 0, alive = 0, allied = 0, ref = -1;
+    const ps2_scn_world_t *scn;
+
+    if (w == NULL || w->session == NULL || w->session->world == NULL)
+      return;
+    scn = w->session->world;
+    n = live_status_player_count(w);
+    w->status_accum_ms += dt_ms;
+    while (w->status_accum_ms >= 1000u) {
+      w->status_accum_ms -= 1000u;
+      live_attack_alerts_second(w);
+      for (p = 1; p < n; ++p) {
+        ps2_object_player_t *pl = &w->players[p];
+        const ps2_visibility_t *vis = w->visibility[p];
+        float *r = pl->resources;
+        if (r == NULL || pl->resource_count <= 45)
+          continue;
+        ps2_score_history_second(&w->score_history[p], w->score_event_head[p],
+                                  r[37], r[40]);
+        if (vis != NULL && vis->area > 0)
+          r[22] = (float)vis->explored / (float)vis->area * 100.0f;
+        r[44] = r[20] - (r[19] - r[11]);
+        if (r[44] < 0.0f)
+          r[44] = 0.0f;
+        if (pl->fBA6 == 0 && !live_player_has_presence(pl)) {
+          ps2_live_world_set_player_status(w, p, 2);
+          r[45] = 0.0f;
+        }
+      }
+    }
+    /* 2042D0 -> 315F40 after the second loop. */
+    live_fill_score_attrs(w, &attrs);
+    for (p = 1; p < n; ++p)
+      ps2_score_update(&w->scores[p], &attrs, p);
+
+    if (w->game_over)
+      return;
+    /* 3319E0 conquest. */
+    for (p = 1; p < n; ++p) {
+      int status = w->players[p].fBA6;
+      if (status == 2) {
+        ++lost;
+      } else if (status == 1) {
+        ++won;
+      } else {
+        ++alive;
+        if (ref < 0) {
+          ref = p;
+          allied = 1;
+        } else if (scn->player[p].fC58 == 0 || w->diplomacy[ref][p] != 0 ||
+                   w->diplomacy[p][ref] != 0) {
+          allied = -1;
+        }
+      }
+    }
+    if (won == 0) {
+      if (scn->scenario.f0008 != 0 &&
+          ((lost > 0 && allied == 1) || alive == 0)) {
+        for (p = 1; p < n; ++p)
+          if (w->players[p].fBA6 == 0)
+            ps2_live_world_set_player_status(w, p, 1);
+        w->game_over = 1;
+      }
+    } else {
+      for (p = 1; p < n; ++p)
+        if (w->players[p].fBA6 == 0)
+          ps2_live_world_set_player_status(w, p, 2);
+      w->game_over = 1;
+    }
+    live_refresh_outcome(w);
+  }
+
+  void ps2_live_world_score_summary(const ps2_live_world_t *w,
+                                    ps2_score_summary_t *out) {
+    int p, n;
+    if (out == NULL)
+      return;
+    memset(out, 0, sizeof *out);
+    if (w == NULL)
+      return;
+    n = live_status_player_count(w);
+    out->valid = 1;
+    out->player_count = n;
+    out->elapsed_ms = w->world_time_ms;
+    out->active_player = (uint8_t)w->active_player;
+    for (p = 1; p < n && p < PS2_SCORE_MAX_PLAYERS; ++p) {
+      const ps2_object_player_t *pl = &w->players[p];
+      out->present[p] = pl->resources != NULL;
+      out->status[p] = pl->fBA6;
+      out->color[p] = pl->color != NULL ? pl->color->id : (uint8_t)p;
+      out->team[p] = 1;
+      out->score[p] = w->scores[p];
+      if (w->session != NULL) {
+        for (int c = 1; c < (int)GENIE_CIV_COUNT; ++c)
+          if (w->session->player_civ[p] == w->session->civilizations[c] &&
+              w->session->player_civ[p] != NULL) {
+            out->civilization[p] = (uint8_t)c;
+            break;
+          }
+      }
+      out->history[p] = w->score_history[p];
+      memset(out->history[p].events, 0, sizeof out->history[p].events);
+      {
+        const ps2_event_t *event = w->score_event_head[p];
+        int e = 0;
+        /* 27B8D0/27B850 enumerate the live list, not allocation-slot order. */
+        while (event != NULL && e < PS2_EVENT_POOL_COUNT) {
+          out->history[p].events[e] = *event;
+          out->history[p].events[e++].next = NULL;
+          event = event->next;
+        }
+        if (event != NULL) {
+          fprintf(stderr, "ps2_live_world: unterminated score event list for player %d\n", p);
+          out->valid = 0;
+          return;
+        }
       }
     }
   }
@@ -3112,6 +4788,11 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     w->registry.timestamp = w->world_time_ms;
     w->registry.step_ms = (int16_t)dt_ms;
     w->derived_motion_view.world_timestamp = w->registry.timestamp;
+    w->effect_world_view.timestamp = w->registry.timestamp;
+    w->effect_emission_view.game_world_random = w->sound_view.world_random;
+    /* 331488: expire timed effects before objects move or emit new ones. */
+    if (ps2_func_2611E0(&w->effect_manager) < 0)
+      return -1;
     step = (float)dt_ms / 1000.0f;
     w->path_world_view.step = step;
     w->action_attack_view.step = step;
@@ -3126,6 +4807,10 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     for (i = 0; (size_t)i < w->registry.player_count && i < PS2_SCN_MAX_PLAYERS; ++i)
       w->registry.ai_player_time[i] += dt_ms;
     if (ps2_object_update_registry_tick(&w->registry, &w->update_view) < 0)
+      return -1;
+    /* Commands queued during the update (AI STOP 0x2C2) run before the AI
+     * acts on the new objects, like the command turn following the update. */
+    if (ps2_live_world_flush_ai_orders(w) < 0)
       return -1;
     if (w->registry.ai_active_player >= 0 &&
         w->registry.ai_active_player < PS2_SCN_MAX_PLAYERS)
@@ -3144,6 +4829,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
 
     if (ps2_triggers_tick(w, dt_ms) < 0)
       return live_error("scenario trigger failed");
+    ps2_live_world_update_status(w, dt_ms);
     for (i = 0; i < PS2_SCN_MAX_PLAYERS; ++i)
       ps2_ai_tick(w, w->ai_players[i], dt_ms);
 
@@ -3170,7 +4856,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     best_d2 = max_dist * max_dist;
     active = &w->players[w->active_player];
 
-    for (i = 0; i < w->registry.count; ++i) {
+    for (i = 0; i < w->registry.capacity; ++i) {
       ps2_object_t *o = w->registry.objects[i];
       float dx, dy, d2, rx, ry;
       int vis;
@@ -3194,7 +4880,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         best = o;
       }
     }
-    return best;
+    return ps2_func_1DBE50(best);
   }
 
   void ps2_live_world_clear_selection(ps2_live_world_t * w) {
@@ -3212,11 +4898,16 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     w->object_audio_view.camera_y = cam_y;
     w->object_audio_view.viewport_height = viewport_h;
     w->object_audio_view.world_fA4 = audio_scale;
+    w->effect_audio_view.camera_x = cam_x;
+    w->effect_audio_view.camera_y = cam_y;
+    w->effect_audio_view.viewport_height = viewport_h;
+    w->effect_audio_view.world_fA4 = audio_scale;
   }
 
   int ps2_live_world_select(ps2_live_world_t * w, ps2_object_t * obj,
                             int append) {
     int i;
+    obj = ps2_func_1DBE50(obj);
     if (w == NULL)
       return 0;
     if (!append)
@@ -3235,6 +4926,157 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       w->audio_events |= PS2_LIVE_AUDIO_SELECT;
     }
     return w->selected_count;
+  }
+
+  static void live_center_object(ps2_live_world_t *w, const ps2_object_t *o,
+                                  int integral) {
+    float x = integral ? (float)ps2_func_123350(o->x) : o->x;
+    float y = integral ? (float)ps2_func_123350(o->y) : o->y;
+    w->pending_cam_x = fminf(fmaxf(x, 0.0f), (float)w->map_copy.width - 1.0f);
+    w->pending_cam_y = fminf(fmaxf(y, 0.0f), (float)w->map_copy.height - 1.0f);
+    w->has_pending_cam = 1;
+  }
+
+  ps2_object_t *ps2_live_world_find_building(const ps2_live_world_t *w,
+                                             int16_t master_id,
+                                             const ps2_object_t *after) {
+    const ps2_object_list_t *list;
+    int i, passed = 0;
+    if (w == NULL || w->active_player <= 0 ||
+        w->active_player >= (int)w->registry.player_count ||
+        master_id < 0 || master_id >= PS2_OBJECT_MASTER_LIMIT) {
+      (void)live_error("invalid building lookup");
+      return NULL;
+    }
+    list = &w->players[w->active_player].objects;
+    if (after != NULL)
+      for (i = 0; i < list->count; ++i) {
+        ps2_object_t *o = list->items[i];
+        if (o == NULL || o->master == NULL)
+          continue;
+        if (passed && o->master->id == master_id && o->state < 3)
+          return o;
+        if (o == after)
+          passed = 1;
+      }
+    for (i = 0; i < list->count; ++i) {
+      ps2_object_t *o = list->items[i];
+      if (o != NULL && o->master != NULL &&
+          o->master->id == master_id && o->state == 2)
+        return o;
+    }
+    return NULL;
+  }
+
+  int ps2_live_world_goto_building(ps2_live_world_t *w, int16_t master_id) {
+    ps2_object_t *after = NULL, *building;
+    if (w == NULL || w->active_player <= 0 ||
+        w->active_player >= (int)w->registry.player_count ||
+        master_id < 0 || master_id >= PS2_OBJECT_MASTER_LIMIT)
+      return live_error("invalid goto building command");
+    if (w->selected_count > 0)
+      after = ps2_func_332E60(&w->registry,
+                             w->selected_ids[w->selected_count - 1]);
+    building = ps2_live_world_find_building(
+        w, master_id, after != NULL && after->master != NULL &&
+            after->master->id == master_id ? after : NULL);
+    if (building == NULL && master_id == 109)
+      building = ps2_live_world_find_building(
+          w, 444, after != NULL && after->master != NULL &&
+              after->master->id == 444 ? after : NULL);
+    if (building != NULL) {
+      (void)ps2_live_world_select(w, building, 0);
+      live_center_object(w, building, 0);
+    }
+    return 0;
+  }
+
+  int ps2_live_world_center_selection(ps2_live_world_t *w) {
+    ps2_object_t *o;
+    if (w == NULL)
+      return live_error("invalid center selection command");
+    if (w->selected_count > 0) {
+      o = ps2_func_332E60(&w->registry,
+                         w->selected_ids[w->selected_count - 1]);
+      if (o != NULL)
+        live_center_object(w, o, 1);
+    }
+    return 0;
+  }
+
+  int ps2_live_world_control_group(ps2_live_world_t *w, int group, int action) {
+    ps2_object_list_t *list;
+    ps2_object_t *primary = NULL;
+    int i;
+    if (w == NULL || w->active_player <= 0 ||
+        w->active_player >= (int)w->registry.player_count ||
+        action < PS2_LIVE_GROUP_CREATE || action > PS2_LIVE_GROUP_DISSOLVE ||
+        (action != PS2_LIVE_GROUP_DISSOLVE && (group < 1 || group > 9)))
+      return live_error("invalid control group command");
+    list = &w->players[w->active_player].objects;
+    if (action == PS2_LIVE_GROUP_SELECT || action == PS2_LIVE_GROUP_CENTER)
+      w->selected_count = 0;
+    if (action == PS2_LIVE_GROUP_SELECT || action == PS2_LIVE_GROUP_CENTER ||
+        action == PS2_LIVE_GROUP_ADD) {
+      int first = 1;
+      for (i = 0; i < list->count; ++i) {
+        ps2_object_t *o = list->items[i];
+        int j, present = 0;
+        if (o == NULL || o->master == NULL || o->f37 != group)
+          continue;
+        if (first && w->selected_count > 0) {
+          uint8_t kind = 0xFF;
+          primary = ps2_func_332E60(
+              &w->registry, w->selected_ids[w->selected_count - 1]);
+          for (j = 0; j < w->selected_count; ++j) {
+            ps2_object_t *s = ps2_func_332E60(&w->registry, w->selected_ids[j]);
+            if (s != NULL && s->master != NULL && s->master->f75 < kind)
+              kind = s->master->f75;
+          }
+          if (primary == NULL || primary->owner != &w->players[w->active_player] ||
+              kind != o->master->f75)
+            w->selected_count = 0;
+        }
+        for (j = 0; j < w->selected_count; ++j)
+          present |= w->selected_ids[j] == o->id;
+        if (!present) {
+          if (w->selected_count == PS2_LIVE_MAX_SELECTION)
+            break;
+          w->selected_ids[w->selected_count++] = o->id;
+        }
+        if (first && (!present || (o->f36 & 8)) && o->state < 3) {
+          live_unit_sound(w, o, o->master->f2C);
+          w->audio_events |= PS2_LIVE_AUDIO_SELECT;
+        }
+        o->f36 &= (uint8_t)~8u;
+        primary = o;
+        first = 0;
+      }
+      if (action == PS2_LIVE_GROUP_CENTER && w->selected_count > 0) {
+        /* 24DAA0 follows player+CA8, the last object selected by 205CA0. */
+        primary = ps2_func_332E60(
+            &w->registry, w->selected_ids[w->selected_count - 1]);
+        if (primary != NULL)
+          live_center_object(w, primary, 0);
+      }
+    }
+    if (action == PS2_LIVE_GROUP_CREATE || action == PS2_LIVE_GROUP_ADD) {
+      if (w->selected_count == 0)
+        return 0;
+      for (i = 0; i < list->count; ++i)
+        if (list->items[i] != NULL && list->items[i]->f37 == group)
+          list->items[i]->f37 = 0;
+    }
+    if (action == PS2_LIVE_GROUP_CREATE || action == PS2_LIVE_GROUP_ADD ||
+        action == PS2_LIVE_GROUP_DISSOLVE)
+      for (i = 0; i < w->selected_count; ++i) {
+        ps2_object_t *o = ps2_func_332E60(&w->registry, w->selected_ids[i]);
+        if (o != NULL &&
+            (action == PS2_LIVE_GROUP_DISSOLVE ||
+             (o->owner == &w->players[w->active_player] && !(o->f36 & 8))))
+          o->f37 = action == PS2_LIVE_GROUP_DISSOLVE ? 0 : (uint8_t)group;
+      }
+    return 0;
   }
 
   int ps2_live_world_select_units(ps2_live_world_t *w,
@@ -3257,7 +5099,10 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         continue;
       if (o->master->type == GENIE_UNIT_BUILDING)
         continue;
-      if (matches(o, context))
+      int matched = matches(o, context);
+      if (matched < 0)
+        return -1;
+      if (matched)
         w->selected_ids[w->selected_count++] = o->id;
     }
     return w->selected_count;
@@ -3293,7 +5138,10 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         continue;
       if (o->master->id != m->id && (int)o->master->f77 != kind)
         continue;
-      if (!on_screen(o, context))
+      int visible = on_screen(o, context);
+      if (visible < 0)
+        return -1;
+      if (!visible)
         continue;
       for (j = 0; j < w->selected_count && !present; ++j)
         present = w->selected_ids[j] == o->id;
@@ -3306,6 +5154,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
   int ps2_live_world_order(ps2_live_world_t * w, ps2_object_t * target,
                            float wx, float wy) {
     int i, ordered = 0;
+    target = ps2_func_1DBE50(target);
     if (w == NULL)
       return -1;
     if (wx < 0.0f)
@@ -3470,6 +5319,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     memset(cmd, 0, sizeof *cmd);
     cmd->kind = kind;
     cmd->master_id = m->id;
+    cmd->icon = m->f44 + (kind == PS2_LIVE_CMD_BUILD ? m->f170 : 0);
     for (i = 0; i < 3; ++i) {
       if (m->costs[i].mode == 0)
         continue;
@@ -3496,61 +5346,145 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       snprintf(cmd->label, sizeof cmd->label, "U%d", (int)m->id);
   }
 
-  int ps2_live_world_list_commands(const ps2_live_world_t *w,
-                                   ps2_live_cmd_t *out, int max_cmds) {
+  static int16_t live_command_half(const uint8_t *bytes) {
+    uint16_t word = (uint16_t)((uint16_t)bytes[0] | (uint16_t)bytes[1] << 8);
+    int16_t result;
+    memcpy(&result, &word, sizeof result);
+    return result;
+  }
+
+  int ps2_live_world_technology_command(const ps2_live_world_t *w, int player,
+                                       int16_t tech_id, ps2_live_cmd_t *out) {
+    const uint8_t *record;
+    int16_t resource[3], cost[3];
+    const char *name;
+    int i;
+    if (w == NULL || out == NULL || player < 0 ||
+        (size_t)player >= w->registry.player_count ||
+        player >= PS2_SCN_MAX_PLAYERS || tech_id < 0 ||
+        tech_id >= w->native_tech_count || w->native_tech_defs == NULL ||
+        w->native_tech_states[player] == NULL)
+      return live_error("invalid native technology command");
+    record = w->native_tech_defs[tech_id].bytes;
+    if (ps2_func_2D3880(&w->native_tech_views[player], tech_id,
+                        &resource[0], &cost[0], &resource[1], &cost[1],
+                        &resource[2], &cost[2]) < 0)
+      return -1;
+    memset(out, 0, sizeof *out);
+    out->kind = PS2_LIVE_CMD_TECH;
+    out->master_id = tech_id;
+    out->icon = live_command_half(record + 0x26);
+    for (i = 0; i < 3; ++i) {
+      switch (resource[i]) {
+      case 0: out->food = cost[i]; break;
+      case 1: out->wood = cost[i]; break;
+      case 2: out->stone = cost[i]; break;
+      case 3: out->gold = cost[i]; break;
+      default: break;
+      }
+    }
+    name = ps2_ui_string((uint16_t)live_command_half(record + 0x38));
+    if (name[0] != '\0')
+      snprintf(out->label, sizeof out->label, "%s", name);
+    else
+      snprintf(out->label, sizeof out->label, "T%d", tech_id);
+    return 1;
+  }
+
+  static int live_buildable_master(const ps2_live_world_t *w,
+                                    const ps2_object_player_t *pl,
+                                    const ps2_object_master_t *m) {
+    int i;
+    if (m == NULL || m->type != GENIE_UNIT_BUILDING ||
+        m->train_location != 118 || m->f43 != 0 || m->f144 >= 230 ||
+        (m->f77 != 2 && m->f77 != 10))
+      return 0;
+    if (m->f42 != 0)
+      return 1;
+    /* 2DEB80: a lost town centre can be rebuilt through master 621. */
+    if (m->id != 621 || pl->resource_count <= 48 || pl->resources[48] != 0)
+      return 0;
+    for (i = 0; i < w->registry.capacity; ++i) {
+      const ps2_object_t *o = w->registry.objects[i];
+      if (o != NULL && o->owner == pl && o->master != NULL && o->state < 3 &&
+          (o->master->id == 109 || o->master->id == 621))
+        return 0;
+    }
+    return 1;
+  }
+
+  int ps2_live_world_list_commands_page(const ps2_live_world_t *w, int offset,
+                                        ps2_live_cmd_t *out, int capacity,
+                                        int *total) {
     const ps2_object_t *sel;
     const ps2_object_player_t *pl;
-    int count = 0;
-    if (w == NULL || out == NULL || max_cmds <= 0 || w->selected_count <= 0)
+    int count = 0, copied = 0, building, id;
+    if (total != NULL)
+      *total = 0;
+    if (w == NULL || offset < 0 || capacity < 0 ||
+        (capacity > 0 && out == NULL) || w->active_player < 0 ||
+        w->active_player >= PS2_SCN_MAX_PLAYERS ||
+        (size_t)w->active_player >= w->registry.player_count)
+      return live_error("invalid native command page");
+    if (w->selected_count <= 0)
       return 0;
     sel = ps2_func_332E60(&w->registry, w->selected_ids[0]);
     if (sel == NULL || sel->owner == NULL ||
-        sel->owner->number != w->active_player || sel->master == NULL)
+        sel->owner->number != w->active_player || sel->master == NULL ||
+        sel->state != 2)
       return 0;
     pl = &w->players[w->active_player];
-
-    if (sel->master->type == GENIE_UNIT_BUILDING && sel->state == 2) {
-      static const int16_t pref[] = {83, 74, 93, 4, 7, 448, 38, 39, 125};
-      unsigned pi;
-      uint32_t id;
-      for (pi = 0; pi < sizeof(pref) / sizeof(pref[0]) && count < max_cmds;
-           ++pi) {
-        const ps2_object_master_t *m =
-            (pref[pi] < PS2_OBJECT_MASTER_LIMIT) ? pl->master[pref[pi]] : NULL;
-        if (m != NULL && m->type == GENIE_UNIT_CREATABLE && m->f42 != 0 &&
-            m->train_location == sel->master->id && m->build_time > 0)
-          fill_cmd_from_master(&out[count++], PS2_LIVE_CMD_TRAIN, m);
-      }
-      for (id = 0; id < PS2_OBJECT_MASTER_LIMIT && count < max_cmds; ++id) {
-        const ps2_object_master_t *m = pl->master[id];
-        int dup = 0, k;
-        /* master+0x42 is the availability byte that technologies toggle;
-         * villager task variants (VMFIS, VMBLD, ...) stay disabled. */
-        if (m == NULL || m->type != GENIE_UNIT_CREATABLE || m->f42 == 0 ||
-            m->train_location != sel->master->id || m->build_time <= 0)
+    if (pl->master_count > PS2_OBJECT_MASTER_LIMIT ||
+        (pl->master_count > 0 && pl->master == NULL))
+      return live_error("invalid native command master table");
+    building = sel->master->type == GENIE_UNIT_BUILDING;
+    if (!building && sel->master->unit_class != 4 &&
+        sel->master->id != 83 && sel->master->id != 293)
+      return 0;
+    if (building && sel->f12C != NULL && sel->f12C->head != NULL)
+      return 0;
+    if (building && w->native_tech_count > 0 &&
+        (w->native_tech_defs == NULL ||
+         w->native_tech_states[w->active_player] == NULL))
+      return live_error("unbound native research catalogue");
+    for (id = 0; (size_t)id < pl->master_count; ++id) {
+      const ps2_object_master_t *m = pl->master[id];
+      if (building) {
+        if (m == NULL || m->type <= 69 || m->f42 == 0 || m->f43 != 0 ||
+            m->train_location != sel->master->id || m->f144 >= 230 ||
+            m->build_time <= 0)
           continue;
-        for (k = 0; k < count; ++k)
-          if (out[k].master_id == m->id) {
-            dup = 1;
-            break;
-          }
-        if (!dup)
-          fill_cmd_from_master(&out[count++], PS2_LIVE_CMD_TRAIN, m);
-      }
-    } else if (sel->state == 2 &&
-               (sel->master->unit_class == 4 || sel->master->id == 83 ||
-                sel->master->id == 293)) {
-      static const int16_t blds[] = {70, 12, 68, 562, 87, 79};
-      unsigned bi;
-      for (bi = 0; bi < sizeof(blds) / sizeof(blds[0]) && count < max_cmds;
-           ++bi) {
-        const ps2_object_master_t *m =
-            (blds[bi] < PS2_OBJECT_MASTER_LIMIT) ? pl->master[blds[bi]] : NULL;
-        if (m != NULL && m->type == GENIE_UNIT_BUILDING)
-          fill_cmd_from_master(&out[count++], PS2_LIVE_CMD_BUILD, m);
+      } else if (!live_buildable_master(w, pl, m))
+        continue;
+      if (count >= offset && copied < capacity)
+        fill_cmd_from_master(&out[copied++],
+                             building ? PS2_LIVE_CMD_TRAIN : PS2_LIVE_CMD_BUILD, m);
+      ++count;
+    }
+    if (building && sel->f157 == 0) {
+      for (id = 0; id < w->native_tech_count; ++id) {
+        const uint8_t *record = w->native_tech_defs[id].bytes;
+        if (w->native_tech_states[w->active_player][id].status != 1 ||
+            live_command_half(record + 0x36) != sel->master->id ||
+            record[0x3F] >= 230)
+          continue;
+        if (count >= offset && copied < capacity) {
+          if (ps2_live_world_technology_command(w, w->active_player, id,
+                                               &out[copied]) < 0)
+            return -1;
+          ++copied;
+        }
+        ++count;
       }
     }
-    return count;
+    if (total != NULL)
+      *total = count;
+    return copied;
+  }
+
+  int ps2_live_world_list_commands(const ps2_live_world_t *w,
+                                   ps2_live_cmd_t *out, int max_cmds) {
+    return ps2_live_world_list_commands_page(w, 0, out, max_cmds, NULL);
   }
 
   int ps2_live_world_population(const ps2_live_world_t *w, int player) {
@@ -3607,7 +5541,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
             1.0f >
         pl->resources[32])
       return 0;
-    if (!live_func_2E03F0(pl, master_id, 0, 1.0f))
+    if (!live_can_afford_legacy(pl, master_id, 1.0f))
       return 0;
 
     if (building->f150 == NULL) {
@@ -3712,7 +5646,9 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       return -1;
     pl = &w->players[w->active_player];
     m = pl->master[building_master_id];
-    if (!live_func_2E03F0(pl, building_master_id, 0, 1.0f))
+    if (!live_buildable_master(w, pl, m))
+      return 0;
+    if (!live_can_afford_legacy(pl, building_master_id, 1.0f))
       return 0;
     if (site == 0)
       return -2;
@@ -3790,54 +5726,374 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
   int ps2_live_world_research_tech_for(ps2_live_world_t *w, int player,
                                         ps2_object_t *building,
                                         int16_t tech_id) {
-    const ps2_live_tech_def_t *tech;
     ps2_object_player_t *pl;
-    int i;
+    ps2_technology_view_t *view;
+    int result;
+    int16_t failure = 0;
     if (w == NULL || player < 0 || player >= PS2_SCN_MAX_PLAYERS ||
-        tech_id < 0 || tech_id >= w->tech_count || w->tech_defs == NULL ||
-        w->tech_status[player] == NULL || building == NULL ||
-        building->owner == NULL || building->owner->number != player ||
-        building->master == NULL)
-      return -1;
-    tech = &w->tech_defs[tech_id];
+        (size_t)player >= w->registry.player_count ||
+        tech_id < 0 || tech_id >= w->native_tech_count ||
+        w->native_tech_states[player] == NULL || building == NULL ||
+        building->owner != &w->players[player] || building->master == NULL ||
+        building->master->type != GENIE_UNIT_BUILDING || building->f12C == NULL)
+      return live_error("invalid native research queue request");
     pl = &w->players[player];
-    if (w->tech_status[player][tech_id] != 1u ||
-        w->research_tech_id[player] >= 0 ||
-        (tech->location >= 0 && building->master->id != tech->location))
+    view = live_player_research(pl);
+    if(view == NULL)
+      return -1;
+    if (building->state != 2)
       return 0;
-    for (i = 0; i < tech->req_count && i < 6; ++i) {
-      int16_t required = tech->prereqs[i];
-      if (required >= 0 && required < w->tech_count &&
-          w->tech_status[player][required] != 3u)
-        return 0;
-    }
-    for (i = 0; i < 3; ++i) {
-      if (tech->cost_paid[i] != 0 && tech->cost_id[i] >= 0 &&
-          (size_t)tech->cost_id[i] < pl->resource_count &&
-          pl->resources[tech->cost_id[i]] < (float)tech->cost_amt[i])
-        return 0;
-    }
-    for (i = 0; i < 3; ++i) {
-      if (tech->cost_paid[i] != 0 && tech->cost_id[i] >= 0)
-        (void)ps2_func_204160(pl, tech->cost_id[i],
-                              -(float)tech->cost_amt[i], 1);
-    }
-    /* This runtime has no separate per-building research action yet; make the
-     * validated transaction atomic so the AI cannot queue it repeatedly. */
-    w->tech_status[player][tech_id] = 3u;
-    w->research_tech_id[player] = -1;
-    w->research_bld_id[player] = -1;
-    w->research_progress[player] = 1.0f;
-    w->audio_events |= PS2_LIVE_AUDIO_MAKE;
-    return 1;
+    if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
+       w->ai_players[player] != NULL || pl->resource_f00 != 0)
+      return live_error("research requires unbound native world/panel/AI/selector services");
+    result = ps2_func_2D3EA0(view, tech_id, 0,
+                             &failure, building->master->id);
+    if(result <= 0)
+      return result;
+    return ps2_func_26FC20(building, tech_id, -1, &w->action_queue_view);
   }
 
   int ps2_live_world_research_tech(ps2_live_world_t *w,
                                    ps2_object_t *building, int16_t tech_id) {
     if (w == NULL)
-      return -1;
+      return live_error("missing native research world");
     return ps2_live_world_research_tech_for(w, w->active_player, building,
                                              tech_id);
+  }
+
+  int ps2_live_world_research_progress(const ps2_live_world_t *w,
+                                       const ps2_object_t *building,
+                                       int16_t *out_tech_id, int *out_pct) {
+    const ps2_action_state_t *action;
+    int16_t tech, pct;
+    int player;
+    if(w == NULL || building == NULL || building->owner == NULL ||
+       building->master == NULL || building->master->type != GENIE_UNIT_BUILDING)
+      return live_error("invalid native research progress request");
+    player = building->owner->number;
+    if(player < 0 || player >= PS2_SCN_MAX_PLAYERS ||
+       (size_t)player >= w->registry.player_count ||
+       building->owner != &w->players[player])
+      return live_error("invalid native research progress owner");
+    if(building->f12C == NULL)
+      return live_error("missing native research action list");
+    if(building->f12C->head == NULL)
+      return 0;
+    action = building->f12C->head->action;
+    if(action == NULL)
+      return live_error("missing native research list-head action");
+    if(action->kind != 0x67)
+      return 0;
+    if(live_player_research(building->owner) == NULL)
+      return -1;
+    if(ps2_func_3638E0(action, &tech, &pct) < 0)
+      return -1;
+    if(out_tech_id != NULL)
+      *out_tech_id = tech;
+    if(out_pct != NULL)
+      *out_pct = pct;
+    return 1;
+  }
+
+  static int live_submit_player_object_command(ps2_command_manager_t *manager,
+                                               uint8_t opcode, int player,
+                                               int32_t object, int16_t id,
+                                               int32_t notification) {
+    uint8_t *packet = calloc(1, 16);
+    uint16_t half = (uint16_t)id;
+    int result;
+    if(packet == NULL)
+      return live_error("could not allocate native player-object command");
+    packet[0] = opcode;
+    live_signal_store_word(packet + 4, (uint32_t)object);
+    packet[8] = (uint8_t)player;
+    packet[10] = (uint8_t)half;
+    packet[11] = (uint8_t)(half >> 8);
+    live_signal_store_word(packet + 12, (uint32_t)notification);
+    result = ps2_func_19E680(manager, packet, 16, player);
+    if(result < 0)
+      free(packet);
+    return result;
+  }
+
+  int ps2_func_2D0FB0(ps2_live_world_t *w, ps2_command_manager_t *manager,
+                      ps2_object_t *building, int16_t tech) {
+    ps2_technology_view_t *view;
+    uint16_t half;
+    int16_t id;
+    int result;
+    if(building == NULL)
+      return 0;
+    if(w == NULL || manager == NULL || building->owner == NULL ||
+       building->owner->number < 0 ||
+       building->owner->number >= PS2_SCN_MAX_PLAYERS ||
+       (size_t)building->owner->number >= w->registry.player_count ||
+       building->owner != &w->players[building->owner->number])
+      return live_error("invalid native research sender world/manager/owner");
+    view = live_player_research(building->owner);
+    if(view == NULL)
+      return -1;
+    if(view->count == NULL || tech < 0 || tech >= *view->count)
+      return live_error("invalid native research sender technology");
+    if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
+       w->ai_players[building->owner->number] != NULL || building->owner->resource_f00 != 0)
+      return live_error("research sender requires unbound native world/panel/AI/selector services");
+    half = (uint16_t)building->id;
+    memcpy(&id, &half, sizeof id);
+    result = live_submit_player_object_command(manager, 0x65, building->owner->number,
+                                               id, tech, -1);
+    if(result < 0)
+      return -1;
+    if(result != 0) {
+      if(ps2_func_2E44A0(building->owner, tech, 1) < 0)
+        return -1;
+      if(ps2_func_26AD30(building, 0x1000, 1) < 0)
+        return -1;
+    }
+    return result;
+  }
+
+  int ps2_func_2D1070(ps2_live_world_t *w, ps2_command_manager_t *manager,
+                      int player, int32_t object, int16_t tech,
+                      int32_t notification) {
+    ps2_object_player_t *owner;
+    ps2_object_t *building;
+    ps2_technology_view_t *view;
+    int result;
+    if(object < 0)
+      return 0;
+    if(w == NULL || manager == NULL || player < 0 ||
+       player >= PS2_SCN_MAX_PLAYERS ||
+       (size_t)player >= w->registry.player_count || w->registry.players == NULL ||
+       w->registry.capacity <= 0 || w->registry.capacity > PS2_OBJECT_REGISTRY_CAPACITY ||
+       (owner = w->registry.players[player]) != &w->players[player])
+      return live_error("invalid native explicit research sender world/manager/player");
+    view = live_player_research(owner);
+    if(view == NULL)
+      return -1;
+    if(view->count == NULL || tech < 0 || tech >= *view->count)
+      return live_error("invalid native explicit research sender technology");
+    if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
+       w->ai_players[player] != NULL || owner->resource_f00 != 0)
+      return live_error("explicit research sender requires unbound native world/panel/AI/selector services");
+    result = live_submit_player_object_command(manager, 0x65, player, object,
+                                               tech, notification);
+    if(result < 0)
+      return -1;
+    if(result != 0) {
+      if(ps2_func_2E44A0(owner, tech, 1) < 0)
+        return -1;
+      building = ps2_func_332E60(&w->registry, object);
+      if(building != NULL && ps2_func_26AD30(building, 0x1000, 1) < 0)
+        return -1;
+    }
+    return result;
+  }
+
+  int ps2_func_2D0EC0(ps2_live_world_t *w, ps2_command_manager_t *manager,
+                      int player, int32_t object, int16_t unit,
+                      int32_t notification) {
+    ps2_object_player_t *owner;
+    ps2_object_t *building;
+    int result;
+    if(object < 0)
+      return 0;
+    if(w == NULL || manager == NULL || player < 0 ||
+       player >= PS2_SCN_MAX_PLAYERS ||
+       (size_t)player >= w->registry.player_count || w->registry.players == NULL ||
+       w->registry.capacity <= 0 || w->registry.capacity > PS2_OBJECT_REGISTRY_CAPACITY ||
+       (owner = w->registry.players[player]) != &w->players[player])
+      return live_error("invalid native training sender world/manager/player");
+    if(owner->number != player || owner->registry != &w->registry ||
+       owner->master == NULL || unit < 0 || (size_t)unit >= owner->master_count)
+      return live_error("invalid native training sender master binding");
+    if(w->native_world_f31 != 0 ||
+       w->ai_players[player] != NULL || owner->resource_f00 != 0)
+      return live_error("training sender requires unbound native world/AI/selector services");
+    result = live_submit_player_object_command(manager, 0x64, player, object,
+                                               unit, notification);
+    if(result < 0)
+      return -1;
+    if(result != 0) {
+      if(ps2_func_2E44A0(owner, unit, 0) < 0)
+        return -1;
+      building = ps2_func_332E60(&w->registry, object);
+      if(building != NULL && ps2_func_26AD30(building, 0x1000, 1) < 0)
+        return -1;
+    }
+    return result;
+  }
+
+  int ps2_func_2DF460(ps2_live_world_t *w, ps2_command_manager_t *manager,
+                      ps2_object_player_t *player, int16_t tech) {
+    ps2_object_t *building;
+    if(player == NULL || player->selection == NULL)
+      return live_error("missing native research primary-selection binding");
+    building = player->selection->primary;
+    if(building == NULL)
+      return 0;
+    if(building->master == NULL)
+      return live_error("missing native research selected-object master");
+    if(building->master->type != GENIE_UNIT_BUILDING)
+      return 0;
+    if(w == NULL || player->registry != &w->registry)
+      return live_error("invalid native research selected-player world binding");
+    return ps2_func_2D0FB0(w, manager, building, tech) < 0 ? -1 : 1;
+  }
+
+  static int live_command_work_busy(int16_t kind) {
+    return kind == 0x67 || kind == 0x66 || kind == 0x7B || kind == 0x7C || kind == 0x7D;
+  }
+
+  int ps2_func_2CCCE0(ps2_live_world_t *w, const uint8_t *packet, size_t size,
+                      const ps2_object_production_cancel_view_t *production) {
+    const ps2_object_production_cancel_view_t native_production = {
+      .game = w, .game_notify = live_native_production_game_notification
+    };
+    ps2_object_player_t *player, *owner;
+    ps2_object_t *building;
+    const ps2_object_master_t *master;
+    ps2_behavior_slot_t *slot;
+    int16_t unit, kind = -1, id = -1, pct = 0;
+    int32_t object, notification;
+    uint32_t word;
+    int result;
+    if(w == NULL || packet == NULL || size != 16 || packet[0] != 0x64 ||
+       packet[8] >= PS2_SCN_MAX_PLAYERS ||
+       packet[8] >= w->registry.player_count || w->registry.players == NULL ||
+       w->registry.capacity <= 0 || w->registry.capacity > PS2_OBJECT_REGISTRY_CAPACITY ||
+       (player = w->registry.players[packet[8]]) != &w->players[packet[8]])
+      return live_error("invalid native command100 packet/player/registry");
+    unit = live_command_half(packet + 10);
+    word = live_signal_load_word(packet + 4);
+    memcpy(&object, &word, sizeof object);
+    word = live_signal_load_word(packet + 12);
+    memcpy(&notification, &word, sizeof notification);
+    if(ps2_func_2E4580(player, unit, 0) < 0)
+      return -1;
+    building = ps2_func_332E60(&w->registry, object);
+    if(building != NULL) {
+      if(ps2_func_26AD60(building, 0x1000) < 0)
+        return -1;
+      owner = building->owner;
+      if(owner == NULL || owner->number < 0 || owner->number >= PS2_SCN_MAX_PLAYERS ||
+         (size_t)owner->number >= w->registry.player_count ||
+         owner != &w->players[owner->number] || owner->registry != &w->registry ||
+         owner->master == NULL ||
+         unit < 0 || (size_t)unit >= owner->master_count || building->master == NULL)
+        return live_error("invalid native command100 object/owner/master binding");
+      master = owner->master[unit];
+      if(building->master->type == GENIE_UNIT_BUILDING && building->state == 2 &&
+         master != NULL && master->f42 != 0 &&
+         master->train_location == building->master->id) {
+        if(building->vtable == NULL || building->vtable->work_state == NULL)
+          return live_error("missing native command100 work query");
+        if(building->vtable->work_state(building, &kind, &id, &pct, NULL, 0) < 0)
+          return -1;
+        if(!live_command_work_busy(kind)) {
+          if(w->native_world_f31 != 0 ||
+             w->ai_players[owner->number] != NULL || owner->resource_f00 != 0)
+            return live_error("command100 requires unbound native world/AI/selector services");
+          result = ps2_func_26FCC0(building, unit, 1,
+                                  production != NULL ? production : &native_production);
+          if(result < 0)
+            return -1;
+          if(building->vtable->get_behavior == NULL)
+            return live_error("missing native command100 behavior getter");
+          if(building->vtable->get_behavior(building, &slot) < 0)
+            return -1;
+          if(slot != NULL) {
+            if(slot->state == NULL)
+              return live_error("missing native command100 behavior state");
+            ps2_func_1471B0(slot->state, 0x26C);
+            ps2_func_14BD90(slot->state, live_command_half(packet + 12),
+                            -1, -1.0f, -1.0f, -1.0f);
+          }
+          return 1;
+        }
+      }
+    }
+    if(w->action_core_b_view.player_vt164 == NULL)
+      return live_error("missing native command100 refusal callback");
+    if(w->action_core_b_view.player_vt164(player, 0, unit, object, notification) < 0)
+      return -1;
+    return 0;
+  }
+
+  int ps2_func_2CCF20(ps2_live_world_t *w, const uint8_t *packet, size_t size) {
+    ps2_object_player_t *player;
+    ps2_object_t *building;
+    ps2_technology_view_t *view;
+    ps2_behavior_slot_t *slot;
+    int16_t tech, status, kind = -1, id = -1, pct = 0;
+    int32_t object, notification;
+    uint32_t word;
+    int result;
+    if(w == NULL || packet == NULL || size != 16 || packet[0] != 0x65 ||
+       packet[8] >= PS2_SCN_MAX_PLAYERS ||
+       packet[8] >= w->registry.player_count || w->registry.players == NULL ||
+       (player = w->registry.players[packet[8]]) == NULL)
+      return live_error("invalid native command101 packet/player");
+    tech = live_command_half(packet + 10);
+    word = live_signal_load_word(packet + 4);
+    memcpy(&object, &word, sizeof object);
+    word = live_signal_load_word(packet + 12);
+    memcpy(&notification, &word, sizeof notification);
+    if(ps2_func_2E4580(player, tech, 1) < 0)
+      return -1;
+    building = ps2_func_332E60(&w->registry, object);
+    if(building != NULL) {
+      if(ps2_func_26AD60(building, 0x1000) < 0)
+        return -1;
+      if(building->master == NULL)
+        return live_error("missing native command101 object master");
+      if(building->master->type == GENIE_UNIT_BUILDING &&
+         building->state == 2) {
+        view = live_player_research(building->owner);
+        if(view == NULL)
+          return -1;
+        if(view->count == NULL || tech < 0 || tech >= *view->count || view->table == NULL ||
+           view->table->records == NULL || (size_t)tech >= view->table->capacity)
+          return live_error("invalid native command101 research definition");
+        if(ps2_func_2D33E0(view, tech, &status) < 0)
+          return -1;
+        if(status == 1 && building->master->id ==
+           live_command_half(view->table->records[tech].bytes + 0x36)) {
+          if(building->vtable == NULL || building->vtable->work_state == NULL)
+            return live_error("missing native command101 building work query");
+          if(building->vtable->work_state(building, &kind, &id, &pct, NULL, 0) < 0)
+            return -1;
+          if(!live_command_work_busy(kind)) {
+            if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
+               w->ai_players[building->owner->number] != NULL ||
+               building->owner->resource_f00 != 0)
+              return live_error("command101 requires unbound native world/panel/AI/selector services");
+            result = ps2_func_26FC20(building, tech, notification, &w->action_queue_view);
+            if(result < 0)
+              return -1;
+            if(result != 0) {
+              if(building->vtable->get_behavior == NULL)
+                return live_error("missing native command101 behavior getter");
+              if(building->vtable->get_behavior(building, &slot) < 0)
+                return -1;
+              if(slot != NULL) {
+                if(slot->state == NULL)
+                  return live_error("missing native command101 behavior state");
+                ps2_func_1471B0(slot->state, 0x26C);
+                ps2_func_14BD90(slot->state, live_command_half(packet + 12),
+                                -1, -1.0f, -1.0f, -1.0f);
+              }
+              return 1;
+            }
+          }
+        }
+      }
+    }
+    if(w->action_research_view.player_vt170 == NULL)
+      return live_error("missing native command101 refusal callback");
+    if(w->action_research_view.player_vt170(player, tech, object, -1, notification) < 0)
+      return -1;
+    return 0;
   }
 
   int ps2_live_world_building_progress(const ps2_object_t *building,

@@ -1,10 +1,12 @@
 #ifndef AOE2DC_DC_KCET_HAL_H
 #define AOE2DC_DC_KCET_HAL_H
 
+#include "ps2_score.h"
+
 typedef enum {
     DC_SCREEN_MAIN = 0,      /* main1 (.sin 50081): root list of func_002587C0 */
     DC_SCREEN_MAIN_SINGLE,   /* same screen, Single Player list (func_002580F0) */
-    DC_SCREEN_MAIN_PLAYER,   /* same screen, Player list (not ported) */
+    DC_SCREEN_MAIN_PLAYER,   /* same screen, Player list */
     DC_SCREEN_CAMPAIGNS,     /* cam (.sin 50267), func_00254BB0 */
     DC_SCREEN_CAM_JOAN,      /* cam1 */
     DC_SCREEN_CAM_SALADIN,   /* cam2 */
@@ -16,6 +18,19 @@ typedef enum {
     DC_SCREEN_SETTINGS_DIALOG, /* scr3_2: Game Settings popup */
     DC_SCREEN_OPTIONS,       /* main1 Options: sound, music, scroll, taunts */
     DC_SCREEN_CIV_DIALOG,    /* scr3_2 "Civilization Setting" (class 0x900) */
+    DC_SCREEN_LANGUAGE,      /* bootstrap 148C50/148D60, before the intros */
+    DC_SCREEN_ACHIEVEMENTS,  /* .sin 50061, 23ADC0 except campaign 8 */
+    DC_SCREEN_CAMPAIGN_END,  /* original localized MULTIMCD epilogue */
+    DC_SCREEN_CREDITS,       /* 23F410 after winning the final campaign scenario */
+    DC_SCREEN_TITLE,         /* bootstrap 1439A0, after the intros */
+    DC_SCREEN_KONAMI,        /* bootstrap 144030/144370, between ESLOGO and AGE2 */
+    DC_SCREEN_PLAYER_SELECT, /* scr_sl, 33DAF0; initial selection and Load/New */
+    DC_SCREEN_INSTRUCTIONS,  /* SMENU 1DA4F40, Control Instructions Menu */
+    DC_SCREEN_INSTR_MOUSE,   /* 1DA1F30, controller used as a mouse */
+    DC_SCREEN_INSTR_PAD,     /* 1DA2FF0, controller page (Dreamcast pad) */
+    DC_SCREEN_INSTR_COMMAND, /* 1DA5AD0 mode 0, Command window */
+    DC_SCREEN_INSTR_SYSTEM,  /* 1DA5AD0 mode 1, System Menu */
+    DC_SCREEN_INSTR_DRAG,    /* 1DA5AD0 mode 2, drag selection */
     DC_SCREEN_COUNT
 } dc_screen_t;
 
@@ -30,8 +45,8 @@ typedef enum {
 
 /* Options chosen on the Options screen; persist across menu visits. */
 typedef struct {
-    int sound_volume;  /* 0..49 slider position */
-    int music_volume;  /* 0..49 slider position */
+    int sound_volume;  /* 0..50; native attenuation zero precedes slider clamping */
+    int music_volume;  /* 0..50; the Options widget displays at most 49 */
     int stereo;        /* 0: mono */
     int scroll_speed;  /* 0..100 slider position */
     int audio_taunts;
@@ -43,7 +58,9 @@ int dc_options_apply(const dc_options_t *options);
 /* Actions requested from the menus; handled by main.c. */
 typedef enum {
     DC_REQUEST_NONE = 0,
-    DC_REQUEST_PLAY_SCENARIO
+    DC_REQUEST_PLAY_SCENARIO,
+    DC_REQUEST_LANGUAGE_SELECTED,
+    DC_REQUEST_INTRO_FINISHED
 } dc_request_t;
 
 typedef struct {
@@ -69,14 +86,23 @@ typedef struct {
 /* Runs selected upstream smoke tests and reports linked source files, not gameplay coverage. */
 int dc_decomp_run(const char *alldata_path, unsigned max_frames, dc_decomp_stats_t *out_stats);
 
+/* Stores the finished game's summary for DC_SCREEN_ACHIEVEMENTS (23ADC0).
+ * Returns 0 when it holds a valid summary, -1 otherwise (and clears it). */
+int dc_decomp_set_achievements(const ps2_score_summary_t *summary);
+/* 1 while an Achievements summary waits to be shown. */
+int dc_decomp_achievements_ready(void);
+/* 2FC780/2F8EA0/2F9560: Logros, winning epilogue, then originating campaign. */
+dc_screen_t dc_decomp_return_screen(void);
+
 /* Composes every original menu screen and focus state from ALL_DATA.BIN and
  * the ELF tables, checking that navigation reuses the resident resources. */
 int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path);
 
-/* Runs the original PS2 menus (main1, cam, cam1..cam8) rebuilt from the
- * ELF constructors, with campaign scenarios from the ported func_188C20
+/* Runs the original PS2 menus (main1, cam, cam1..cam8) and the bootstrap
+ * language selector/title, with campaign scenarios from the ported func_188C20
  * chain. Returns a dc_request_t (> 0) for Dreamcast-only actions, or -1 on
- * error. Data stay loaded between calls. */
+ * error. Data stay loaded except after language selection or the Konami logo,
+ * when movie playback needs the memory back. */
 int dc_decomp_screen(const char *alldata_path, const char *elf_path,
                      dc_screen_t initial_screen);
 

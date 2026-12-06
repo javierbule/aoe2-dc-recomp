@@ -1,6 +1,7 @@
 #ifndef AOE2DC_PS2_TRIGGERS_H
 #define AOE2DC_PS2_TRIGGERS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct ps2_live_world;
@@ -9,9 +10,24 @@ struct ps2_live_world;
 extern "C" {
 #endif
 
-/* Initializes runtime trigger enable state and objective text from
- * w->session->world->triggers without mutating the source template. */
+enum {
+    PS2_TRIGGER_DISABLED = 0,
+    PS2_TRIGGER_ACTIVE = 1,
+    PS2_TRIGGER_COMPLETED = 2,
+    PS2_TRIGGER_ERROR = 3
+};
+
+/* Initializes native trigger states and elapsed seconds from the scenario
+ * without mutating its template. Failure leaves existing runtime unchanged. */
 int ps2_triggers_init(struct ps2_live_world *w);
+
+/* Original trigger block only, NOT a complete game save.
+ * Save allocates caller-owned bytes; timers use original whole seconds.
+ * Restore requires an identical trigger definition and consumes the entire
+ * block. It replaces only trigger state/time, resets the evaluation fraction,
+ * and leaves the runtime untouched on failure. */
+int ps2_triggers_save(const struct ps2_live_world *w, uint8_t **data, size_t *size);
+int ps2_triggers_restore(struct ps2_live_world *w, const uint8_t *data, size_t size);
 
 /* Releases trigger runtime buffers owned by w. */
 void ps2_triggers_release(struct ps2_live_world *w);

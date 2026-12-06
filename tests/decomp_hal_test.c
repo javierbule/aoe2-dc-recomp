@@ -2,6 +2,8 @@
 #include "../src/decomp_manifest_info.h"
 #include "../src/elf_globals.h"
 #include "../src/ps2_sprite.h"
+#include "../src/ps2_ui.h"
+#include "../src/ps2_multimedia.h"
 #include "../third_party/age-of-empires-2-decomp/include/tribe_app.h"
 #include "../third_party/age-of-empires-2-decomp/include/screen_manager.h"
 
@@ -63,14 +65,66 @@ static void check_live_options(void) {
     assert(dc_options_apply(&changed) == 0);
     assert(memcmp(dc_options_get(), &changed, sizeof changed) == 0);
     changed.music_volume = DC_OPTIONS_VOLUME_POSITIONS;
+    assert(dc_options_apply(&changed) == 0); /* Native new-player attenuation 0. */
+    changed.music_volume = DC_OPTIONS_VOLUME_POSITIONS + 1;
     assert(dc_options_apply(&changed) == -1);
-    assert(dc_options_get()->music_volume == 49);
+    assert(dc_options_get()->music_volume == 50);
     changed.music_volume = 49;
     changed.scroll_speed = DC_OPTIONS_SCROLL_INITIAL + 1;
     assert(dc_options_apply(&changed) == -1);
     assert(dc_options_get()->scroll_speed == DC_OPTIONS_SCROLL_INITIAL);
     assert(dc_options_apply(NULL) == -1);
     assert(dc_options_apply(&original) == 0);
+}
+
+static void check_black_text(const char *elf) {
+    uint16_t pixels[32 * 32];
+    ps2_surface_t surface = {pixels, 32, 32, 32};
+    assert(ps2_ui_load(elf) == 0);
+    memset(pixels, 0xFF, sizeof pixels);
+    ps2_ui_draw_black_text(&surface, 4, 0, 0, "A");
+    /* Original glyph A: ink, 96/128 edge and transparent outline. */
+    assert(pixels[4 * 32 + 7] == 0);
+    assert(pixels[3 * 32 + 6] == 0x39E7);
+    assert(pixels[1 * 32 + 6] == 0xFFFF);
+    for(unsigned i = 0; i < sizeof pixels / sizeof pixels[0]; ++i)
+        pixels[i] = 0x001F;
+    ps2_ui_draw_black_text(&surface, 4, 0, 0, "A");
+    assert(pixels[4 * 32 + 7] == 0);
+    assert(pixels[3 * 32 + 6] == 0x0007);
+    assert(pixels[1 * 32 + 6] == 0x001F);
+    memset(pixels, 0xFF, sizeof pixels);
+    assert(ps2_ui_draw_black_text_box(&surface, 4, 0, 0, 32, 16, "A",
+                                      PS2_ALIGN_LEFT, 0, 0) == 1);
+    assert(pixels[4 * 32 + 7] == 0);
+    assert(pixels[3 * 32 + 6] == 0x39E7);
+    assert(pixels[1 * 32 + 6] == 0xFFFF);
+    memset(pixels, 0xFF, sizeof pixels);
+    assert(ps2_ui_draw_native_text_box(&surface, 4, 0, 0, 32, 16, "A",
+                                       PS2_ALIGN_LEFT, 0x0000F2) == 1);
+    assert(pixels[4 * 32 + 7] == 0xF000);
+    assert(pixels[3 * 32 + 6] == 0xA000);
+    assert(pixels[1 * 32 + 6] == 0x41E7);
+    ps2_ui_unload();
+}
+
+static void check_multimedia_state(void) {
+    ps2_multimedia_event_t events[] = {
+        {.kind = PS2_MULT_TEXT, .start = 100, .duration = 5000},
+        {.kind = PS2_MULT_TEXT, .start = 500, .duration = 2000},
+        {.kind = PS2_MULT_SOUND, .start = 0}
+    };
+    ps2_multimedia_t scene = {.events = events, .count = 3, .end = 6000};
+    assert(ps2_multimedia_update(&scene, 99) == 0);
+    assert(!ps2_multimedia_visible(&events[0]));
+    assert(ps2_multimedia_update(&scene, 100) == 0);
+    assert(ps2_multimedia_visible(&events[0]) && events[0].fade == 0);
+    ps2_multimedia_presented(&events[0]);
+    assert(ps2_multimedia_update(&scene, 140) == 0 && events[0].fade == 11);
+    assert(ps2_multimedia_advance(&scene, 1099) == 1099);
+    assert(ps2_multimedia_advance(&scene, 1500) == 2500);
+    assert(ps2_multimedia_update(&scene, 6000) == 0);
+    assert(ps2_multimedia_update(&scene, 6001) == 1);
 }
 
 int main(int argc, char **argv) {
@@ -84,6 +138,8 @@ int main(int argc, char **argv) {
     check_original_random();
     check_unported_entry_points();
     check_live_options();
+    check_black_text(argv[2]);
+    check_multimedia_state();
     assert(dc_decomp_verify_screens(argv[1], argv[2]) == 0);
     rc = dc_decomp_run(argv[1], 10u, &st);
     if (rc != 0)

@@ -23,5 +23,7 @@ int ps2_campaign_progress_decode(const uint8_t *data, size_t data_size,
                                  ps2_campaign_progress_t *progress);
 int ps2_campaign_progress_generation_is_newer(uint32_t candidate,
                                                uint32_t current);
+/* Shared save-block CRC-32 (IEEE, initialized and finalized with all bits set). */
+uint32_t ps2_save_crc32(const uint8_t *data, size_t size);
 
 #endif

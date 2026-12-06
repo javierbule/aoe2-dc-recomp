@@ -19,6 +19,10 @@ enum {
 
 uint32_t input_held(void);
 uint32_t input_pressed(void);
+/* Text editors consume physical keyboard events separately from controller
+ * buttons, so Z/X/Space/Backspace remain characters rather than menu actions. */
+uint32_t input_controller_pressed(void);
+void input_sync(void);
 uint32_t game_hotkeys_held(void);
 uint32_t game_hotkeys_pressed(void);
 /* Main analog stick (-128..127); returns 0 when no controller is attached. */

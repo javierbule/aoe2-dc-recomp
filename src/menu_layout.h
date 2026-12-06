@@ -69,7 +69,8 @@ typedef enum {
     PS2_MENU_APPLY_SETTINGS,
     PS2_MENU_CANCEL_SETTINGS,
     PS2_MENU_START_GAME,
-    PS2_MENU_REQUEST
+    PS2_MENU_REQUEST,
+    PS2_MENU_PLAYER /* MAIN_PLAYER row handled by the original profile flow */
 } ps2_menu_action_t;
 /* *request receives a dc_request_t for PS2_MENU_REQUEST. */
 ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *request);
@@ -83,5 +84,13 @@ int ps2_menu_hit(dc_screen_t screen, int x, int y);
 typedef enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT } menu_direction_t;
 /* Nearest item in a direction; returns current if there is none. */
 int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction);
+
+/* Control Instructions pages: Dreamcast controls of 1DA2FF0 (A, B, X, Y, R,
+ * START, Directional buttons, Analog stick, L) and 1DA1F30 tabs (stick, A, B),
+ * each followed by Back. */
+#define PS2_INSTR_PAD_CONTROLS 9
+#define PS2_INSTR_MOUSE_TABS 3
+/* Dreamcast text DC_INSTR_* (dc_instructions_text.h) in the UI language. */
+const char *ps2_menu_instruction_text(int key);
 
 #endif

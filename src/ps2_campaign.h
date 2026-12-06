@@ -78,6 +78,9 @@ int ps2_func_226BF0(int fd);
 int ps2_func_226D90(int fd, void *buf, uint32_t n);
 /* DC glue: read position of a memory slot, or -1. */
 int ps2_memfile_tell(int slot);
+/* Borrow unread bytes from an uncompressed slot until it is closed.
+ * Returns 0 on success, -1 for an invalid slot or decompressor stream. */
+int ps2_memfile_view(int slot, const uint8_t **data, size_t *size);
 /* Staging area at 0x1E98000, for tests. */
 const uint8_t *ps2_campaign_staging(void);
 
@@ -134,9 +137,11 @@ typedef struct {
     const ps2_los_tables_t *los_tables;
     unsigned civilization_count, unit_count;
     int32_t campaign_resource;
+    int all_techs; /* original application+11FD: skip civ tech-tree restrictions */
     int scenario_index;
     char version[5];
     ps2_object_task_bank_t *commands;
+    int player_setup_pending; /* non-identity resources lack live app/trigger setup */
 } ps2_campaign_session_t;
 
 /* DC resource lifetime, NOT a world/player/object constructor or game loop.
@@ -158,6 +163,15 @@ ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
                                                   int index,
                                                   const ps2_los_tables_t *los_tables,
                                                   char *msg, size_t msg_size);
+/* Explicit target-world-player -> scenario-player permutation passed to
+ * 332450. All nine positions must be unique/in-range and Gaia must remain0.
+ * NULL retains the existing identity path. Resources/civilizations follow
+ * their source scenario slots. Compact/duplicate maps and application/trigger
+ * setup are not supplied by this resource loader. Non-identity sessions are
+ * marked player_setup_pending and cannot be launched as a live world yet. */
+ps2_campaign_session_t *ps2_campaign_session_load_mapped(
+    ps2_campaign_record_t *rec, int index, const ps2_los_tables_t *los_tables,
+    const int32_t player_slot[PS2_SCN_MAX_PLAYERS], char *msg, size_t msg_size);
 void ps2_campaign_session_release(ps2_campaign_session_t *session);
 
 #endif

@@ -30,7 +30,7 @@ static uint32_t get_u32le(const uint8_t *data) {
            ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
-static uint32_t progress_crc32(const uint8_t *data, size_t size) {
+uint32_t ps2_save_crc32(const uint8_t *data, size_t size) {
     uint32_t crc = UINT32_MAX;
     size_t i;
     for(i = 0; i < size; ++i) {
@@ -79,7 +79,7 @@ int ps2_campaign_progress_encode(const ps2_campaign_progress_t *progress,
                PS2_CAMPAIGN_MAX_STATUS);
     }
     put_u32le(out + PROGRESS_CRC_OFFSET,
-              progress_crc32(out, PROGRESS_CRC_OFFSET));
+              ps2_save_crc32(out, PROGRESS_CRC_OFFSET));
     return 0;
 }
 
@@ -92,7 +92,7 @@ int ps2_campaign_progress_decode(const uint8_t *data, size_t data_size,
        memcmp(data, "A2DC", 4) != 0 || get_u16le(data + 4) != 1 ||
        get_u16le(data + 6) != PS2_CAMPAIGN_PROGRESS_SIZE ||
        get_u32le(data + PROGRESS_CRC_OFFSET) !=
-           progress_crc32(data, PROGRESS_CRC_OFFSET))
+           ps2_save_crc32(data, PROGRESS_CRC_OFFSET))
         return -1;
     parsed.generation = get_u32le(data + 8);
     for(campaign = 0; campaign < PS2_CAMPAIGN_COUNT; ++campaign) {

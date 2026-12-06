@@ -51,4 +51,40 @@ if [ "$actual_audio" != "$expected_audio" ]; then
     exit 1
 fi
 mv "$audio_temporary" "$destination/DATA.CAT"
+mkdir -p "$destination/LANG"
+for entry in \
+    'SLES_502.82 BOOT 2f5139c1cb45c6b22b93e0c32bbea8e94a7b4a5f' \
+    'FR/AGE2_PS2.ELF FR 0aaf8461cb8ec79cf3cb960e8fe17e297abc6528' \
+    'GR/AGE2_PS2.ELF GR 139a21467fa0f2bdc245ef3c205670f1e774eb32' \
+    'IT/AGE2_PS2.ELF IT 6cb85763b37a0f157fab2421c3a78419b1f3a910' \
+    'SP/AGE2_PS2.ELF SP c4c83c05f3eb82e2ef7a4f3078a31484e60965a0'
+do
+    set -- $entry
+    temporary="$destination/LANG/$2.ELF.tmp"
+    7z x -so "$iso" "$1" > "$temporary"
+    actual=$(shasum -a 1 "$temporary" | cut -d ' ' -f 1)
+    if [ "$actual" != "$3" ]; then
+        echo "Recurso de idioma distinto de SLES-50282: $1 (SHA-1: $actual)." >&2
+        exit 1
+    fi
+    mv "$temporary" "$destination/LANG/$2.ELF"
+done
+cp "$destination/AGE2.ELF" "$destination/LANG/EN.ELF"
+for entry in \
+    'EN 9e50c22f488e3ebfd84d69d1a4f56c0b4694c6e2' \
+    'FR 1a560010d5f0aa57a1380794acb7910a10b57980' \
+    'GR f7c9c3cfb6178956101488e77ac90f23e6f5fc02' \
+    'IT 7aae4ad44874c4ed0a7aea318fb34548dd7395db' \
+    'SP 2ae3a3f4b084b18d5ad60d154f41e04f78fa24e3'
+do
+    set -- $entry
+    temporary="$destination/LANG/$1-MULT.BIN.tmp"
+    7z x -so "$iso" "$1/MULTIMCD.BIN" > "$temporary"
+    actual=$(shasum -a 1 "$temporary" | cut -d ' ' -f 1)
+    if [ "$actual" != "$2" ]; then
+        echo "MULTIMCD distinto de SLES-50282: $1 (SHA-1: $actual)." >&2
+        exit 1
+    fi
+    mv "$temporary" "$destination/LANG/$1-MULT.BIN"
+done
 echo "ELF, recursos y catalogo de audio verificados en $destination/"

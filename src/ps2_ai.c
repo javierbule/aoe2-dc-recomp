@@ -788,8 +788,9 @@ static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
 
 static void pick_script_name(const ps2_live_world_t *w, int player,
                              const ai_archive_view_t *arc, char *out, size_t cap) {
-    static const char *const camp_names[5] = { "joan", "saladin", "mongols", "barbarossa", "wallace" };
-    int camp_idx = -1;
+    const ps2_scn_world_t *scenario;
+    const char *name = NULL;
+    size_t len;
     uint32_t s, e;
     out[0] = '\0';
     if(w == NULL || w->session == NULL || player < 2 || player >= PS2_SCN_MAX_PLAYERS)
@@ -798,14 +799,37 @@ static void pick_script_name(const ps2_live_world_t *w, int player,
         snprintf(out, cap, "ai_petersen_rules");
         return;
     }
-    if(w->session->campaign_resource >= 7 && w->session->campaign_resource <= 11)
-        camp_idx = w->session->campaign_resource - 7;
-    if(camp_idx >= 0) {
-        snprintf(out, cap, "%s-scn%d_player_%d",
-                 camp_names[camp_idx], w->session->scenario_index + 1, player);
-        if(archive_find_script(arc, out, &s, &e) == 0)
-            return;
+    scenario = w->session->world;
+    if(scenario == NULL) {
+        fprintf(stderr, "ps2 ai: missing campaign scenario for player %d\n", player);
+        return;
+    }
+    /* 332450 passes 23A280(source - 1) to the mapped player's script loader. */
+    for(int source = 1; source < PS2_SCN_MAX_PLAYERS; ++source) {
+        if(scenario->player_map[source] == player) {
+            name = scenario->scenario.personality_name[source - 1];
+            break;
+        }
+    }
+    if(name == NULL) {
+        fprintf(stderr, "ps2 ai: missing campaign AI source for player %d\n", player);
+        return;
+    }
+    if(name[0] == '\0')
+        return;
+    len = strlen(name);
+    if(len >= cap) {
+        fprintf(stderr, "ps2 ai: campaign script name exceeds %zu bytes\n", cap - 1);
+        return;
+    }
+    /* 21A3F0 lowercases names before searching the tokenized archive. */
+    for(size_t i = 0; i < len; ++i)
+        out[i] = (char)tolower((unsigned char)name[i]);
+    out[len] = '\0';
+    if(archive_find_script(arc, out, &s, &e) != 0) {
+        fprintf(stderr, "ps2 ai: missing campaign script '%s' for player %d\n", name, player);
         out[0] = '\0';
+        return;
     }
 }
 
@@ -827,6 +851,8 @@ ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
     if(ai == NULL)
         return NULL;
     ai->player_index = player;
+    for(int i = 0; i < 10; ++i)
+        ai->native_production_buildings[i] = -1;
     snprintf(ai->script_name, sizeof ai->script_name, "%s", sname);
     ai->sn[SN_FOOD_PCT] = 50;
     ai->sn[SN_WOOD_PCT] = 35;
@@ -861,6 +887,52 @@ void ps2_ai_release(ps2_ai_player_t *ai) {
     free(ai->nodes);
     free(ai->actions);
     free(ai);
+}
+
+int ps2_func_2A6750(int16_t master_id) {
+    switch(master_id) {
+    case 109: return 9;
+    case 101: return 8;
+    case 49: return 7;
+    case 84: return 6;
+    case 45: return 5;
+    case 104: return 4;
+    case 82: return 3;
+    case 12: return 2;
+    case 87: return 1;
+    default: return 0;
+    }
+}
+
+int ps2_func_2A6840(ps2_ai_player_t *self, const ps2_object_t *building) {
+    if(self == NULL || building == NULL || building->master == NULL) {
+        fprintf(stderr, "ps2 ai: invalid func_2A6840 AI/building/master binding\n");
+        return -1;
+    }
+    self->native_production_buildings[ps2_func_2A6750(building->master->id)] = building->id;
+    return 1;
+}
+
+int ps2_func_2A6890(const ps2_ai_player_t *self,
+                   const ps2_object_registry_t *registry, int32_t category,
+                   ps2_object_t **out) {
+    int32_t id;
+    if(self == NULL || out == NULL || category < 0 || category >= 10) {
+        fprintf(stderr, "ps2 ai: invalid func_2A6890 cache/category/output binding\n");
+        return -1;
+    }
+    id = self->native_production_buildings[category];
+    if(id == -1) {
+        *out = NULL;
+        return 0;
+    }
+    if(id >= 0 && (registry == NULL || registry->capacity <= 0 ||
+                  registry->capacity > PS2_OBJECT_REGISTRY_CAPACITY)) {
+        fprintf(stderr, "ps2 ai: invalid func_2A6890 registry binding\n");
+        return -1;
+    }
+    *out = ps2_func_332E60(registry, id);
+    return *out != NULL;
 }
 
 static int cmp_i32(int32_t lhs, uint8_t cmp, int32_t rhs) {
@@ -1089,7 +1161,9 @@ static int find_build_site(const ps2_live_world_t *w, int p, int16_t mid,
 
 static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
     ps2_object_list_t *pl = &w->players[ai->player_index].objects;
-    ps2_object_list_t *gaia = &w->players[0].objects;
+    /* 263A30 registers live type10 resources in gaia's flag1 list. */
+    ps2_object_list_t *gaia_lists[2] = {&w->players[0].objects,
+                                        &w->players[0].flag1_objects};
     int p = ai->player_index;
     int want_food = ai->sn[SN_FOOD_PCT];
     int want_wood = ai->sn[SN_WOOD_PCT];
@@ -1119,8 +1193,9 @@ static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
             else if(mod < want_food + want_wood + want_gold) wants_kind = 3;
             else wants_kind = 2;
         }
-        for(j = 0; j < gaia->count; ++j) {
-            ps2_object_t *g = gaia->items[j];
+        for(int k = 0; k < 2; ++k)
+        for(j = 0; j < gaia_lists[k]->count; ++j) {
+            ps2_object_t *g = gaia_lists[k]->items[j];
             int match = 0;
             float d2;
             if(g == NULL || g->state != 2 || g->master == NULL || g->hitpoints <= 0.0f)
@@ -1162,7 +1237,8 @@ static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
         for(i = 0; i < el->count; ++i) {
             ps2_object_t *e = el->items[i];
             if(e != NULL && e->state <= 2 && e->master != NULL &&
-               e->master->type >= GENIE_UNIT_FLAG) {
+               (e->master->type == GENIE_UNIT_CREATABLE ||
+                e->master->type == GENIE_UNIT_BUILDING)) {
                 target = e;
                 tx = e->x;
                 ty = e->y;
@@ -1176,7 +1252,7 @@ static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
     for(i = 0; i < w->players[p].objects.count; ++i) {
         ps2_object_t *u = w->players[p].objects.items[i];
         if(u == NULL || u->state != 2 || u->master == NULL || u->fCC == NULL ||
-           u->master->type == GENIE_UNIT_BUILDING || u->master->unit_class == 4 ||
+           u->master->type != GENIE_UNIT_CREATABLE || u->master->unit_class == 4 ||
            u->master->speed <= 0.0f)
             continue;
         if(u->f14C != NULL && u->f14C->head != NULL)

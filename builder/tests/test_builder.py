@@ -1,15 +1,18 @@
 import io
+import hashlib
 import os
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from aoe2dc_builder.cdi import SECTOR, write_cdi  # noqa: E402
 from aoe2dc_builder.iso9660 import IsoImage  # noqa: E402
-from aoe2dc_builder.ps2disc import DiscError, PS2Disc  # noqa: E402
+from aoe2dc_builder.ps2disc import DiscError, PS2Disc, REQUIRED  # noqa: E402
+from aoe2dc_builder import pipeline  # noqa: E402
 from aoe2dc_builder.pss import PssError, extract_audio  # noqa: E402
 
 
@@ -45,6 +48,55 @@ class BuilderTest(unittest.TestCase):
         make_ps2_iso(self.path('game.iso'), 'SLUS_200.90')
         with PS2Disc(self.path('game.iso')) as disc, self.assertRaisesRegex(DiscError, 'NTSC-U'):
             disc.check_supported()
+
+    def test_extracts_and_packages_original_language_files(self):
+        source = self.path('languages.iso')
+        files = {name: name.encode() + bytes(32) for name in REQUIRED}
+        files['SYSTEM.CNF'] = b'BOOT2 = cdrom0:\\SLES_502.82;1\r\n'
+        required = {name: (target, hashlib.sha1(files[name]).hexdigest())
+                    for name, (target, _) in REQUIRED.items()}
+        with open(source, 'wb') as out:
+            out.write(b''.join(IsoImage(files, b'', base_lba=0, timestamp=0).chunks()))
+        with patch('aoe2dc_builder.ps2disc.REQUIRED', required):
+            with PS2Disc(source) as disc:
+                progress = []
+                disc.extract_verified(self.path('extracted'), progress.append)
+            self.assertEqual(progress, [target for target, _ in required.values()])
+            for name, (target, _) in required.items():
+                with open(self.path('extracted/' + target), 'rb') as extracted:
+                    self.assertEqual(extracted.read(), files[name])
+            payload = self.path('payload')
+            os.makedirs(payload)
+            for name in pipeline.PAYLOAD_FILES:
+                with open(os.path.join(payload, name), 'wb') as out:
+                    out.write(b'fixture')
+            fractions = []
+            packaged_overlays = {}
+            with patch.object(pipeline, 'export_cursors', return_value=(b'one', b'all')), \
+                    patch.object(pipeline, 'IsoImage') as image, \
+                    patch.object(pipeline, 'write_cdi'):
+                def capture_overlays(entries, *_args, **_kwargs):
+                    for target, path in entries.items():
+                        if target.endswith('-MULT.BIN'):
+                            with open(path, 'rb') as overlay:
+                                packaged_overlays[target] = overlay.read()
+                    return image.return_value
+                image.side_effect = capture_overlays
+                image.return_value.total_sectors = 1
+                pipeline.build(source, self.path('synthetic-output'), payload,
+                               intros=False, log=lambda _: None, progress=fractions.append)
+            packaged = image.call_args.args[0]
+            for language in ('BOOT', 'EN', 'FR', 'GR', 'IT', 'SP'):
+                self.assertIn('LANG/%s.ELF' % language, packaged)
+            self.assertEqual(packaged['LANG/EN.ELF'], packaged['AGE2.ELF'])
+            for language in ('EN', 'FR', 'GR', 'IT', 'SP'):
+                target = 'LANG/%s-MULT.BIN' % language
+                self.assertIn(target, packaged)
+                self.assertEqual(packaged_overlays[target],
+                                 files['%s/MULTIMCD.BIN' % language])
+            self.assertEqual(fractions[len(required) - 1], 0.25)
+            self.assertEqual(fractions, sorted(fractions))
+            self.assertEqual(fractions[-1], 1.0)
 
     def test_session_offset_is_applied_to_every_lba(self):
         image = IsoImage({'1ST_READ.BIN': b'x' * 3000, 'UI/A.BIN': b'y'}, b'SEGA', base_lba=11702)

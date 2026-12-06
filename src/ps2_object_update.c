@@ -690,11 +690,16 @@ int ps2_func_26D010(ps2_object_t *self, const ps2_object_update_view_t *view) {
                 if(building_update_sprite_construction(self, view) < 0)
                     return -1;
             } else if(master->id == 0x32) {
+                ps2_building_terrain_view_t painting;
                 uint8_t terrain = (uint8_t)ps2_func_1233E0(
                     (3.0f * self->construction) / (float)master->build_time);
                 if(terrain >= 3u)
                     terrain = 2u;
-                if(ps2_func_270A20(self, view->building_terrain,
+                if(view->building_terrain == NULL)
+                    return update_error("missing farm construction terrain view");
+                painting = *view->building_terrain;
+                painting.deferred = &self->f15A;
+                if(ps2_func_270A20(self, &painting,
                                    (uint8_t)(terrain + 29u)) < 0)
                     return -1;
             } else if(self->graphic != NULL) {
@@ -770,10 +775,12 @@ int ps2_object_update_registry_tick(ps2_object_registry_t *registry,
                                                  ps2_func_367CD0(object, view);
         if(status < 0)
             return -1;
-        if(object->pool_type == 0x3C && status == 1 && object->state == 8) {
-            if(view->retire_projectile == NULL)
-                return update_error("missing projectile retirement binding");
-            if(view->retire_projectile(object) < 0)
+        /* 1EBFD0 hands every object whose update returns nonzero to 367470;
+         * the live binding retires finished (state 8) objects of any pool. */
+        if(status == 1 && object->state == 8) {
+            if(view->retire_object == NULL)
+                return update_error("missing object retirement binding");
+            if(view->retire_object(object) < 0)
                 return -1;
         }
     }
@@ -1072,7 +1079,8 @@ int ps2_func_2660C0(ps2_object_t *self, const ps2_object_update_view_t *view) {
         if(owner == NULL || owner->vtable == NULL || owner->vtable->add == NULL)
             return update_error("missing func_2660C0 owner vt+110");
         index = owner->vtable->add(owner, self, 1, (uint8_t)ps2_func_26AD20(self, 4));
-        if(index < 0)
+        if(index < 0 && !ps2_object_player_add_skipped(owner, index, 1,
+                (uint8_t)ps2_func_26AD20(self, 4)))
             return -1;
         self->player_index = (int16_t)index;
         return 0;

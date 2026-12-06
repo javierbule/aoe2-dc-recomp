@@ -26,6 +26,19 @@ for input in build/aoe2dc.elf build/disc/AGE2.ELF build/disc/ALL_DATA.BIN build/
     }
 done
 
+for language in BOOT EN FR GR IT SP; do
+    [ -f "build/disc/LANG/$language.ELF" ] || {
+        echo "ERROR: falta LANG/$language.ELF. Ejecuta scripts/prepare-disc.sh primero." >&2
+        exit 1
+    }
+done
+for language in EN FR GR IT SP; do
+    [ -f "build/disc/LANG/$language-MULT.BIN" ] || {
+        echo "ERROR: falta LANG/$language-MULT.BIN. Ejecuta scripts/prepare-disc.sh primero." >&2
+        exit 1
+    }
+done
+
 mkdir -p build/cd_root
 "$OBJCOPY" -R .stack -O binary build/aoe2dc.elf build/aoe2dc.bin
 "$SCRAMBLE" build/aoe2dc.bin build/cd_root/1ST_READ.BIN
@@ -47,6 +60,13 @@ mv "$temporary/IP.BIN" build/IP.BIN
 cp build/disc/AGE2.ELF build/cd_root/AGE2.ELF
 cp build/disc/ALL_DATA.BIN build/cd_root/ALL_DATA.BIN
 cp build/disc/DATA.CAT build/cd_root/DATA.CAT
+mkdir -p build/cd_root/LANG
+for language in BOOT EN FR GR IT SP; do
+    cp "build/disc/LANG/$language.ELF" "build/cd_root/LANG/$language.ELF"
+done
+for language in EN FR GR IT SP; do
+    cp "build/disc/LANG/$language-MULT.BIN" "build/cd_root/LANG/$language-MULT.BIN"
+done
 mkdir -p build/cd_root/MEDIA
 cp build/disc/MEDIA/MSLOGO.MPG build/disc/MEDIA/ESLOGO.MPG build/disc/MEDIA/AGE2.MPG build/cd_root/MEDIA/
 mkdir -p build/cd_root/UI

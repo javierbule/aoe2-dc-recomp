@@ -47,6 +47,7 @@ typedef struct {
 
 typedef struct {
   int16_t x, y;
+  int16_t direction; /* serialized delta+12, native original delta+2 */
 } ps2_graphic_delta_offset_t;
 
 struct ps2_graphic {
@@ -59,6 +60,7 @@ struct ps2_graphic {
   const ps2_graphic_delta_offset_t *delta_offsets;
   size_t delta_capacity;
   int16_t sound_id;     /* raw serialized id, not a loaded sound */
+  int16_t id;           /* original graphic+0x34, serialized identity */
   int32_t slp_id;       /* DRS graphics archive id */
   uint8_t angle_sounds; /* graphic+0x38 */
   const ps2_graphic_angle_sound_t *sounds;
@@ -68,6 +70,24 @@ struct ps2_graphic {
 typedef struct {
   int32_t index, mirror;
 } ps2_graphic_frame_t;
+
+typedef struct {
+  int (*draw_frame)(void *context, const ps2_graphic_t *graphic,
+                    int32_t direction, int32_t frame, int32_t x, int32_t y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    uint8_t minimum_layer);
+  void *context;
+} ps2_graphic_draw_view_t;
+
+/* Original composite submission to 2622D0: table order, signed heading
+ * filters/remapping and two layer-dependent anchors. No implicit root,
+ * recursion, modulo heading or frame normalization. Returns the original
+ * visited-record count (including filtered records), or diagnosed -1.
+ * The two opaque arguments are forwarded, not interpreted here. */
+int ps2_func_262570(const ps2_graphic_t *self, int32_t direction, int32_t frame,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    uint32_t minimum_layer, const ps2_graphic_draw_view_t *view);
 
 typedef struct ps2_graphic_table ps2_graphic_table_t;
 /* Owned, stable-address metadata from reader 261920 and binding 261E20.
@@ -148,6 +168,17 @@ typedef struct ps2_sprite_creation_view {
   const ps2_graphic_sound_view_t *sounds;
 } ps2_sprite_creation_view_t;
 
+typedef struct {
+  const ps2_graphic_draw_view_t *graphics;
+  const ps2_graphic_sound_view_t *sounds;
+  int32_t queue_mask; /* original gp-73CC, nonzero suppresses animation sound */
+  int preserve_pending_sound; /* read-only sprite queries, not a draw */
+  /* owner+8->player: player+B98->world+98 versus player+BA0 */
+  int (*owner_view)(void *context, const struct ps2_object *owner,
+                     int16_t *world_player, int32_t *owner_player);
+  void *context;
+} ps2_sprite_draw_view_t;
+
 /* Original list initializer: head=NULL, borrowed owner, native methods
  * provided by this module instead of a stored PS2 vtable pointer.
  * Returns self, or NULL with diagnostics for a missing list. */
@@ -179,6 +210,31 @@ int ps2_func_183240(ps2_sprite_t *self, const ps2_graphic_t *graphic,
                     int32_t direction, const struct ps2_object *owner,
                     int play_sound, const ps2_graphic_sound_view_t *sounds);
 int ps2_func_183390(ps2_sprite_t *self, int32_t x, int32_t y);
+/* Original static/animated drawing. Primary anchors include the sprite's
+ * short offsets; alternate anchors do not. Heading is signed low16 for
+ * drawing but unmodified for sound. f0A requires the actual owner view,
+ * and NULL owner hides a flagged sprite. Animation sound clears f19 even
+ * when hidden/fog-suppressed, but not when graphic is NULL.
+ * 1/-1 with diagnostics; earlier draw/sound side effects survive errors. */
+int ps2_func_183460(const ps2_sprite_t *self, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const struct ps2_object *owner,
+                    const ps2_sprite_draw_view_t *view);
+int ps2_func_183CC0(ps2_animated_sprite_t *self, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const struct ps2_object *owner,
+                    const ps2_sprite_draw_view_t *view);
+/* Original list drawing: low16 anchors, static/animated dispatch and flag2
+ * suppression of subsequent equal-order nodes, even after a hidden draw.
+ * Empty lists need no pool/backend. Visited nodes must belong to the pool.
+ * Animated nodes reference a real animated sprite base. 1/-1. */
+int ps2_func_1829F0(const ps2_sprite_list_t *self,
+                    const ps2_sprite_node_pool_t *pool, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const ps2_sprite_draw_view_t *view);
 
 /* Complete field/control update, not drawing or sound dispatch. A sprite
  * without a graphic or with f1B == 0 only clears f19/f1A, as original.
@@ -363,6 +419,33 @@ int ps2_func_261340(ps2_effect_manager_t *self, ps2_effect_t *effect);
  * No drawing, effect emission, real-time clock or audio is supplied here. */
 int ps2_func_260FD0(ps2_effect_manager_t *self, ps2_effect_t *effect, float x,
                     float y, float z);
+/* Original visibility setter; NULL is a no-op. Nonzero clears flag10. */
+int ps2_func_261000(ps2_effect_t *effect, int32_t visible);
+
+typedef struct {
+  int (*begin)(void *context, int32_t mode); /* original 17DCA0 */
+  int32_t *screen_y_state;                  /* shared original gp-73C8 */
+  /* Original 262570 submission: both anchor pairs are x/y, palette and
+   * flags are zero, and the caller's opaque t0 word is forwarded unchanged.
+   * Callbacks return nonnegative on completion or diagnosed -1. */
+  int (*draw_graphic)(void *context, const ps2_graphic_t *graphic,
+                      int32_t direction, int32_t frame, int32_t x, int32_t y,
+                      uint32_t draw_argument);
+  void *context;
+  int (*clock)(void *context, int32_t *timestamp); /* original 2261C0 */
+  void *clock_context;
+} ps2_effect_draw_view_t;
+
+/* Complete original per-tile effect submission, not a rasterizer. Traverses
+ * tile_next, preserves visibility/hidden gates, signed frame selection,
+ * unsigned clock subtraction/division and explicit flag1 looping.
+ * Head and visited links must belong to this manager's live chunks.
+ * Empty/hidden chains need no drawing backend. Status1/-1; earlier callback
+ * effects and screen_y_state writes survive errors. No default clock/backend. */
+int ps2_func_261040(const ps2_effect_manager_t *self,
+                    const ps2_effect_t *head, int32_t origin_x, int32_t origin_y,
+                    uint32_t draw_argument, uint32_t visibility,
+                    const ps2_effect_draw_view_t *view);
 int ps2_func_260ED0(ps2_effect_manager_t *self, ps2_effect_t *effect);
 int ps2_func_2611E0(ps2_effect_manager_t *self);
 int ps2_func_2612C0(ps2_effect_manager_t *self);

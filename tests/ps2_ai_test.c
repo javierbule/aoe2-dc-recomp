@@ -6,6 +6,8 @@
 
 #include "ps2_ai.h"
 #include "ps2_campaign.h"
+#include "ps2_campaign_progress.h"
+#include "ps2_live_ai_save.h"
 #include "ps2_live_world.h"
 #include "ps2_object.h"
 #include "ps2_visibility.h"
@@ -27,6 +29,68 @@ static int file_reader(void *ctx, uint32_t lba, uint32_t count, void *dst) {
 static uint32_t read_u32_le(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void write_u32_le(uint8_t *p, uint32_t value) {
+    for(unsigned b = 0; b < 4; ++b)
+        p[b] = (uint8_t)(value >> (8 * b));
+}
+
+static void check_native_production_cache(ps2_live_world_t *w) {
+    ps2_ai_player_t *ai = w->ai_players[2];
+    int32_t before[10];
+    const int16_t masters[] = {87, 12, 82, 104, 45, 84, 49, 101, 109};
+    ps2_object_master_t master = {.type = GENIE_UNIT_BUILDING};
+    ps2_object_t building = {.master = &master};
+    ps2_object_t *found = &building;
+    assert(ai != NULL);
+    memcpy(before, ai->native_production_buildings, sizeof before);
+    for(int i = 0; i < 10; ++i)
+        assert(before[i] == -1);
+    assert(ps2_func_2A6890(ai, NULL, 9, &found) == 0 && found == NULL);
+    for(int i = 0; i < 9; ++i) {
+        master.id = masters[i];
+        building.id = 1000 + i;
+        assert(ps2_func_2A6840(ai, &building) == 1 &&
+               ai->native_production_buildings[i + 1] == building.id &&
+               ai->native_production_buildings[0] == -1);
+    }
+    master.id = 109;
+    building.id = 1;
+    assert(ps2_func_2A6840(ai, &building) == 1 &&
+           ai->native_production_buildings[9] == 1);
+    master.id = 621;
+    building.id = -32767;
+    assert(ps2_func_2A6840(ai, &building) == 1 &&
+           ai->native_production_buildings[0] == -32767);
+    master.id = 73;
+    building.id = -1;
+    assert(ps2_func_2A6840(ai, &building) == 1 &&
+           ai->native_production_buildings[0] == -1);
+    building.master = NULL;
+    assert(ps2_func_2A6840(ai, &building) == -1 &&
+           ai->native_production_buildings[9] == 1 &&
+           ps2_func_2A6840(NULL, &building) == -1);
+    ps2_object_t *actual = NULL;
+    for(int i = 0; i < w->registry.capacity; ++i)
+        if(w->registry.objects[i] != NULL &&
+           w->registry.objects[i]->master->type == GENIE_UNIT_BUILDING) {
+            actual = w->registry.objects[i];
+            break;
+        }
+    assert(actual != NULL && ps2_func_2A6840(ai, actual) == 1);
+    int category = ps2_func_2A6750(actual->master->id);
+    assert(ps2_func_2A6890(ai, &w->registry, category, &found) == 1 && found == actual);
+    int32_t capacity = w->registry.capacity;
+    w->registry.capacity = 0;
+    assert(ps2_func_2A6890(ai, &w->registry, category, &found) == -1 && found == actual);
+    w->registry.capacity = capacity;
+    assert(ps2_func_2A6890(ai, &w->registry, 10, &found) == -1 && found == actual);
+    ai->native_production_buildings[category] = capacity;
+    assert(ps2_func_2A6890(ai, &w->registry, category, &found) == 0 && found == NULL);
+    ai->native_production_buildings[category] = -32767;
+    assert(ps2_func_2A6890(ai, NULL, category, &found) == 0 && found == NULL);
+    memcpy(ai->native_production_buildings, before, sizeof before);
 }
 
 static ps2_los_tables_t *load_los_tables(FILE *elf) {
@@ -71,6 +135,126 @@ static int load_resource_table(FILE *elf, ps2_resource_t *out, unsigned max_cnt)
     fseek(elf, (long)off, SEEK_SET);
     assert(fread(out, sizeof(ps2_resource_t), max_cnt, elf) == max_cnt);
     return 0;
+}
+
+static void check_ai_save(ps2_live_world_t *w) {
+    ps2_ai_player_t *ai = w->ai_players[2];
+    uint8_t *baseline = NULL, *saved = NULL, *disk;
+    size_t baseline_size, size;
+    uint16_t node_root;
+    FILE *file;
+
+    assert(ai != NULL);
+    assert(ps2_live_ai_save(w, &baseline, &baseline_size) == 0);
+    ai->rules[0].disabled = 1u;
+    ai->goals[3] = 1234;
+    ai->sn[7] = -55;
+    ai->timer_enabled[5] = 1u;
+    ai->timer_trigger_ms[5] = 6000u;
+    ai->last_rand = 42;
+    ai->econ_accum_ms = 1999u;
+    ai->native_production_buildings[0] = 99;
+    ai->native_production_buildings[9] = -32767;
+    assert(ps2_live_ai_save(w, &saved, &size) == 0);
+    assert(size == baseline_size && memcmp(saved, "A2AI", 4) == 0);
+    file = tmpfile();
+    assert(file != NULL && fwrite(saved, 1, size, file) == size);
+    assert(fflush(file) == 0 && fseek(file, 0, SEEK_SET) == 0);
+    disk = malloc(size + 1);
+    assert(disk != NULL && fread(disk, 1, size, file) == size);
+    assert(fgetc(file) == EOF && fclose(file) == 0);
+
+    ai->rules[0].disabled = 0u;
+    ai->goals[3] = 0;
+    ai->sn[7] = 0;
+    ai->timer_enabled[5] = 0u;
+    ai->timer_trigger_ms[5] = 0u;
+    ai->last_rand = 0;
+    ai->econ_accum_ms = 0u;
+    ai->native_production_buildings[0] = -1;
+    ai->native_production_buildings[9] = -1;
+    assert(ps2_live_ai_restore(w, disk, size) == 0);
+    assert(ai->rules[0].disabled == 1u && ai->goals[3] == 1234 &&
+           ai->sn[7] == -55 && ai->timer_enabled[5] == 1u &&
+           ai->timer_trigger_ms[5] == 6000u && ai->last_rand == 42 &&
+           ai->econ_accum_ms == 1999u &&
+           ai->native_production_buildings[0] == 99 &&
+           ai->native_production_buildings[9] == -32767);
+
+    {
+        uint8_t *legacy = malloc(size);
+        size_t from = 28, to = 28, cache_offset = 0;
+        assert(legacy != NULL);
+        memcpy(legacy, saved, 28);
+        write_u32_le(legacy + 4, 1);
+        for(uint32_t p = 0; p < read_u32_le(saved + 24); ++p) {
+            legacy[to++] = saved[from++];
+            if(legacy[to - 1] == 0)
+                continue;
+            size_t record = 44 + (size_t)read_u32_le(saved + from + 32) * 7 +
+                (size_t)read_u32_le(saved + from + 36) * 12 +
+                (size_t)read_u32_le(saved + from + 40) * 8 + 856;
+            if(p == 2)
+                cache_offset = from + record;
+            memcpy(legacy + to, saved + from, record);
+            to += record;
+            from += record + 40;
+        }
+        assert(from == size - 4 && cache_offset != 0);
+        write_u32_le(legacy + to, ps2_save_crc32(legacy, to));
+        assert(ps2_live_ai_restore(w, legacy, to + 4) == 0 &&
+               ai->goals[3] == 1234 && ai->econ_accum_ms == 1999u);
+        for(int i = 0; i < 10; ++i)
+            assert(ai->native_production_buildings[i] == -1);
+        assert(ps2_live_ai_restore(w, saved, size) == 0 &&
+               ai->native_production_buildings[0] == 99 &&
+               ai->native_production_buildings[9] == -32767);
+        write_u32_le(disk + cache_offset, 0x80000000u);
+        write_u32_le(disk + size - 4, ps2_save_crc32(disk, size - 4));
+        assert(ps2_live_ai_restore(w, disk, size) == -1 &&
+               ai->goals[3] == 1234 && ai->native_production_buildings[0] == 99);
+        memcpy(disk, saved, size);
+        free(legacy);
+    }
+
+    disk[75] ^= 1u;
+    assert(ps2_live_ai_restore(w, disk, size) == -1);
+    assert(ai->goals[3] == 1234);
+    {
+        uint32_t crc = ps2_save_crc32(disk, size - 4);
+        for(unsigned b = 0; b < 4; ++b)
+            disk[size - 4 + b] = (uint8_t)(crc >> (8 * b));
+    }
+    assert(ps2_live_ai_restore(w, disk, size) == -1);
+    assert(ai->goals[3] == 1234);
+    memcpy(disk, saved, size);
+    node_root = ai->rules[0].node_root;
+    ai->rules[0].node_root ^= 1u;
+    assert(ps2_live_ai_restore(w, disk, size) == -1);
+    ai->rules[0].node_root = node_root;
+    assert(ps2_live_ai_restore(w, disk, size - 1) == -1);
+    disk[size] = 0;
+    assert(ps2_live_ai_restore(w, disk, size + 1) == -1);
+    ai->native_production_buildings[0] = 65537;
+    {
+        uint8_t *unchanged = saved;
+        size_t unchanged_size = size;
+        assert(ps2_live_ai_save(w, &saved, &size) == -1 &&
+               saved == unchanged && size == unchanged_size);
+    }
+    ai->native_production_buildings[0] = 99;
+    ai->timer_enabled[5] = 2u;
+    {
+        uint8_t *unchanged = saved;
+        size_t unchanged_size = size;
+        assert(ps2_live_ai_save(w, &saved, &size) == -1);
+        assert(saved == unchanged && size == unchanged_size);
+    }
+    ai->timer_enabled[5] = 1u;
+    assert(ps2_live_ai_restore(w, baseline, baseline_size) == 0);
+    free(baseline);
+    free(saved);
+    free(disk);
 }
 
 int main(int argc, char **argv) {
@@ -120,12 +304,53 @@ int main(int argc, char **argv) {
     assert(w->ai_players[2] != NULL);
     assert(strcmp(w->ai_players[2]->script_name, "wallace-scn7_player_2") == 0);
     assert(w->ai_players[2]->rule_count >= 8);
+    check_native_production_cache(w);
+    check_ai_save(w);
+
+    {
+        char *name = session->world->scenario.personality_name[1];
+        char first = name[0];
+        assert(strcmp(name, "Wallace-scn7_player_2") == 0);
+        name[0] = '\0';
+        assert(ps2_ai_create_for_player(w, 2, abuf, asz) == NULL);
+        name[0] = first;
+
+        char alternate[] = "AI_PETERSEN_RULES";
+        session->world->scenario.personality_name[1] = alternate;
+        ps2_ai_player_t *custom = ps2_ai_create_for_player(w, 2, abuf, asz);
+        assert(custom != NULL && strcmp(custom->script_name, "ai_petersen_rules") == 0);
+        assert(custom->rule_count >= 100);
+        ps2_ai_release(custom);
+        session->world->scenario.personality_name[1] = name;
+
+        int32_t slots[PS2_SCN_MAX_PLAYERS] = {0, 1, 3, 2, 4, 5, 6, 7, 8};
+        ps2_campaign_session_t *mapped =
+            ps2_campaign_session_load_mapped(&rec, 6, los, slots, msg, sizeof msg);
+        assert(mapped != NULL && mapped->player_setup_pending);
+        w->session = mapped;
+        ps2_ai_player_t *remapped = ps2_ai_create_for_player(w, 3, abuf, asz);
+        assert(remapped != NULL && remapped->player_index == 3);
+        assert(strcmp(remapped->script_name, w->ai_players[2]->script_name) == 0);
+        assert(remapped->rule_count == w->ai_players[2]->rule_count);
+        assert(remapped->node_count == w->ai_players[2]->node_count);
+        assert(remapped->action_count == w->ai_players[2]->action_count);
+        ps2_ai_release(remapped);
+        w->session = session;
+        ps2_campaign_session_release(mapped);
+    }
 
     /* Switch session to skirmish (campaign_resource=0) momentarily to test full ai_petersen_rules. */
     session->campaign_resource = 0;
     ps2_ai_player_t *pet = ps2_ai_create_for_player(w, 2, abuf, asz);
     assert(pet != NULL && strcmp(pet->script_name, "ai_petersen_rules") == 0);
     assert(pet->rule_count >= 100);
+    {
+        ps2_ai_player_t *original = w->ai_players[2];
+        w->ai_players[2] = pet;
+        check_native_production_cache(w);
+        check_ai_save(w);
+        w->ai_players[2] = original;
+    }
 
     /* Ensure player 2 executes build/train/gather rules in live world. */
     w->players[2].resources[0] = 600.0f;

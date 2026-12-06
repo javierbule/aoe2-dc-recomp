@@ -454,17 +454,6 @@ static float read_f32(int fd) {
     return v;
 }
 
-/* func_1143F8(len, 1) + func_226D90. DC: one extra NUL byte. */
-static char *read_blob(int fd, int32_t len) {
-    char *p;
-    if(len <= 0)
-        return NULL;
-    p = calloc((size_t)len + 1u, 1);
-    if(p != NULL)
-        read_n(fd, p, (uint32_t)len);
-    return p;
-}
-
 static void skip_n(int fd, uint32_t n) {
     uint8_t tmp[64];
     while(n > 0) {
@@ -1122,125 +1111,15 @@ static void ps2_func_2036A0(ps2_scn_player_t *p, int fd, const int32_t *map,
     ps2_func_315560(&p->victory, fd, map, !(version < V(1.09f)) ? 1 : 0);
 }
 
-/* func_00300CC0 (func_304170 metadata pointer not ported). */
-static void ps2_func_300CC0(ps2_scn_condition_t *c, int fd, int index) {
-    int32_t n, i;
-    c->index = index;
-    for(i = 0; i < PS2_SCN_COND_PARAMS; ++i)
-        c->param[i] = -1;
-    c->type = read_i32(fd);
-    n = read_i32(fd);
-    if(n < 0)
-        n = 0;
-    /* DC: the PS2 reads n*4 bytes without a bound. */
-    read_n(fd, c->param, (uint32_t)(n < PS2_SCN_COND_PARAMS ? n : PS2_SCN_COND_PARAMS) * 4u);
-    if(n > PS2_SCN_COND_PARAMS)
-        skip_n(fd, (uint32_t)(n - PS2_SCN_COND_PARAMS) * 4u);
-}
-
-/* func_00301760 (func_304180 metadata pointer not ported). */
-static void ps2_func_301760(ps2_scn_effect_t *e, int fd, int index) {
-    int32_t n, i;
-    e->index = index;
-    for(i = 0; i < PS2_SCN_EFFECT_PARAMS; ++i)
-        e->param[i] = -1;
-    e->type = read_i32(fd);
-    n = read_i32(fd);
-    if(n < 0)
-        n = 0;
-    /* DC: the PS2 reads n*4 bytes without a bound. */
-    read_n(fd, e->param, (uint32_t)(n < PS2_SCN_EFFECT_PARAMS ? n : PS2_SCN_EFFECT_PARAMS) * 4u);
-    if(n > PS2_SCN_EFFECT_PARAMS)
-        skip_n(fd, (uint32_t)(n - PS2_SCN_EFFECT_PARAMS) * 4u);
-    e->text = read_blob(fd, read_i32(fd));
-    e->sound = read_blob(fd, read_i32(fd));
-    if(e->param[4] > 0) {
-        e->selected = calloc((size_t)e->param[4], 4);
-        if(e->selected != NULL)
-            read_n(fd, e->selected, (uint32_t)e->param[4] * 4u);
-        else
-            skip_n(fd, (uint32_t)e->param[4] * 4u);
-    }
-}
-
-static int32_t *read_order(int fd, int32_t count) {
-    int32_t i, *order = count > 0 ? calloc((size_t)count, 4) : NULL;
-    for(i = 0; i < count; ++i) {
-        int32_t v = read_i32(fd);
-        if(order != NULL)
-            order[i] = v;
-    }
-    return order;
-}
-
-/* func_003027D0 */
-static void ps2_func_3027D0(ps2_scn_trigger_t *t, int fd) {
-    int32_t i;
-    memset(t, 0, sizeof(*t));
-    t->enabled = 1;
-    t->f10 = -1;
-    t->enabled = read_i32(fd);
-    t->looping = read_u8(fd);
-    t->f10 = read_i32(fd);
-    t->f05 = read_u8(fd);
-    t->f08 = read_i32(fd);
-    t->f38 = read_i32(fd);
-    t->description = read_blob(fd, read_i32(fd));
-    t->name = read_blob(fd, read_i32(fd));
-    t->effect_count = read_i32(fd);
-    if(t->effect_count > 0)
-        t->effects = calloc((size_t)t->effect_count, sizeof(*t->effects));
-    for(i = 0; i < t->effect_count; ++i) {
-        ps2_scn_effect_t tmp = {0}, *e = t->effects != NULL ? &t->effects[i] : &tmp;
-        ps2_func_301760(e, fd, i);
-        if(e == &tmp) {
-            free(tmp.selected);
-            free(tmp.text);
-            free(tmp.sound);
-        }
-    }
-    t->effect_order = read_order(fd, t->effect_count);
-    t->condition_count = read_i32(fd);
-    if(t->condition_count > 0)
-        t->conditions = calloc((size_t)t->condition_count, sizeof(*t->conditions));
-    for(i = 0; i < t->condition_count; ++i) {
-        ps2_scn_condition_t tmp, *c = t->conditions != NULL ? &t->conditions[i] : &tmp;
-        ps2_func_300CC0(c, fd, i);
-    }
-    t->condition_order = read_order(fd, t->condition_count);
-}
-
-static void trigger_release(ps2_scn_trigger_t *t) {
-    int32_t i;
-    for(i = 0; t->effects != NULL && i < t->effect_count; ++i) {
-        free(t->effects[i].selected);
-        free(t->effects[i].text);
-        free(t->effects[i].sound);
-    }
-    free(t->effects);
-    free(t->effect_order);
-    free(t->conditions);
-    free(t->condition_order);
-    free(t->description);
-    free(t->name);
-}
-
 /* func_003033E0. func_3037D0 (parameter metadata tables) is not ported. */
-static void ps2_func_3033E0(ps2_scn_triggers_t *s, int fd) {
-    int32_t i;
-    memset(s, 0, sizeof(*s));
-    read_n(fd, &s->version, 8);
-    s->f04 = read_u8(fd);
-    s->count = read_i32(fd);
-    if(s->count > 0)
-        s->triggers = calloc((size_t)s->count, sizeof(*s->triggers));
-    for(i = 0; i < s->count; ++i) {
-        ps2_scn_trigger_t tmp, *t = s->triggers != NULL ? &s->triggers[i] : &tmp;
-        ps2_func_3027D0(t, fd);
-        if(t == &tmp)
-            trigger_release(&tmp);
-    }
-    s->order = read_order(fd, s->count);
+static int ps2_func_3033E0(ps2_scn_triggers_t *s, int fd) {
+    const uint8_t *data;
+    size_t size, consumed;
+    if(ps2_memfile_view(fd, &data, &size) < 0 ||
+       ps2_scn_triggers_decode(data, size, s, &consumed) < 0)
+        return 0;
+    skip_n(fd, (uint32_t)consumed);
+    return 1;
 }
 
 /* func_00332450 */
@@ -1341,7 +1220,11 @@ int ps2_func_314710(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
         ps2_func_226BF0(fd);
         return 0;
     }
-    ps2_func_3033E0(&w->triggers, fd);
+    if(!ps2_func_3033E0(&w->triggers, fd)) {
+        ps2_func_226BF0(fd);
+        ps2_scn_world_release(w);
+        return 0;
+    }
     w->end_pos = ps2_memfile_tell(fd);
     ps2_func_226BF0(fd);
     /* gp-0x7400 = 1; func_188A90(player[1]+0xC59); gp-0x7400 = 0: not ported. */
@@ -1357,9 +1240,6 @@ void ps2_scn_world_release(ps2_scn_world_t *w) {
         free(w->player[i].units);
         victory_release(&w->player[i].victory);
     }
-    for(i = 0; w->triggers.triggers != NULL && i < w->triggers.count; ++i)
-        trigger_release(&w->triggers.triggers[i]);
-    free(w->triggers.triggers);
-    free(w->triggers.order);
+    ps2_scn_triggers_release(&w->triggers);
     memset(w, 0, sizeof(*w));
 }

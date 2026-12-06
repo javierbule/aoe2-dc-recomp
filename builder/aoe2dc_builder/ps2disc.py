@@ -14,6 +14,16 @@ REQUIRED = {
     'EN/AGE2_PS2.ELF': ('AGE2.ELF', 'f478e19f2059d52899b691483ef5c7522e30e17c'),
     'ALL_DATA.BIN': ('ALL_DATA.BIN', 'b52712eb1e04da7fac9310a3469ef673dc2f98c5'),
     'DATA.CAT': ('DATA.CAT', '73c6b074afb3a32f7a36aefefe1fb958ba710d42'),
+    'SLES_502.82': ('LANG/BOOT.ELF', '2f5139c1cb45c6b22b93e0c32bbea8e94a7b4a5f'),
+    'FR/AGE2_PS2.ELF': ('LANG/FR.ELF', '0aaf8461cb8ec79cf3cb960e8fe17e297abc6528'),
+    'GR/AGE2_PS2.ELF': ('LANG/GR.ELF', '139a21467fa0f2bdc245ef3c205670f1e774eb32'),
+    'IT/AGE2_PS2.ELF': ('LANG/IT.ELF', '6cb85763b37a0f157fab2421c3a78419b1f3a910'),
+    'SP/AGE2_PS2.ELF': ('LANG/SP.ELF', 'c4c83c05f3eb82e2ef7a4f3078a31484e60965a0'),
+    'EN/MULTIMCD.BIN': ('LANG/EN-MULT.BIN', '9e50c22f488e3ebfd84d69d1a4f56c0b4694c6e2'),
+    'FR/MULTIMCD.BIN': ('LANG/FR-MULT.BIN', '1a560010d5f0aa57a1380794acb7910a10b57980'),
+    'GR/MULTIMCD.BIN': ('LANG/GR-MULT.BIN', 'f7c9c3cfb6178956101488e77ac90f23e6f5fc02'),
+    'IT/MULTIMCD.BIN': ('LANG/IT-MULT.BIN', '7aae4ad44874c4ed0a7aea318fb34548dd7395db'),
+    'SP/MULTIMCD.BIN': ('LANG/SP-MULT.BIN', '2ae3a3f4b084b18d5ad60d154f41e04f78fa24e3'),
 }
 
 
@@ -142,6 +152,7 @@ class PS2Disc:
                 raise DiscError('Missing %s on the disc.' % source)
             digest = hashlib.sha1()
             target = os.path.join(destination, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target + '.tmp', 'wb') as out:
                 for chunk in self.read_chunks(entry):
                     digest.update(chunk)

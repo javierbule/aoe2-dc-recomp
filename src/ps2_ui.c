@@ -13,10 +13,28 @@
 #define STRING_COUNT 0x1419u /* func_00225660 searches [0, 0x1418] */
 #define FONT_ENTRIES 0x47BDE0u
 #define FONT_HANDLES 0x3A9EE8u
+#define FONT_CLUT 0x392F50u
 #define FLAG_TABLE 0x484D20u
 #define FLAG_TABLE_TUTORIAL 0x485020u
 
 static uint8_t *ui_data;
+static uint8_t *language_data;
+static size_t language_size;
+static int current_language;
+static char language_labels[PS2_LANGUAGE_COUNT][PS2_LANGUAGE_ROWS][64];
+static char title_labels[PS2_LANGUAGE_COUNT][64];
+static int language_menu_ready;
+
+static const struct {
+    const char *code;
+    uint32_t ids, pointers, count;
+} language_tables[PS2_LANGUAGE_COUNT] = {
+    {"EN", 0x47BF80u, 0x47E7C0u, 5145},
+    {"FR", 0x47C0C0u, 0x47E8F0u, 5137},
+    {"GR", 0x47BFC0u, 0x47E7F0u, 5137},
+    {"IT", 0x47C080u, 0x47E8A0u, 5136},
+    {"SP", 0x47C080u, 0x47E8A0u, 5136}
+};
 
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -28,6 +46,71 @@ static uint16_t rd16(const uint8_t *p) {
 
 int ps2_ui_loaded(void) {
     return ui_data != NULL;
+}
+
+static int keyboard_accent_index(unsigned letter) {
+    static const char letters[] = "acdeinopsuy";
+    unsigned lower = letter >= 'A' && letter <= 'Z' ? letter + 32 : letter;
+    for(unsigned i = 0; i < sizeof letters - 1; ++i)
+        if(lower == (unsigned char)letters[i])
+            return (int)i;
+    return -1;
+}
+
+int ps2_ui_keyboard_key(int page, unsigned accent, int column, int row) {
+    static const uint32_t tables[] = {0x489CC0, 0x489C20, 0x489D60};
+    const uint8_t *p;
+    uint32_t address;
+    if(page < 0 || page > 2 || column < 0 || column >= 15 || row < 0 || row >= 5) {
+        fprintf(stderr, "ps2 UI: invalid keyboard cell\n");
+        return -1;
+    }
+    if(accent != 0) {
+        int index = keyboard_accent_index(accent);
+        if(index < 0) {
+            fprintf(stderr, "ps2 UI: invalid keyboard accent page\n");
+            return -1;
+        }
+        if(row != 0)
+            return 0;
+        address = 0x489E00 + (unsigned)index * 64 +
+                  (accent >= 'A' && accent <= 'Z' ? 32 : 0) + (unsigned)column * 2;
+    } else {
+        address = tables[page] + (unsigned)(row * 15 + column) * 2;
+    }
+    p = ps2_ui_ptr(address, 2);
+    if(p == NULL) {
+        fprintf(stderr, "ps2 UI: original keyboard table unavailable\n");
+        return -1;
+    }
+    return rd16(p);
+}
+
+int ps2_ui_keyboard_resource(int page, unsigned accent) {
+    static const unsigned normal[] = {5, 4, 0x34};
+    unsigned entry;
+    const uint8_t *p;
+    if(page < 0 || page > 2) {
+        fprintf(stderr, "ps2 UI: invalid keyboard page\n");
+        return -1;
+    }
+    if(accent != 0) {
+        int index = keyboard_accent_index(accent);
+        if(index < 0) {
+            fprintf(stderr, "ps2 UI: invalid keyboard accent resource\n");
+            return -1;
+        }
+        entry = 6 + (unsigned)index * 2 +
+                (accent >= 'A' && accent <= 'Z' ? 0 : 1);
+    } else {
+        entry = normal[page];
+    }
+    p = ps2_ui_ptr(0x392CD0 + entry * 4, 4);
+    if(p == NULL || rd32(p) >= 200) {
+        fprintf(stderr, "ps2 UI: original keyboard resource table unavailable\n");
+        return -1;
+    }
+    return (int)rd32(p);
 }
 
 int ps2_ui_load(const char *elf_path) {
@@ -71,6 +154,149 @@ fail:
 void ps2_ui_unload(void) {
     free(ui_data);
     ui_data = NULL;
+    free(language_data);
+    language_data = NULL;
+    language_size = 0;
+    current_language = 0;
+    language_menu_ready = 0;
+}
+
+static int ui_error(const char *message) {
+    fprintf(stderr, "ps2 UI: %s\n", message);
+    return -1;
+}
+
+static int elf_segment(FILE *f, uint32_t *offset, uint32_t *address,
+                        uint32_t *size) {
+    uint8_t header[52], segment[32];
+    if(disc_read_exact(f, 0, header, sizeof header) != 0 ||
+       memcmp(header, "\177ELF\1\1", 6) != 0 ||
+       rd16(header + 16) != 2 || rd16(header + 18) != 8 ||
+       disc_read_exact(f, rd32(header + 28), segment, sizeof segment) != 0 ||
+       rd32(segment) != 1)
+        return -1;
+    *offset = rd32(segment + 4);
+    *address = rd32(segment + 8);
+    *size = rd32(segment + 16);
+    if(*size > 8u * 1024u * 1024u ||
+       *address > UINT32_MAX - *size || *offset > UINT32_MAX - *size)
+        return -1;
+    return 0;
+}
+
+const char *ps2_ui_language_code(int language) {
+    return language >= 0 && language < PS2_LANGUAGE_COUNT
+        ? language_tables[language].code : NULL;
+}
+
+int ps2_ui_language(void) {
+    return current_language;
+}
+
+const char *ps2_ui_language_label(int language, int row) {
+    if(!language_menu_ready || language < 0 || language >= PS2_LANGUAGE_COUNT ||
+       row < 0 || row >= PS2_LANGUAGE_ROWS)
+        return NULL;
+    return language_labels[language][row];
+}
+
+const char *ps2_ui_title_label(void) {
+    return language_menu_ready ? title_labels[current_language] : NULL;
+}
+
+int ps2_ui_load_language_menu(const char *boot_elf) {
+    char labels[PS2_LANGUAGE_COUNT][PS2_LANGUAGE_ROWS][64];
+    char titles[PS2_LANGUAGE_COUNT][64];
+    uint32_t offset, address, size;
+    int ok = 0;
+    FILE *f = boot_elf != NULL ? fopen(boot_elf, "rb") : NULL;
+    if(f == NULL)
+        return ui_error("cannot open original language bootstrap");
+    if(elf_segment(f, &offset, &address, &size) < 0 ||
+       address > 0x245D60u || address + size < 0x283380u)
+        goto done;
+    for(unsigned language = 0; language < PS2_LANGUAGE_COUNT; ++language) {
+        uint8_t ids[66], pointers[132];
+        unsigned found = 0;
+        if(disc_read_exact(f, offset + 0x245D60u + language * 80u - address,
+                            ids, sizeof ids) != 0 ||
+           disc_read_exact(f, offset + 0x245EF0u + language * 144u - address,
+                            pointers, sizeof pointers) != 0)
+            goto done;
+        for(unsigned i = 0; i < 33; ++i) {
+            unsigned id = rd16(ids + i * 2u);
+            uint32_t pointer = rd32(pointers + i * 4u);
+            unsigned bit;
+            char *text;
+            if(id == 60000) {
+                bit = 1u << PS2_LANGUAGE_ROWS;
+                text = titles[language];
+            } else if(id >= 51000 && id < 51000 + PS2_LANGUAGE_ROWS) {
+                bit = 1u << (id - 51000);
+                text = labels[language][id - 51000];
+            } else {
+                continue;
+            }
+            if(pointer < address || pointer > address + size - 64u ||
+               disc_read_exact(f, offset + pointer - address, text, 64) != 0 ||
+               memchr(text, 0, 64) == NULL || text[0] == 0 || (found & bit) != 0)
+                goto done;
+            found |= bit;
+        }
+        if(found != 127u)
+            goto done;
+    }
+    memcpy(language_labels, labels, sizeof labels);
+    memcpy(title_labels, titles, sizeof titles);
+    language_menu_ready = 1;
+    ok = 1;
+done:
+    fclose(f);
+    return ok ? 0 : ui_error("invalid original language bootstrap tables");
+}
+
+int ps2_ui_select_language(const char *directory, int language) {
+    uint32_t offset, address, size, base, pointers, count;
+    uint8_t *data = NULL;
+    char path[512];
+    int ok = 0, length;
+    FILE *f;
+    if(directory == NULL || language < 0 || language >= PS2_LANGUAGE_COUNT)
+        return ui_error("invalid language selection");
+    length = snprintf(path, sizeof path, "%s/%s.ELF", directory,
+                        language_tables[language].code);
+    if(length < 0 || (size_t)length >= sizeof path)
+        return ui_error("language path too long");
+    f = fopen(path, "rb");
+    if(f == NULL)
+        return ui_error("cannot open selected language ELF");
+    base = language_tables[language].ids;
+    pointers = language_tables[language].pointers - base;
+    count = language_tables[language].count;
+    if(elf_segment(f, &offset, &address, &size) < 0 ||
+       base < address || base - address > size ||
+       (size -= base - address) > 1024u * 1024u ||
+       size < pointers + count * 4u)
+        goto done;
+    data = malloc(size);
+    if(data == NULL || disc_read_exact(f, offset + base - address, data, size) != 0)
+        goto done;
+    for(uint32_t i = 0; i < count; ++i) {
+        uint32_t pointer = rd32(data + pointers + i * 4u);
+        if(pointer < base + pointers + count * 4u || pointer - base >= size ||
+           memchr(data + pointer - base, 0, size - (pointer - base)) == NULL)
+            goto done;
+    }
+    free(language_data);
+    language_data = data;
+    language_size = size;
+    current_language = language;
+    data = NULL;
+    ok = 1;
+done:
+    free(data);
+    fclose(f);
+    return ok ? 0 : ui_error("invalid selected language tables or allocation failure");
 }
 
 const uint8_t *ps2_ui_ptr(uint32_t vaddr, size_t len) {
@@ -89,9 +315,14 @@ static const char *c_string(uint32_t vaddr) {
 }
 
 const char *ps2_ui_string(unsigned id) {
-    const uint8_t *ids = ps2_ui_ptr(STRING_IDS, STRING_COUNT * 2u);
-    const uint8_t *ptrs = ps2_ui_ptr(STRING_PTRS, STRING_COUNT * 4u);
-    int lo = 0, hi = (int)STRING_COUNT - 1;
+    uint32_t base = language_tables[current_language].ids;
+    const uint8_t *ids = language_data != NULL ? language_data
+        : ps2_ui_ptr(STRING_IDS, STRING_COUNT * 2u);
+    const uint8_t *ptrs = language_data != NULL
+        ? language_data + language_tables[current_language].pointers - base
+        : ps2_ui_ptr(STRING_PTRS, STRING_COUNT * 4u);
+    int lo = 0, hi = (int)(language_data != NULL
+        ? language_tables[current_language].count : STRING_COUNT) - 1;
     if(ids == NULL || ptrs == NULL)
         return "";
     while(lo <= hi) {
@@ -101,8 +332,13 @@ const char *ps2_ui_string(unsigned id) {
             lo = mid + 1;
         else if(v > id)
             hi = mid - 1;
-        else
-            return c_string(rd32(ptrs + mid * 4));
+        else {
+            uint32_t pointer = rd32(ptrs + mid * 4);
+            if(language_data == NULL)
+                return c_string(pointer);
+            return pointer >= base && pointer - base < language_size
+                ? (const char *)language_data + pointer - base : "";
+        }
     }
     return "";
 }
@@ -168,16 +404,32 @@ int ps2_ui_font_height(int font_num) {
     return get_font(font_num, &font) == 0 ? font.h : 0;
 }
 
+int ps2_ui_font_width(int font_num) {
+    font_t font;
+    return get_font(font_num, &font) == 0 ? font.w : 0;
+}
+
 static int advance(const font_t *font, unsigned c) {
     const uint8_t *m = glyph_metrics(font, c);
     return m == NULL ? 0 : m[0] + m[2] - font->overlap;
 }
 
-static int width_n(const font_t *font, const char *text, size_t n) {
+static int text_code(unsigned char c, int *special) {
+    if(c == 0x11u) {
+        *special ^= 1;
+        return -1;
+    }
+    return c | (*special ? 0x100 : 0);
+}
+
+static int width_n(const font_t *font, const char *text, size_t n, int special) {
     int w = 0;
     size_t i;
-    for(i = 0; i < n && text[i] != '\0'; ++i)
-        w += advance(font, (unsigned char)text[i]);
+    for(i = 0; i < n && text[i] != '\0'; ++i) {
+        int c = text_code((unsigned char)text[i], &special);
+        if(c >= 0)
+            w += advance(font, (unsigned)c);
+    }
     return w;
 }
 
@@ -185,7 +437,7 @@ int ps2_ui_text_width(int font_num, const char *text) {
     font_t font;
     if(text == NULL || get_font(font_num, &font) != 0)
         return 0;
-    return width_n(&font, text, strlen(text));
+    return width_n(&font, text, strlen(text), 0);
 }
 
 static uint16_t blend565(uint16_t a, uint16_t b) {
@@ -193,13 +445,20 @@ static uint16_t blend565(uint16_t a, uint16_t b) {
 }
 
 static void draw_glyph(ps2_surface_t *s, const font_t *font, int g, int x, int y,
-                       uint16_t fg, uint16_t shade) {
+                       uint16_t fg, uint16_t shade, uint32_t color) {
     const uint8_t *m = ps2_ui_ptr(font->metrics + 4u * (uint32_t)g, 4);
     const uint8_t *o = ps2_ui_ptr(font->offsets + 4u * (uint32_t)g, 4);
     const uint8_t *px;
+    int native = color != UINT32_MAX;
+    const uint8_t *clut = native
+        ? ps2_ui_ptr(FONT_CLUT + (color == 0 ? 64 : 0), 64) : NULL;
     int w, h, row_w, gx, gy;
     if(m == NULL || o == NULL)
         return;
+    if(native && clut == NULL) {
+        fprintf(stderr, "ps2_ui: original font CLUT unavailable\n");
+        return;
+    }
     w = m[0];
     h = m[1];
     row_w = (w + 1) & ~1;
@@ -218,20 +477,39 @@ static void draw_glyph(ps2_surface_t *s, const font_t *font, int g, int x, int y
             if(v == 0 || dx < 0 || dx >= s->width)
                 continue;
             dst = &s->pixels[dy * s->stride + dx];
-            *dst = v == 1 ? fg : v == 3 ? shade : blend565(fg, shade);
+            if(native) {
+                /* 225820/223690: RGB modulation and the selected CLUT bank.
+                 * GS colour modulation and alpha use 128 as unity. */
+                unsigned alpha = clut[v * 4 + 3];
+                unsigned keep = alpha < 128 ? 128 - alpha : 0;
+                unsigned r = clut[v * 4] * (((color & 255u) << 7) / 242) >> 7;
+                unsigned g = clut[v * 4 + 1] *
+                    ((((color >> 8) & 255u) << 7) / 242) >> 7;
+                unsigned b = clut[v * 4 + 2] *
+                    ((((color >> 16) & 255u) << 7) / 242) >> 7;
+                if(r > 255) r = 255;
+                if(g > 255) g = 255;
+                if(b > 255) b = 255;
+                r = ((r >> 3) * alpha + (*dst >> 11) * keep) >> 7;
+                g = ((g >> 2) * alpha + ((*dst >> 5) & 63u) * keep) >> 7;
+                b = ((b >> 3) * alpha + (*dst & 31u) * keep) >> 7;
+                *dst = (uint16_t)((r << 11) | (g << 5) | b);
+            } else
+                *dst = v == 1 ? fg : v == 3 ? shade : blend565(fg, shade);
         }
     }
 }
 
 static void draw_n(ps2_surface_t *s, const font_t *font, int x, int y, const char *text,
-                   size_t n, uint16_t fg, uint16_t shade) {
+                   size_t n, int special, uint16_t fg, uint16_t shade, uint32_t color) {
     size_t i;
     for(i = 0; i < n && text[i] != '\0'; ++i) {
-        unsigned c = (unsigned char)text[i];
-        int g = glyph_index(font, c);
+        int c = text_code((unsigned char)text[i], &special);
+        int g = c >= 0 ? glyph_index(font, (unsigned)c) : -1;
         if(g >= 0)
-            draw_glyph(s, font, g, x, y, fg, shade);
-        x += advance(font, c);
+            draw_glyph(s, font, g, x, y, fg, shade, color);
+        if(c >= 0)
+            x += advance(font, (unsigned)c);
     }
 }
 
@@ -240,67 +518,125 @@ void ps2_ui_draw_text(ps2_surface_t *surface, int font_num, int x, int y, const 
     font_t font;
     if(text == NULL || get_font(font_num, &font) != 0)
         return;
-    draw_n(surface, &font, x, y, text, strlen(text), fg, shade);
+    draw_n(surface, &font, x, y, text, strlen(text), 0, fg, shade, UINT32_MAX);
+}
+
+void ps2_ui_draw_black_text(ps2_surface_t *surface, int font_num, int x, int y,
+                            const char *text) {
+    font_t font;
+    if(text == NULL || get_font(font_num, &font) != 0)
+        return;
+    draw_n(surface, &font, x, y, text, strlen(text), 0, 0, 0, 0);
 }
 
 /* Length of the next line: up to a newline, or the last space that fits. */
-static size_t line_length(const font_t *font, const char *text, int w, int wrap) {
+static size_t line_length(const font_t *font, const char *text, int w, int wrap,
+                          int *special) {
     size_t n = 0, cut = 0;
-    int width = 0;
+    int width = 0, mode = *special, cut_mode = mode;
     while(text[n] != '\0' && text[n] != '\n') {
-        width += advance(font, (unsigned char)text[n]);
-        if(wrap && width > w && n > 0)
+        int next_mode = mode;
+        int code = text_code((unsigned char)text[n], &next_mode);
+        int prev_width = width;
+        if(code >= 0)
+            width += advance(font, (unsigned)code);
+        if(wrap && width > w && prev_width > 0) {
+            *special = cut > 0 ? cut_mode : mode;
             return cut > 0 ? cut : n;
+        }
+        mode = next_mode;
         ++n;
-        if(text[n] == ' ')
+        if(text[n] == ' ') {
             cut = n;
+            cut_mode = mode;
+        }
     }
+    *special = mode;
     return n;
 }
 
 int ps2_ui_text_box_fits(int font_num, int w, int h, const char *text) {
     font_t font;
     const char *p;
-    int total = 0;
+    int total = 0, special = 0;
     if(text == NULL || get_font(font_num, &font) != 0)
         return 0;
     for(p = text; *p != '\0';) {
-        p += line_length(&font, p, w, 1);
+        p += line_length(&font, p, w, 1, &special);
         ++total;
-        while(*p == ' ' || *p == '\n')
+        while(*p == ' ')
+            ++p;
+        if(*p == '\n')
             ++p;
     }
     return total * font.h <= h + font.h / 2;
 }
 
-int ps2_ui_draw_text_box(ps2_surface_t *surface, int font_num, int x, int y, int w, int h,
-                         const char *text, int align, int bottom, int wrap, uint16_t fg,
-                         uint16_t shade) {
+static int draw_text_box(ps2_surface_t *surface, int font_num, int x, int y, int w, int h,
+                          const char *text, int align, int bottom, int wrap, uint16_t fg,
+                          uint16_t shade, uint32_t color) {
     font_t font;
     const char *p;
-    int lines = 0, total = 0, line_y;
+    int lines = 0, total = 0, line_y, special = 0;
     if(text == NULL || get_font(font_num, &font) != 0)
         return 0;
     for(p = text; *p != '\0';) {
-        size_t n = line_length(&font, p, w, wrap);
+        size_t n = line_length(&font, p, w, wrap, &special);
         ++total;
         p += n;
-        while(*p == ' ' || *p == '\n')
+        while(*p == ' ')
+            ++p;
+        if(*p == '\n')
             ++p;
     }
     line_y = bottom ? y + h - total * font.h : y;
+    special = 0;
     for(p = text; *p != '\0' && line_y + font.h <= y + h + font.h / 2;) {
-        size_t n = line_length(&font, p, w, wrap);
-        int lw = width_n(&font, p, n);
-        int lx = align == PS2_ALIGN_CENTER ? x + (w - lw) / 2 : x;
-        draw_n(surface, &font, lx, line_y, p, n, fg, shade);
+        int start_mode = special;
+        size_t n = line_length(&font, p, w, wrap, &special);
+        int lw = width_n(&font, p, n, start_mode);
+        int lx = align == PS2_ALIGN_CENTER ? x + (w - lw) / 2
+                 : align == PS2_ALIGN_RIGHT ? x + w - lw
+                                            : x;
+        draw_n(surface, &font, lx, line_y, p, n, start_mode, fg, shade, color);
         ++lines;
         line_y += font.h;
         p += n;
-        while(*p == ' ' || *p == '\n')
+        while(*p == ' ')
+            ++p;
+        if(*p == '\n')
             ++p;
     }
     return lines;
+}
+
+int ps2_ui_draw_text_box(ps2_surface_t *surface, int font_num, int x, int y, int w, int h,
+                         const char *text, int align, int bottom, int wrap, uint16_t fg,
+                         uint16_t shade) {
+    return draw_text_box(surface, font_num, x, y, w, h, text, align, bottom, wrap,
+                          fg, shade, UINT32_MAX);
+}
+
+int ps2_ui_draw_black_text_box(ps2_surface_t *surface, int font_num, int x, int y,
+                               int w, int h, const char *text, int align,
+                               int bottom, int wrap) {
+    return draw_text_box(surface, font_num, x, y, w, h, text, align, bottom, wrap,
+                          0, 0, 0);
+}
+
+int ps2_ui_draw_native_text_box(ps2_surface_t *surface, int font_num, int x, int y,
+                                int w, int h, const char *text, int align,
+                                uint32_t color) {
+    return draw_text_box(surface, font_num, x, y, w, h, text, align, 0, 0,
+                          0, 0, color & 0xFFFFFFu);
+}
+
+int ps2_ui_draw_native_wrapped_text_box(ps2_surface_t *surface, int font_num,
+                                        int x, int y, int w, int h,
+                                        const char *text, int align,
+                                        uint32_t color) {
+    return draw_text_box(surface, font_num, x, y, w, h, text, align, 0, 1,
+                          0, 0, color & 0xFFFFFFu);
 }
 
 int ps2_ui_flag_capacity(int campaign_number) {

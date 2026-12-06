@@ -112,6 +112,79 @@ static int k67_distance(const ps2_object_t *owner, const ps2_object_t *target, f
 
 /* ---- kind0x67 ---- */
 
+int ps2_func_363460(ps2_action_state_t *self, const ps2_action_k67_view_t *view) {
+    ps2_object_player_t *player;
+    if(self == NULL || view == NULL)
+        return k67_error("invalid func_363460 action/view");
+    if(self->f0C != 1) {
+        if(view->world_f31 == NULL)
+            return k67_error("missing research cleanup world+31");
+        if(*view->world_f31 == 0) {
+            if((player = k67_player(self->owner)) == NULL)
+                return -1;
+            if(view->func_2D4110 == NULL)
+                return k67_error("missing cleanup 2D4110 research cancel");
+            if(view->func_2D4110(player, self->research_f58, 1) < 0)
+                return -1;
+            if((player = k67_player(self->owner)) == NULL)
+                return -1;
+            if(k67_game_vt44(view, 101, player->number, self->research_f58, 0, 0) < 0)
+                return -1;
+            if((player = k67_player(self->owner)) == NULL)
+                return -1;
+            if(view->player_vt170 == NULL)
+                return k67_error("missing cleanup player vt+170");
+            if(view->player_vt170(player, self->research_f58, self->owner->id,
+                                  -1, self->research_f48) < 0)
+                return -1;
+            if(k67_owner_event(self->owner, 0x1F9, 0x26C) < 0)
+                return -1;
+        }
+    }
+    return ps2_func_13B820(self, view->queue);
+}
+
+int ps2_func_363590(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_k67_view_t *view) {
+    ps2_object_player_t *player;
+    int16_t failure = 0;
+    int result;
+    if(self == NULL || view == NULL)
+        return k67_error("invalid func_363590 action/view");
+    if(mode == 0 || self->research_f58 < 0)
+        return 1;
+    if(self->owner == NULL || self->owner->master == NULL ||
+       (player = k67_player(self->owner)) == NULL)
+        return k67_error("missing research admission owner/master");
+    if(view->func_2D3EA0 == NULL)
+        return k67_error("missing 2D3EA0 research admission");
+    /* A location mismatch leaves the native stack word unwritten. Its
+     * 2E1980 recipient is empty; initialize that unused word for C safety. */
+    result = view->func_2D3EA0(player, self->research_f58, 1, &failure,
+                              self->owner->master->id);
+    if(result < 0)
+        return -1;
+    if((result & 255) == 1)
+        return k67_state(self, 6, view->queue);
+    if((player = k67_player(self->owner)) == NULL)
+        return -1;
+    if(view->player_vt170 == NULL)
+        return k67_error("missing admission-failure player vt+170");
+    if(view->player_vt170(player, failure, self->research_f58,
+                          self->owner->id, self->research_f48) < 0)
+        return -1;
+    if(k67_owner_event(self->owner, 0x1F9, 0x26C) < 0)
+        return -1;
+    return k67_state(self, 1, view->queue);
+}
+
+int ps2_func_363670(ps2_action_state_t *self, int32_t state) {
+    if(self == NULL)
+        return k67_error("missing func_363670 action");
+    self->f0C = (uint8_t)state;
+    return 1;
+}
+
 int ps2_func_363680(ps2_action_state_t *self, const ps2_action_k67_view_t *view) {
     ps2_object_t *owner;
     ps2_object_player_t *player;

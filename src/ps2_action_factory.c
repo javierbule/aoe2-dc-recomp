@@ -709,6 +709,18 @@ int ps2_func_361370(ps2_action_state_t *self, ps2_object_t *owner,
     return call_behavior_notify(self->owner, 732, 632);
 }
 
+int ps2_func_363410(ps2_action_state_t *self, ps2_object_t *owner,
+                    int16_t tech, int32_t value, const ps2_action_queue_view_t *view) {
+    if(self == NULL || owner == NULL)
+        return factory_error("invalid func_363410 action/owner");
+    if(ps2_func_13B740(self, owner, 1, view) < 0)
+        return -1;
+    self->research_f48 = value;
+    self->kind = 0x67;
+    self->research_f58 = tech;
+    return 1;
+}
+
 int ps2_func_363A00(ps2_action_state_t *self, ps2_object_t *owner,
                     const ps2_object_task_t *command, ps2_object_t *target,
                     const ps2_action_queue_view_t *view) {

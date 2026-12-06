@@ -33,7 +33,7 @@ struct ps2_object_update_view {
     int (*object_304)(ps2_object_t *self, int32_t task);
     /* Object vt+C8 (368770: 266780 below type0x1E, else 1DCA30); ignored. */
     int (*object_C8)(ps2_object_t *self);
-    int (*retire_projectile)(ps2_object_t *self);
+    int (*retire_object)(ps2_object_t *self);
     /* Object vt+264 (36A1A0) with speed*step; ignored. */
     int (*object_264)(ps2_object_t *self, float value);
     /* Sprite-list vt+20 (182D90) / vt+30 (182F90) on self+10 graphic. */

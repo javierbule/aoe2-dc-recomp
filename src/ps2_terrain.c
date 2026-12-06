@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int terrain_error(const char *message) {
     fprintf(stderr, "ps2 terrain: %s\n", message);
@@ -82,7 +83,7 @@ int ps2_func_1C7860(const ps2_terrain_update_view_t *view,
                     int32_t *blocking_id, uint8_t fog, uint8_t check_slope,
                     int32_t unused, int32_t terrain_size, uint8_t ignore_height,
                     uint8_t check_objects, const ps2_object_t *ignore,
-                    const ps2_object_t *height_object) {
+                    uint8_t collision_filter, const ps2_object_t *height_object) {
     ps2_object_master_t *master;
     ps2_scn_map_t *map;
     ps2_scn_tile_t *tile;
@@ -90,6 +91,7 @@ int ps2_func_1C7860(const ps2_terrain_update_view_t *view,
     int32_t x0, y0, x1, y1, ax0, ay0, ax1, ay1, baseline;
     int seen = 0, adjacent = 0;
     (void)unused;
+    (void)collision_filter;
     if(terrain_storage(view) < 0 || self == NULL || self->master == NULL)
         return terrain_error("missing original placement master");
     master = self->master;
@@ -195,6 +197,9 @@ int ps2_func_1C7860(const ps2_terrain_update_view_t *view,
         return 5;
     if(sx <= 0.0f && sy <= 0.0f)
         return 0;
+    if(!isfinite(x - 8.0f) || !isfinite(x + 8.0f) ||
+       !isfinite(y - 8.0f) || !isfinite(y + 8.0f))
+        return terrain_error("nonfinite original placement collision extent");
     ax0 = terrain_half(ps2_func_123350(x - 8.0f));
     ay0 = terrain_half(ps2_func_123350(y - 8.0f));
     ax1 = terrain_half(ps2_func_123350(x + 8.0f));
@@ -256,6 +261,124 @@ int ps2_func_1C7860(const ps2_terrain_update_view_t *view,
         }
     }
     return 0;
+}
+
+int ps2_func_2D7F90(const ps2_terrain_update_view_t *view,
+                    const ps2_terrain_placement_t *self,
+                    ps2_object_player_t *owner, float x, float y,
+                    int32_t *blocking_id, uint8_t fog, uint8_t check_slope,
+                    int32_t unused, int32_t terrain_size, uint8_t ignore_height,
+                    uint8_t check_objects, const ps2_object_t *ignore,
+                    uint8_t collision_filter, const ps2_object_t *height_object) {
+    ps2_object_master_t *master;
+    ps2_scn_map_t *map;
+    float sx, sy, height;
+    int32_t x0, y0, x1, y1;
+    int result = ps2_func_1C7860(view, self, owner, x, y, blocking_id, fog,
+                                  check_slope, unused, terrain_size, ignore_height,
+                                  check_objects, ignore, collision_filter, height_object);
+    if(result < 0 || check_objects == 0)
+        return result;
+    master = self->master;
+    map = view->terrain->map;
+    sx = terrain_size != 0 ? master->f4C : master->size_x;
+    sy = terrain_size != 0 ? master->f50 : master->size_y;
+    if(sx <= 0.0f && sy <= 0.0f)
+        return 0;
+    if(!isfinite(x - 8.0f) || !isfinite(x + 8.0f) ||
+       !isfinite(y - 8.0f) || !isfinite(y + 8.0f))
+        return terrain_error("nonfinite original type70 collision extent");
+    x0 = terrain_half(ps2_func_123350(x - 8.0f));
+    y0 = terrain_half(ps2_func_123350(y - 8.0f));
+    x1 = terrain_half(ps2_func_123350(x + 8.0f));
+    y1 = terrain_half(ps2_func_123350(y + 8.0f));
+    if(x0 < 0) x0 = 0;
+    if(y0 < 0) y0 = 0;
+    if(x1 >= map->width) x1 = map->width - 1;
+    if(y1 >= map->height) y1 = map->height - 1;
+    if(master->id == 59)
+        master->size_z = 1.0f;
+    if(height_object != NULL) {
+        if(ps2_func_3675D0(height_object, &height) < 0)
+            return -1;
+    } else
+        height = master->size_z;
+    if(ignore_height == 0 && !(height > 0.0f))
+        return result;
+    for(int32_t row = y0; row <= y1; ++row) {
+        for(int32_t col = x0; col <= x1; ++col) {
+            ps2_scn_tile_t *tile = terrain_tile(view, col, row);
+            ps2_object_t **items;
+            if(tile == NULL)
+                return -1;
+            if(tile->f0D == 0)
+                continue;
+            items = terrain_objects(view, tile);
+            if(items == NULL)
+                return -1;
+            for(int32_t i = 0; i < tile->f0D; ++i) {
+                ps2_object_t *object = items[i];
+                const ps2_object_master_t *other;
+                float other_height, dx, dy, f68;
+                int flag;
+                if(object == ignore)
+                    continue;
+                if(object == NULL || (other = object->master) == NULL)
+                    return terrain_error("invalid original type70 tile object");
+                if(object->state >= 7 || other->f40 == 1)
+                    continue;
+                if(other->type == 80 && other->id != 51 && other->id != 54) {
+                    flag = ps2_func_26AD20(object, 0x800);
+                    if(flag < 0)
+                        return -1;
+                    if(flag != 0)
+                        continue;
+                }
+                if(collision_filter == 1 && other->type == 70)
+                    continue;
+                memcpy(&f68, &object->f68, sizeof(f68));
+                if(collision_filter == 2 && other->type == 70 && !(f68 <= 0.0f))
+                    continue;
+                if(ps2_func_3675D0(object, &other_height) < 0)
+                    return -1;
+                if(other->id == 59 || (other_height == 0.0f &&
+                    other->type == 80 && other->id != 50))
+                    other_height = 1.0f;
+                if(!(other->size_x > 0.0f && other->size_y > 0.0f &&
+                     other_height > 0.0f && height > 0.0f))
+                    continue;
+                dx = fabsf(object->x - x);
+                dy = fabsf(object->y - y);
+                if(!(dx < other->size_x + sx && dy < other->size_y + sy))
+                    continue;
+                if(blocking_id != NULL)
+                    *blocking_id = object->id;
+                if(view->game_mode == 7) {
+                    ps2_object_t *blocker;
+                    ps2_object_player_t *current;
+                    if(owner == NULL || owner->registry == NULL ||
+                       view->mode7_master_id == NULL)
+                        return terrain_error("missing original type70 mode7 player/world");
+                    blocker = ps2_func_332E60(owner->registry, object->id);
+                    if(blocker == NULL || blocker->master == NULL)
+                        return terrain_error("missing original type70 mode7 blocker");
+                    if(*view->mode7_master_id != -1 && blocker->master->type >= 70) {
+                        if(view->mode7_can_garrison == NULL ||
+                           ps2_func_186010(owner->registry, &current) < 0)
+                            return terrain_error("unbound original type70 mode7 garrison query");
+                        flag = view->mode7_can_garrison(blocker, current,
+                                                          *view->mode7_master_id, 0);
+                        if(flag < 0)
+                            return -1;
+                        if(flag == 1)
+                            return 9;
+                    }
+                }
+                return 6;
+            }
+        }
+    }
+    return result;
 }
 
 int ps2_func_1CDF30(const ps2_terrain_update_view_t *self,
@@ -359,7 +482,7 @@ int ps2_func_1CDF30(const ps2_terrain_update_view_t *self,
                 if(placement == NULL || placement->check == NULL)
                     return terrain_error("missing original population master vt3C metadata");
                 result = placement->check(self, placement, owner, px, py, NULL,
-                                           0, 1, 0, 1, 0, 1, NULL, NULL);
+                                           0, 1, 0, 1, 0, 1, NULL, 0, NULL);
                 if(result < 0)
                     return -1;
                 if((uint8_t)result == 0) {
@@ -492,6 +615,18 @@ int ps2_func_270BA0(ps2_object_t *self,
     if(changed)
         return ps2_func_1CF9B0(updates, NULL, terrain_half(x0), terrain_half(y0),
                                 terrain_half(x1), terrain_half(y1), terrain, 0, 0);
+    return 1;
+}
+
+int ps2_func_270E30(ps2_object_t *self,
+                    const ps2_building_terrain_view_t *view) {
+    if(self == NULL)
+        return terrain_error("missing original deferred terrain object");
+    if(self->f15A == 0xFF)
+        return 1;
+    if(ps2_func_270BA0(self, view, self->f15A) < 0)
+        return -1;
+    self->f15A = 0xFF;
     return 1;
 }
 

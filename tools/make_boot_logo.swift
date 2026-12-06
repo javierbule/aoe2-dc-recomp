@@ -29,7 +29,7 @@ title.draw(at: NSPoint(x: 97, y: 35), withAttributes: [
     .font: NSFont.systemFont(ofSize: 18, weight: .semibold),
     .foregroundColor: NSColor.black
 ])
-let version = "Beta 0.1.0" as NSString
+let version = "Beta 0.1.1" as NSString
 version.draw(at: NSPoint(x: 97, y: 13), withAttributes: [
     .font: NSFont.systemFont(ofSize: 14),
     .foregroundColor: NSColor.black

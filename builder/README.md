@@ -18,6 +18,9 @@ python3.12 -m venv .venv
 .venv/bin/python -m aoe2dc_builder
 ```
 
+On Linux, install Tk first (for example `sudo apt install python3.12-venv
+python3-tk` on Debian/Ubuntu), then use the macOS commands from `builder/`.
+
 On Windows, from `builder/`:
 
 ```powershell
@@ -39,13 +42,21 @@ On macOS, from `builder/`:
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-On Windows, replace `.venv/bin/python` with `.\.venv\Scripts\python.exe`.
+On Linux use the same commands; on Windows, replace `.venv/bin/python` with
+`.\.venv\Scripts\python.exe`.
 Use `--no-intros` to omit the movies or `--payload /path/to/payload` to select
 a different local payload directory. The default output is `disc.cdi` in
 the current directory.
 
 The tests use synthetic files and do not require a game image or payload.
 `--verify-only` needs the user's supported disc but not the Dreamcast payload.
+
+Source builds extract and verify the PAL bootstrap and all five localized
+executables in addition to the canonical engine/data/audio files. The disc
+contains `LANG/{BOOT,EN,FR,GR,IT,SP}.ELF` for the original startup selector and
+localized UI text. English remains the engine layout; no localized MIPS code
+is executed. See [language selection](../docs/DEVELOPMENT.md#original-language-selection)
+for behavior and current localization limits. These are included since 0.1.1.
 
 ## Payload
 
@@ -70,7 +81,8 @@ On macOS, from `builder/`:
 .venv/bin/python -m PyInstaller --noconfirm aoe2dc_builder.spec
 ```
 
-On Windows, use the same commands with `.\.venv\Scripts\python.exe`.
+On Linux, use the same commands; on Windows, use them with
+`.\.venv\Scripts\python.exe`.
 The spec requires the payload before freezing and bundles the UI helper
 modules, ffmpeg and the payload. Outputs stay local:
 
@@ -79,13 +91,16 @@ modules, ffmpeg and the payload. Outputs stay local:
 | `build/` | PyInstaller working files |
 | `dist/AoE2DC-Builder.app` | macOS application |
 | `dist/AoE2DC-Builder.exe` | Windows application |
+| `dist/AoE2DC-Builder` | Linux application (single executable) |
 
 Build each application on its target platform; PyInstaller is not a
-Windows/macOS cross-compiler. A macOS build targets the runner's architecture,
+cross-compiler. A Linux build requires at least the glibc version of the
+machine that built it. A macOS build targets the runner's architecture,
 not automatically a universal Intel/Apple Silicon application.
 
 The [release workflow](../.github/workflows/build-release.yml) tests and
-freezes the app on Windows and macOS, then packages the macOS app as a DMG.
+freezes the app on Windows, macOS and Linux (Ubuntu 22.04, x86-64), then
+packages the macOS app as a DMG and the Linux executable as a `.tar.gz`.
 It requires a release with a manually supplied `aoe2dc-payload.zip` asset;
 manual dispatch takes that release's tag. Do not publish a generated CDI or
 extracted resources, and review runtime/dependency redistribution rights
@@ -106,7 +121,7 @@ release or bump a version just to fill GitHub metadata.
    Attach `aoe2dc-payload.zip` before publishing. The workflow checks the tag
    against the Builder version and checks out that tag, including for manual
    retries. Never reuse an existing tag for different source or payload.
-4. Verify both Windows and macOS jobs succeed. They run unit tests, freeze
+4. Verify the Windows, macOS and Linux jobs succeed. They run unit tests, freeze
    the app, test acceptance/rejection of synthetic disc headers with the frozen
    executable, and upload the app and its `.sha256` file. Synthetic tests do
    not prove that a full game image builds or boots.
@@ -116,7 +131,7 @@ release or bump a version just to fill GitHub metadata.
    the tested version/platform. Do not substitute `make disc` for this check.
 6. Describe known limitations, supported disc, tested architectures, unsigned
    app warnings and hardware/emulator coverage in the release notes. Do not
-   label an untested Windows build or real hardware as verified.
+   label an untested Windows or Linux build or real hardware as verified.
 
 For local checks before a release exists, use the freshly packaged app.
 On macOS its CLI executable is

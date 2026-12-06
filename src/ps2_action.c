@@ -1,11 +1,114 @@
 #include "ps2_action.h"
 #include "ps2_tribe.h"
+#include "ps2_math.h"
+#include "ps2_technology.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int action_error(const char *message) {
     fprintf(stderr, "ps2 action: %s\n", message);
     return -1;
+}
+
+static int16_t action_percentage(float value) {
+    uint16_t half = (uint16_t)ps2_func_123350(value);
+    return half < 0x8000u ? (int16_t)half : (int16_t)((int32_t)half - 0x10000);
+}
+
+static float action_work_timer(const ps2_action_state_t *self) {
+    float timer;
+    memcpy(&timer, &self->f2C, sizeof timer);
+    return timer;
+}
+
+int ps2_func_3638E0(const ps2_action_state_t *self, int16_t *id, int16_t *pct) {
+    if(self == NULL || id == NULL || pct == NULL)
+        return action_error("missing func_3638E0 action/outputs");
+    *id = self->research_f58;
+    if(self->f0C == 1) {
+        *pct = 100;
+        return 1;
+    }
+    if(self->owner == NULL || self->owner->owner == NULL ||
+       self->owner->owner->technology == NULL)
+        return action_error("missing func_3638E0 owner research");
+    return ps2_func_2D4630(self->owner->owner->technology, self->research_f58, pct);
+}
+
+int ps2_func_35E400(const ps2_action_state_t *self, int16_t *id, int16_t *pct) {
+    const ps2_object_player_t *player;
+    const ps2_object_master_t *master;
+    if(self == NULL || id == NULL || pct == NULL)
+        return action_error("missing func_35E400 action/outputs");
+    *id = self->make_f60;
+    if(self->f0C == 1 || self->f0C == 10) {
+        *pct = 100;
+        return 1;
+    }
+    player = self->owner != NULL ? self->owner->owner : NULL;
+    if(player == NULL || self->make_f60 < 0 ||
+       (size_t)self->make_f60 >= player->master_count || player->master == NULL ||
+       (master = player->master[self->make_f60]) == NULL)
+        return action_error("missing func_35E400 private trained master");
+    *pct = action_percentage((self->make_f58 * 100.0f) / (float)master->build_time);
+    return 1;
+}
+
+int ps2_func_35CE40(const ps2_action_state_t *self, int16_t *pct) {
+    const ps2_object_player_t *player;
+    float duration;
+    if(self == NULL || pct == NULL)
+        return action_error("missing func_35CE40 action/output");
+    if(self->f0C == 1) {
+        *pct = 100;
+        return 1;
+    }
+    player = self->owner != NULL ? self->owner->owner : NULL;
+    if(player == NULL || player->resources == NULL || player->resource_count <= 62)
+        return action_error("missing func_35CE40 duration resource");
+    duration = player->resources[62];
+    *pct = action_percentage(((duration - action_work_timer(self)) / duration) * 100.0f);
+    return 1;
+}
+
+int ps2_func_35FF90(const ps2_action_state_t *self, int16_t *pct) {
+    if(self == NULL || pct == NULL)
+        return action_error("missing transform work action/output");
+    if(self->f0C == 1) {
+        *pct = 100;
+        return 1;
+    }
+    if(self->owner == NULL || self->owner->master == NULL)
+        return action_error("missing transform work owner master");
+    *pct = action_percentage((action_work_timer(self) * 100.0f) /
+                              (float)self->owner->master->build_time);
+    return 1;
+}
+
+int ps2_func_365680(const ps2_action_state_t *self, int16_t *pct) {
+    return ps2_func_35FF90(self, pct);
+}
+
+int ps2_func_347810(const ps2_action_state_t *self, int16_t *pct) {
+    if(self == NULL)
+        return action_error("missing func_347810 action");
+    switch(self->kind) {
+        case 0x7B: return ps2_func_35CE40(self, pct);
+        case 0x7C: return ps2_func_35FF90(self, pct);
+        case 0x7D: return ps2_func_365680(self, pct);
+        default: return 1;
+    }
+}
+
+int ps2_func_347880(const ps2_action_state_t *self, int16_t *id, int16_t *pct) {
+    if(self == NULL)
+        return action_error("missing func_347880 action");
+    switch(self->kind) {
+        case 0x67: return ps2_func_3638E0(self, id, pct);
+        case 0x66: return ps2_func_35E400(self, id, pct);
+        default: return 1;
+    }
 }
 
 static int32_t action_slot(const void *base, size_t count, size_t stride,
@@ -1157,6 +1260,35 @@ static int order_select(const ps2_object_master_t *list_master, ps2_object_t *se
         return action_error("unbound func_13A280 master task-list vt+0C");
     return list->methods->select(list, self, self->master, target, kind, 0, x, y,
                                  view != NULL ? view->terrain : NULL, task);
+}
+
+int ps2_func_13AE00(ps2_object_t *self, ps2_object_t *target, float x, float y,
+                    const ps2_action_queue_view_t *view, ps2_object_task_t **task) {
+    if(task == NULL)
+        return action_error("missing func_13AE00 task output");
+    *task = NULL;
+    if(self == NULL || self->master == NULL)
+        return action_error("missing func_13AE00 original object/master");
+    if(order_select(self->master, self, target, -1, x, y, view, task) < 0)
+        return -1;
+    if(*task != NULL || self->master->fCE == 0)
+        return 1;
+    if(self->owner == NULL || (self->owner->master_count != 0 && self->owner->master == NULL))
+        return action_error("missing func_13AE00 original owner masters");
+    for(size_t i = 0; i < self->owner->master_count; ++i) {
+        const ps2_object_master_t *other = self->owner->master[i];
+        if(other == NULL || other->unit_class != self->master->unit_class ||
+           other->type != self->master->type || other->fCE != self->master->fCE)
+            continue;
+        if(order_select(other, self, target, -1, x, y, view, task) < 0)
+            return -1;
+        if(*task != NULL) {
+            if(self->vtable == NULL || self->vtable->change_master == NULL)
+                return action_error("unbound func_13AE00 object vt+68");
+            return self->vtable->change_master(self, other, view) < 0 ? -1 : 1;
+        }
+    }
+    return 1;
 }
 
 int ps2_func_13A280(ps2_object_t *self, ps2_object_t *target, int32_t kind,

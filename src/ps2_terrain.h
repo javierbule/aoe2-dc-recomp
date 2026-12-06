@@ -12,7 +12,7 @@ typedef int (*ps2_terrain_placement_check_t)(
     ps2_object_player_t *owner, float x, float y, int32_t *blocking_id,
     uint8_t fog, uint8_t check_slope, int32_t unused, int32_t terrain_size,
     uint8_t ignore_height, uint8_t check_objects, const ps2_object_t *ignore,
-    const ps2_object_t *height_object);
+    uint8_t collision_filter, const ps2_object_t *height_object);
 
 typedef struct {
     int16_t ids[PS2_TERRAIN_POPULATION_CAPACITY];       /* map+192, stride1A0 */
@@ -40,6 +40,10 @@ struct ps2_terrain_update_view {
     const ps2_terrain_placement_t *placements; /* actual master's borrowed metadata */
     size_t placement_count;
     int32_t game_mode;                        /* game+1C8 */
+    const int16_t *mode7_master_id;           /* game+40C, editor's selected master */
+    int (*mode7_can_garrison)(ps2_object_t *blocker,
+                                  ps2_object_player_t *current,
+                                  int16_t selected, int32_t allied); /* 278990 */
 };
 
 /* Original placement validator, including terrain costs, adjacency, slope,
@@ -53,7 +57,18 @@ int ps2_func_1C7860(const ps2_terrain_update_view_t *view,
                     int32_t *blocking_id, uint8_t fog, uint8_t check_slope,
                     int32_t unused, int32_t terrain_size, uint8_t ignore_height,
                     uint8_t check_objects, const ps2_object_t *ignore,
-                    const ps2_object_t *height_object);
+                    uint8_t collision_filter, const ps2_object_t *height_object);
+
+/* Original type70 master vt+3C (2D7F90), not the interchangeable base gate.
+ * The mode7 garrison callback must be bound to real 278990 before use;
+ * otherwise a collision requiring it fails explicitly. */
+int ps2_func_2D7F90(const ps2_terrain_update_view_t *view,
+                    const ps2_terrain_placement_t *self,
+                    ps2_object_player_t *owner, float x, float y,
+                    int32_t *blocking_id, uint8_t fog, uint8_t check_slope,
+                    int32_t unused, int32_t terrain_size, uint8_t ignore_height,
+                    uint8_t check_objects, const ps2_object_t *ignore,
+                    uint8_t collision_filter, const ps2_object_t *height_object);
 
 /* Complete original population notification. Coordinates and old_terrain
  * use their original signed16 accesses, but generation uses full-word x/y.
@@ -97,5 +112,10 @@ int ps2_func_270BA0(ps2_object_t *self,
                     const ps2_building_terrain_view_t *view, int32_t terrain);
 int ps2_func_270A20(ps2_object_t *self,
                     const ps2_building_terrain_view_t *view, int32_t terrain);
+/* Original draw-time deferred terrain flush: FF does not access services.
+ * Clears object+15A only after 270BA0 completes; errors preserve it and
+ * propagate without rolling back any preceding terrain writes. */
+int ps2_func_270E30(ps2_object_t *self,
+                    const ps2_building_terrain_view_t *view);
 
 #endif

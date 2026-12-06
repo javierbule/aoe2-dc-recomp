@@ -273,6 +273,78 @@ static size_t effect_capacity(const ps2_effect_manager_t *self) {
     return count;
 }
 
+int ps2_func_261000(ps2_effect_t *effect, int32_t visible) {
+    if(effect != NULL) {
+        if(visible != 0)
+            effect->flags &= (uint8_t)~0x10u;
+        else
+            effect->flags |= 0x10u;
+    }
+    return 1;
+}
+
+int ps2_func_261040(const ps2_effect_manager_t *self,
+                    const ps2_effect_t *head, int32_t origin_x, int32_t origin_y,
+                    uint32_t draw_argument, uint32_t visibility,
+                    const ps2_effect_draw_view_t *view) {
+    size_t visited = 0, capacity;
+    if(head == NULL)
+        return 1;
+    if(self == NULL)
+        return sprite_error("missing func_261040 effect manager");
+    capacity = effect_capacity(self);
+    for(const ps2_effect_t *effect = head; effect != NULL; effect = effect->tile_next) {
+        int32_t frame = 0, interval, x, y;
+        if(visited++ >= capacity || !effect_member(self, effect))
+            return sprite_error("invalid func_261040 tile effect chain");
+        if((uint8_t)visibility != 0x0Fu && (effect->flags & 2u) == 0)
+            continue;
+        if((effect->flags & 0x10u) != 0)
+            continue;
+        x = effect_signed_word((uint32_t)origin_x + (uint32_t)effect->screen_x);
+        y = effect_signed_word((uint32_t)origin_y + (uint32_t)effect->screen_y);
+        interval = effect->frame_interval;
+        if(interval > 0) {
+            int32_t timestamp;
+            uint32_t elapsed, divisor = (uint32_t)interval;
+            if((effect->flags & 0x20u) != 0) {
+                if(view == NULL || view->clock == NULL)
+                    return sprite_error("missing func_261040 real clock backend");
+                if(view->clock(view->clock_context, &timestamp) < 0)
+                    return sprite_error("func_261040 clock backend failed");
+                divisor = (uint32_t)effect->frame_interval;
+            } else {
+                if(self->world == NULL)
+                    return sprite_error("missing func_261040 actual world timestamp");
+                timestamp = self->world->timestamp;
+            }
+            if(divisor == 0)
+                return sprite_error("func_261040 frame interval became zero");
+            elapsed = (uint32_t)timestamp - (uint32_t)effect->timestamp;
+            frame = effect_signed_word(elapsed / divisor);
+            if((effect->flags & 1u) != 0) {
+                if(effect->graphic == NULL || effect->graphic->frames == 0)
+                    return sprite_error("invalid func_261040 looping graphic frame count");
+                frame %= effect->graphic->frames;
+            }
+        }
+        if(effect->graphic == NULL)
+            return sprite_error("missing func_261040 graphic");
+        if(frame >= effect->graphic->frames)
+            continue;
+        if(view == NULL || view->begin == NULL || view->screen_y_state == NULL ||
+           view->draw_graphic == NULL)
+            return sprite_error("missing func_261040 draw submission backend");
+        if(view->begin(view->context, 0x10) < 0)
+            return sprite_error("func_261040 draw begin backend failed");
+        *view->screen_y_state = y;
+        if(view->draw_graphic(view->context, effect->graphic, effect->direction,
+                               frame, x, y, draw_argument) < 0)
+            return sprite_error("func_261040 graphic submission backend failed");
+    }
+    return 1;
+}
+
 static int effect_unlink_tile(ps2_effect_manager_t *self, ps2_effect_t *effect) {
     const ps2_effect_world_view_t *world = self->world;
     const ps2_scn_map_t *map = world->map;
@@ -500,6 +572,7 @@ static int bind_graphic_metadata(void *ctx, const genie_graphic_t *graphic,
             buffer[i] = table->by_id[id];
         offsets[i].x = graphic_sound_half(deltas + i * 16u + 8u);
         offsets[i].y = graphic_sound_half(deltas + i * 16u + 10u);
+        offsets[i].direction = graphic_sound_half(deltas + i * 16u + 12u);
     }
     if(graphic->angle_sounds != 0) {
         ps2_graphic_angle_sound_t *angles = table->sound_buffers[graphic->id];
@@ -556,6 +629,7 @@ ps2_graphic_table_t *ps2_graphic_table_load(const uint8_t *buf, size_t size) {
         graphic->delta_count = (uint8_t)source->serialized_delta_count;
         graphic->delta_capacity = source->serialized_delta_count;
         graphic->sound_id = source->sound_id;
+        graphic->id = source->id;
         graphic->slp_id = source->slp_id;
         graphic->angle_sounds = source->angle_sounds;
         graphic->sound_capacity = source->angle_sounds != 0 ? source->angles : 0;
@@ -645,6 +719,52 @@ int ps2_func_183740(const ps2_sprite_t *self) {
     return self->graphic == NULL ? 0 : ps2_func_2634A0(self->graphic);
 }
 
+int ps2_func_262570(const ps2_graphic_t *self, int32_t direction, int32_t frame,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    uint32_t minimum_layer, const ps2_graphic_draw_view_t *view) {
+    if(self == NULL)
+        return sprite_error("missing func_262570 graphic");
+    if(direction >= self->angles)
+        direction = 0;
+    if(self->delta_count == 0 || self->deltas == NULL) {
+        if(view == NULL || view->draw_frame == NULL)
+            return sprite_error("missing func_262570 frame backend");
+        if(view->draw_frame(view->context, self, direction, frame,
+                             self->layer < 11 ? ground_x : x,
+                             self->layer < 11 ? ground_y : y,
+                             render_argument, draw_argument,
+                             (uint8_t)minimum_layer) < 0)
+            return sprite_error("func_262570 frame backend failed");
+        return 1;
+    }
+    if(self->delta_count > self->delta_capacity || self->delta_offsets == NULL)
+        return sprite_error("invalid func_262570 delta backing");
+    for(unsigned i = 0; i < self->delta_count; ++i) {
+        const ps2_graphic_delta_offset_t *offset = &self->delta_offsets[i];
+        const ps2_graphic_t *delta;
+        int32_t heading, dx, dy;
+        if(offset->direction >= 0 && direction != offset->direction)
+            continue;
+        delta = self->deltas[i];
+        if(delta == NULL || self->angles == 0)
+            return sprite_error("invalid func_262570 delta graphic/angle divisor");
+        heading = effect_signed_word((uint32_t)delta->angles * (uint32_t)direction);
+        heading /= self->angles;
+        dx = delta->layer < 11 ? ground_x : x;
+        dy = delta->layer < 11 ? ground_y : y;
+        dx = effect_signed_word((uint32_t)dx + (uint32_t)(int32_t)offset->x);
+        dy = effect_signed_word((uint32_t)dy + (uint32_t)(int32_t)offset->y);
+        if(view == NULL || view->draw_frame == NULL)
+            return sprite_error("missing func_262570 frame backend");
+        if(view->draw_frame(view->context, delta, heading, frame, dx, dy,
+                             render_argument, draw_argument,
+                             (uint8_t)minimum_layer) < 0)
+            return sprite_error("func_262570 delta frame backend failed");
+    }
+    return self->delta_count;
+}
+
 int ps2_func_2621E0(const ps2_graphic_t *self, int32_t direction,
                    int32_t frame, ps2_graphic_frame_t *out) {
     uint32_t mapped_direction = (uint32_t)direction, index;
@@ -693,6 +813,73 @@ int ps2_func_183390(ps2_sprite_t *self, int32_t x, int32_t y) {
         return sprite_error("invalid func_183390 sprite");
     memcpy(&self->f04, &low_x, sizeof(low_x));
     memcpy(&self->f06, &low_y, sizeof(low_y));
+    return 1;
+}
+
+static int32_t sprite_draw_half(int32_t value) {
+    uint16_t low = (uint16_t)value;
+    int16_t result;
+    memcpy(&result, &low, sizeof(result));
+    return result;
+}
+
+static int sprite_draw_visible(const ps2_sprite_t *self,
+                                const ps2_object_t *owner,
+                                const ps2_sprite_draw_view_t *view) {
+    int16_t world_player;
+    int32_t owner_player;
+    if(self->f0A == 0)
+        return 1;
+    if(owner == NULL)
+        return 0;
+    if(view == NULL || view->owner_view == NULL)
+        return sprite_error("missing original sprite owner-view backend");
+    if(view->owner_view(view->context, owner, &world_player, &owner_player) < 0)
+        return sprite_error("sprite owner-view backend failed");
+    return world_player == owner_player;
+}
+
+int ps2_func_183460(const ps2_sprite_t *self, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const ps2_object_t *owner,
+                    const ps2_sprite_draw_view_t *view) {
+    int visible;
+    if(self == NULL)
+        return sprite_error("invalid func_183460 sprite");
+    visible = sprite_draw_visible(self, owner, view);
+    if(visible < 0)
+        return -1;
+    if(!visible || self->graphic == NULL)
+        return 1;
+    x = effect_signed_word((uint32_t)x + (uint32_t)(int32_t)self->f04);
+    y = effect_signed_word((uint32_t)y + (uint32_t)(int32_t)self->f06);
+    return ps2_func_262570(self->graphic, sprite_draw_half(direction), self->frame,
+                           x, y, ground_x, ground_y, render_argument, draw_argument,
+                           0, view != NULL ? view->graphics : NULL) < 0 ? -1 : 1;
+}
+
+int ps2_func_183CC0(ps2_animated_sprite_t *self, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const ps2_object_t *owner,
+                    const ps2_sprite_draw_view_t *view) {
+    if(self == NULL)
+        return sprite_error("invalid func_183CC0 animated sprite");
+    if(self->base.graphic == NULL)
+        return 1;
+    if(ps2_func_183460(&self->base, direction, x, y, ground_x, ground_y,
+                       render_argument, draw_argument, owner, view) < 0)
+        return -1;
+    if(self->f19 != 0 && !(view != NULL && view->preserve_pending_sound)) {
+        if(view == NULL)
+            return sprite_error("missing func_183CC0 sound queue state");
+        if(view->queue_mask == 0 &&
+           ps2_func_261ED0(self->base.graphic, view->sounds, self->f18,
+                            self->base.frame, direction, owner, 0, 0) < 0)
+            return -1;
+        self->f19 = 0;
+    }
     return 1;
 }
 
@@ -888,6 +1075,46 @@ static int sprite_node_belongs(const ps2_sprite_node_pool_t *pool,
     uintptr_t base = (uintptr_t)pool->nodes, address = (uintptr_t)node;
     return address >= base && address - base < sizeof(pool->nodes) &&
            (address - base) % sizeof(*node) == 0;
+}
+
+int ps2_func_1829F0(const ps2_sprite_list_t *self,
+                    const ps2_sprite_node_pool_t *pool, int32_t direction,
+                    int32_t x, int32_t y, int32_t ground_x, int32_t ground_y,
+                    uintptr_t render_argument, uint32_t draw_argument,
+                    const ps2_sprite_draw_view_t *view) {
+    unsigned visited = 0;
+    int suppress = 0;
+    uint8_t order = 0;
+    if(self == NULL || (self->head != NULL && pool == NULL))
+        return sprite_error("invalid func_1829F0 sprite list/pool");
+    x = sprite_draw_half(x);
+    y = sprite_draw_half(y);
+    ground_x = sprite_draw_half(ground_x);
+    ground_y = sprite_draw_half(ground_y);
+    for(ps2_sprite_node_t *node = self->head; node != NULL; node = node->next) {
+        int status;
+        if(++visited > PS2_SPRITE_NODE_COUNT || !sprite_node_belongs(pool, node))
+            return sprite_error("invalid func_1829F0 sprite node/chain");
+        if(suppress && node->order == order)
+            continue;
+        suppress = 0;
+        if(node->sprite == NULL)
+            return sprite_error("missing func_1829F0 node sprite");
+        if(node->animated)
+            status = ps2_func_183CC0((ps2_animated_sprite_t *)node->sprite,
+                                      direction, x, y, ground_x, ground_y,
+                                      render_argument, draw_argument, self->owner, view);
+        else
+            status = ps2_func_183460(node->sprite, direction, x, y, ground_x, ground_y,
+                                      render_argument, draw_argument, self->owner, view);
+        if(status < 0)
+            return -1;
+        if((node->flags & 2u) != 0) {
+            suppress = 1;
+            order = node->order;
+        }
+    }
+    return 1;
 }
 
 int ps2_func_183150(ps2_sprite_node_pool_t *pool) {

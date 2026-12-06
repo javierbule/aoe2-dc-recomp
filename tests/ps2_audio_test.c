@@ -68,6 +68,27 @@ static void check_stereo_pcm(uint16_t cue, const char *data_path) {
         decoded += count;
     }
     assert(different && peak > 500);
+    {
+        size_t once_frames = ((uint64_t)stream.lead_bytes + stream.bytes) / 32u * 28u;
+        decoded = 0;
+        assert(ps2_audio_stream_start_once(cue, 40) == 0);
+        while(decoded < once_frames + 33) {
+            size_t count = once_frames + 33 - decoded;
+            if(count > 4097)
+                count = 4097;
+            memset(buffer, 0xA5, sizeof buffer);
+            assert(ps2_audio_stream_read(buffer, count) == 0);
+            for(size_t f = 0; f < count; ++f)
+                for(unsigned c = 0; c < 2; ++c)
+                    assert(buffer[f * 2 + c] ==
+                           (decoded + f < once_frames ? expected[c][decoded + f] : 0));
+            decoded += count;
+        }
+        memset(buffer, 0xA5, sizeof buffer);
+        assert(ps2_audio_stream_read(buffer, 17) == 0);
+        for(unsigned i = 0; i < 34; ++i)
+            assert(buffer[i] == 0);
+    }
     free(expected[0]);
     free(expected[1]);
     ps2_audio_stream_stop();

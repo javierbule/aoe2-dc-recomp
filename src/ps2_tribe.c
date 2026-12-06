@@ -1317,7 +1317,7 @@ int ps2_func_2E14C0(ps2_tribe_player_registration_view_t *self, ps2_object_t *ob
     if(self == NULL)
         return tribe_error("missing func_2E14C0 TRIBE player view");
     index = ps2_func_2077B0(self->player, object, flag1, flag4);
-    if(index < 0)
+    if(index < 0 && !ps2_object_player_add_skipped(self->player, index, flag1, flag4))
         return -1;
     original_index = (int16_t)index;
     if(object->master->unit_class == 11)

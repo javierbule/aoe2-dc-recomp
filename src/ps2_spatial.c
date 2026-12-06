@@ -189,11 +189,33 @@ static int obstruction_rectangle(const ps2_obstruction_grid_t *self,
     return 1;
 }
 
+/* Original byte table at 392070; bytes 32..255 are zero in the ELF. */
+static const uint8_t obstruction_terrain_classes[32] = {
+    4, 1, 2, 4, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 1,
+    4, 0, 4, 4, 4, 4, 1, 1, 4, 4, 2, 4, 4, 4, 4, 4
+};
+
+int ps2_func_1ED9B0(ps2_obstruction_grid_t *self, const ps2_scn_map_t *map) {
+    if(self == NULL || map == NULL || map->tiles == NULL)
+        return spatial_error("missing func_1ED9B0 original obstruction grid/map");
+    if(self->width != map->width || self->height != map->height ||
+       self->width < 0 || self->height < 0 ||
+       (size_t)self->width * (size_t)self->height > self->tile_count ||
+       self->tiles == NULL)
+        return spatial_error("func_1ED9B0 obstruction grid does not match map");
+    for(int32_t y = 0; y < self->height; ++y) {
+        for(int32_t x = 0; x < self->width; ++x) {
+            size_t index = (size_t)y * (size_t)self->width + (size_t)x;
+            uint8_t terrain = map->tiles[index].terrain;
+            uint32_t terrain_class = terrain < 32 ? obstruction_terrain_classes[terrain] : 0;
+            self->tiles[index] = (self->tiles[index] & UINT32_C(0xFFFFFF00)) | terrain_class;
+        }
+    }
+    return 1;
+}
+
 int ps2_func_1EE540(const float *costs, size_t cost_count) {
-    static const uint8_t masks[32] = {
-        4, 1, 2, 4, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 1,
-        4, 0, 4, 4, 4, 4, 1, 1, 4, 4, 2, 4, 4, 4, 4, 4
-    };
+    const uint8_t *masks = obstruction_terrain_classes;
     int result = 0;
     if(costs == NULL || cost_count < 32)
         return spatial_error("missing func_1EE540 original terrain cost storage");
