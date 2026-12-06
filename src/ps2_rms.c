@@ -605,6 +605,31 @@ static void execute_rms_tokens(rms_ctx_t *ctx, rms_stream_t *st) {
                 for(p = 1; p < ctx->world->player_count; ++p) {
                     int owner = gaia_only ? 0 : p;
                     int d = (oid == 109) ? 0 : (min_d > 0 ? min_d : 3);
+                    if(oid == 117) {
+                        /* Wall requests (fortress.rms asks for 9999) are not
+                         * stacked at one point: approximate the original ring
+                         * with one wall per free land tile at the mid radius. */
+                        float r = 0.5f * (float)(d + (max_d > d ? max_d : d));
+                        int x0 = (int)(ctx->px[p] - r) - 1, x1 = (int)(ctx->px[p] + r) + 1;
+                        int y0 = (int)(ctx->py[p] - r) - 1, y1 = (int)(ctx->py[p] + r) + 1;
+                        int placed = 0;
+                        for(int ty = y0; ty <= y1 && placed < num_obj; ++ty) {
+                            for(int tx = x0; tx <= x1 && placed < num_obj; ++tx) {
+                                float cx = (float)tx + 0.5f, cy = (float)ty + 0.5f;
+                                float dx = cx - ctx->px[p], dy = cy - ctx->py[p];
+                                float dd = sqrtf(dx * dx + dy * dy);
+                                if(dd < r - 0.5f || dd >= r + 0.5f)
+                                    continue;
+                                if(tx < 2 || ty < 2 || tx >= mw - 2 || ty >= mh - 2)
+                                    continue;
+                                if(is_water_terrain(ctx->world->map.tiles[ty * mw + tx].terrain))
+                                    continue;
+                                add_scn_unit(ctx, owner, (int16_t)oid, cx, cy, 0.0f);
+                                ++placed;
+                            }
+                        }
+                        continue;
+                    }
                     for(int g = 0; g < num_grp; ++g) {
                         float ang = (float)rms_rand_u(360) * 0.017453f;
                         float dist = (oid == 109) ? 0.0f : (float)(d + (max_d > d ? (int)rms_rand_u(max_d - d) : 0));

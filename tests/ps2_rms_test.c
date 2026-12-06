@@ -1350,6 +1350,37 @@ int main(int argc, char **argv) {
         ps2_campaign_session_release(s);
     }
 
+    {
+        ps2_rms_config_t cfg = {
+            .map_index = 6, .map_size = 144, .player_count = 4,
+            .player_civ = 1, .ai_civ = 2, .ai_civ_extra = {3, 4},
+            .game_mode = PS2_RMS_MODE_RANDOM_MAP, .seed = 0xF0E7u
+        };
+        ps2_campaign_session_t *s = ps2_rms_generate_session(&cfg, los, msg, sizeof msg);
+        assert(s != NULL && s->world != NULL);
+        for(int p = 1; p <= 4; ++p) {
+            const ps2_scn_player_t *sp = &s->world->player[p];
+            int walls = 0;
+            for(int u = 0; u < sp->unit_count; ++u) {
+                if(sp->units[u].type != 117)
+                    continue;
+                for(int v = 0; v < u; ++v)
+                    assert(sp->units[v].type != 117 ||
+                           (int)sp->units[v].x != (int)sp->units[u].x ||
+                           (int)sp->units[v].y != (int)sp->units[u].y);
+                ++walls;
+            }
+            assert(walls > 40 && walls < 200);
+        }
+        ps2_live_world_t *fortress = ps2_live_world_create(s, argv[2]);
+        assert(fortress != NULL);
+        for(int t = 0; t < 200; ++t)
+            assert(ps2_live_world_tick(fortress, 50) == 1);
+        ps2_live_world_release(fortress);
+        ps2_campaign_session_release(s);
+        puts("RMS Fortress: one bounded wall ring per player, live world starts OK");
+    }
+
     for(int players = 3; players <= 4; ++players) {
       for(int mode = PS2_RMS_MODE_RANDOM_MAP; mode <= PS2_RMS_MODE_DEATHMATCH; ++mode) {
         ps2_rms_config_t cfg = {

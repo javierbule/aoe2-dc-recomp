@@ -3,6 +3,16 @@
 Main changes per release. The [development guide](docs/DEVELOPMENT.md)
 documents each ported routine, its original address and its current limits.
 
+## Unreleased
+
+### Random maps
+
+- **Fortress** no longer fails to start: its `create_object WALL` request
+  (9999 walls per player) was stacked at one point and exhausted the object
+  pool. Walls now form one ring per player, one wall per free land tile at the
+  middle of the script's distance range. This is an approximation; the
+  original RMS object placer is not ported yet.
+
 ## 0.1.1 (beta)
 
 Experimental pre-release. Discs generated with the 0.1.1 Builder boot and play
