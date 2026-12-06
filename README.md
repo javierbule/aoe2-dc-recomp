@@ -198,6 +198,17 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
    PyInstaller, plus SHA-256 checksum files. It builds the tagged source and
    smoke-tests each frozen application with synthetic disc headers.
 
+**Antivirus reports for v0.1.1:** Some scanners flag the Windows and Linux
+Builder downloads. We have not established whether these detections are false
+positives; do not disable your antivirus or add an exclusion to run them.
+Download only from the [official release](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.1)
+and compare the downloaded file's SHA-256 against its adjacent `.sha256` file.
+On Linux, run `sha256sum -c AoE2DC-Builder-Linux-x86_64.tar.gz.sha256`
+in the download directory; on Windows, use
+`Get-FileHash .\AoE2DC-Builder-Windows.exe -Algorithm SHA256` and compare
+the result with `AoE2DC-Builder-Windows.exe.sha256`. Matching hashes establish
+that you downloaded the published file, **not** that it is safe.
+
 ## Repository layout
 
 | Path         | Contents                                                       |
