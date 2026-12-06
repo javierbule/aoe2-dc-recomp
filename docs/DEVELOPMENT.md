@@ -526,6 +526,10 @@ save/restore and live execution checks. Skirmish uses the `randomgame` script.
 This binds script ownership only; application setup, player references
 inside AI rules and trigger routing still require verification before
 non-identity gameplay can be enabled.
+Its interpreter may assign Gaia gold/stone mines in state 3 while they still
+have stock: the native type-10 update transitions their zero-hitpoint masters
+from state 2 on the first tick, but kind-5 gather actions can mine them. The
+idle-villager selector is not a port of the original AI economy.
 The live trigger evaluator's `300E50` condition13 now checks the original
 player+BA6 defeat state2 instead of assuming an empty object list means
 defeat. Focused tests cover live players with retained objects, exact

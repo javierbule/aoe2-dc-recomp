@@ -1200,7 +1200,10 @@ static ps2_object_t *ai_find_resource(ps2_live_world_t *w, ps2_object_list_t *ga
         ps2_object_t *g = gaia_lists[k]->items[j];
         int match = 0;
         float d2;
-        if(g == NULL || g->state != 2 || g->master == NULL || g->hitpoints <= 0.0f)
+        if(g == NULL || g->master == NULL ||
+           (!(g->state == 2 && g->hitpoints > 0.0f) &&
+            !(g->state == 3 && (g->master->id == 66 || g->master->id == 102) &&
+              g->carried_amount > 0.0f)))
             continue;
         if(kind == 0 && (g->master->id == 59 || g->master->id == 594 ||
                          g->master->unit_class == 9))

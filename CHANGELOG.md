@@ -34,6 +34,11 @@ documents each ported routine, its original address and its current limits.
   only one pending foundation per building type is placed at a time, and
   build-site search checks every player's objects so buildings no longer
   overlap.
+- **AI mining:** Gaia's gold and stone mines have zero master hitpoints and
+  enter state 3 on their first update while retaining their resource stock.
+  The interpreter now considers these mines when assigning idle villagers;
+  the native gather action can still collect from them. Focused RMS tests
+  confirm both gold and stone are deposited.
 
 ## 0.1.1 (beta)
 

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "dc_live_play.h"
+#include "ps2_ai.h"
 #include "ps2_campaign.h"
 #include "ps2_live_world.h"
 #include "ps2_random.h"
@@ -14,6 +15,52 @@
 #include "ps2_ui.h"
 
 static FILE *g_data;
+
+static void check_ai_mining(ps2_campaign_session_t *session, const char *elf) {
+    const int16_t mine_ids[] = {66, 102};
+    const int resource_ids[] = {3, 2};
+    for(size_t k = 0; k < 2; ++k) {
+        ps2_live_world_t *w = ps2_live_world_create(session, elf);
+        ps2_object_player_t *pl;
+        ps2_object_t *villager = NULL, *mine;
+        int targeted = 0;
+        float initial;
+        assert(w != NULL && w->ai_players[2] != NULL);
+        pl = &w->players[2];
+        for(int16_t i = 0; i < pl->objects.count; ++i) {
+            ps2_object_t *o = pl->objects.items[i];
+            if(o != NULL && o->master != NULL && o->master->id == 83) {
+                villager = o;
+                break;
+            }
+        }
+        assert(villager != NULL);
+        mine = ps2_live_world_spawn_unit(w, 0, mine_ids[k], villager->x + 3.0f,
+                                         villager->y, 0.0f, 2);
+        assert(mine != NULL && mine->carried_amount > 0.0f);
+        assert(ps2_live_world_tick(w, 50) == 1 && mine->state == 3);
+        w->ai_players[2]->rule_count = 0;
+        for(int i = 0; i < 4; ++i)
+            w->ai_players[2]->sn[i] = 0;
+        w->ai_players[2]->sn[k == 0 ? 2 : 3] = 100;
+        initial = pl->resources[resource_ids[k]];
+        ps2_ai_tick(w, w->ai_players[2], 2000);
+        for(int16_t i = 0; i < pl->objects.count; ++i) {
+            ps2_object_t *o = pl->objects.items[i];
+            if(o != NULL && o->master != NULL && o->master->unit_class == 4 &&
+               o->fCC != NULL && o->fCC->head != NULL &&
+               o->fCC->head->action != NULL && o->fCC->head->action->kind == 5 &&
+               o->fCC->head->action->target != NULL &&
+               o->fCC->head->action->target->master->id == mine_ids[k])
+                targeted = 1;
+        }
+        assert(targeted);
+        for(int t = 0; t < 3600 && pl->resources[resource_ids[k]] <= initial; ++t)
+            assert(ps2_live_world_tick(w, 50) >= 0);
+        assert(pl->resources[resource_ids[k]] > initial);
+        ps2_live_world_release(w);
+    }
+}
 
 static int command_index(const ps2_live_world_t *w, int kind, int16_t id) {
     ps2_live_cmd_t commands[DC_LIVE_COMMAND_PAGE_SIZE];
@@ -1494,6 +1541,7 @@ int main(int argc, char **argv) {
     };
     ps2_campaign_session_t *arabia = ps2_rms_generate_session(&cfg, los, msg, sizeof msg);
     assert(arabia != NULL);
+    check_ai_mining(arabia, argv[2]);
     ps2_live_world_t *w = ps2_live_world_create(arabia, argv[2]);
     assert(w != NULL && w->ai_players[2] != NULL);
     {
