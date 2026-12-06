@@ -3,6 +3,7 @@
 #endif
 #include "ps2_ai.h"
 #include "ps2_live_world.h"
+#include "ps2_math.h"
 #include "ps2_random.h"
 #include "genie_data.h"
 
@@ -796,7 +797,12 @@ static void pick_script_name(const ps2_live_world_t *w, int player,
     if(w == NULL || w->session == NULL || player < 2 || player >= PS2_SCN_MAX_PLAYERS)
         return;
     if(w->session->campaign_resource == 0) {
-        snprintf(out, cap, "ai_petersen_rules");
+        /* 2E1Dxx passes "RandomGame" (4D08B8) to 2A9830 as the script that
+         * 2A98B0 loads; 21A3F0 lowercases it. Its top level loads
+         * petersen_constants, map/supplement/groups/resign and then
+         * ai_petersen_rules, so compiling the latter alone leaves every
+         * defconst unresolved. */
+        snprintf(out, cap, "randomgame");
         return;
     }
     scenario = w->session->world;
@@ -973,12 +979,22 @@ static int count_player_units(const ps2_live_world_t *w, int p, int16_t master_i
     return cnt;
 }
 
+static int16_t native_tech_status(const ps2_live_world_t *w, int p, int16_t tid) {
+    if(tid < 0 || tid >= w->native_tech_count || w->native_tech_states[p] == NULL ||
+       tid >= w->native_player_tech_count[p])
+        return -1;
+    return w->native_tech_states[p][tid].status;
+}
+
+static int16_t native_tech_location(const ps2_live_world_t *w, int16_t tid) {
+    const uint8_t *r = w->native_tech_defs[tid].bytes + 0x36;
+    return (int16_t)(r[0] | (r[1] << 8));
+}
+
 static int player_age(const ps2_live_world_t *w, int p) {
-    if(w->tech_status[p] == NULL)
-        return 0;
-    if(w->tech_count > 103 && w->tech_status[p][103] == 3u) return 3;
-    if(w->tech_count > 102 && w->tech_status[p][102] == 3u) return 2;
-    if(w->tech_count > 101 && w->tech_status[p][101] == 3u) return 1;
+    if(native_tech_status(w, p, 103) == 3) return 3;
+    if(native_tech_status(w, p, 102) == 3) return 2;
+    if(native_tech_status(w, p, 101) == 3) return 1;
     return 0;
 }
 
@@ -1006,10 +1022,12 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_STONE: return cmp_i32((int32_t)pl->resources[2], nd->cmp, nd->b);
     case AI_OP_GOLD: return cmp_i32((int32_t)pl->resources[3], nd->cmp, nd->b);
     case AI_OP_POP: return cmp_i32((int32_t)pl->resources[11], nd->cmp, nd->b);
-    case AI_OP_POP_HEADROOM:
-        return cmp_i32((int32_t)(pl->resources[32] - pl->resources[11]), nd->cmp, nd->b);
-    case AI_OP_HOUSE_HEADROOM:
-        return cmp_i32((int32_t)(pl->resources[4] - pl->resources[11]), nd->cmp, nd->b);
+    case AI_OP_POP_HEADROOM: /* 28AFA0: round(r32 - (r11 + r4)) */
+        return cmp_i32(ps2_func_123350(pl->resources[32] -
+                                       (pl->resources[11] + pl->resources[4])),
+                       nd->cmp, nd->b);
+    case AI_OP_HOUSE_HEADROOM: /* 289EC0: round(r4) */
+        return cmp_i32(ps2_func_123350(pl->resources[4]), nd->cmp, nd->b);
     case AI_OP_MIL_POP:
         return cmp_i32((int32_t)pl->resources[40], nd->cmp, nd->b);
     case AI_OP_CIV_POP:
@@ -1027,47 +1045,30 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         const ps2_object_master_t *m;
         if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
             return 0;
-        if(!m->f42 || count_player_units(w, p, m->train_location, 1, 0) == 0)
+        /* 288C80: availability, 2E01E0(player, id, 1, NULL, 0, 1, 1), then
+         * a train location. */
+        if(!m->f42 || ps2_func_2E01E0(pl, mid, 1.0f, NULL, 0, 1, 1) <= 0)
             return 0;
-        for(int k = 0; k < 3; ++k) {
-            if(m->costs[k].mode != 0 && m->costs[k].id >= 0 &&
-               (size_t)m->costs[k].id < pl->resource_count &&
-               pl->resources[m->costs[k].id] < (float)m->costs[k].amount)
-                return 0;
-        }
-        return pl->resources[4] > pl->resources[11];
+        return count_player_units(w, p, m->train_location, 1, 0) > 0;
     }
     case AI_OP_CAN_BUILD: {
         int16_t mid = (int16_t)nd->b;
         const ps2_object_master_t *m;
         if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
             return 0;
-        if(!m->f42)
+        /* 288400 rejects these ids, then checks availability and
+         * 2E01E0(player, id, 1, NULL, 1, 1, 1). */
+        if(mid == 72 || mid == 117 || mid == 155 || mid == 487 || !m->f42)
             return 0;
-        for(int k = 0; k < 3; ++k) {
-            if(m->costs[k].mode != 0 && m->costs[k].id >= 0 &&
-               (size_t)m->costs[k].id < pl->resource_count &&
-               pl->resources[m->costs[k].id] < (float)m->costs[k].amount)
-                return 0;
-        }
-        return 1;
+        return ps2_func_2E01E0(pl, mid, 1.0f, NULL, 1, 1, 1) > 0;
     }
     case AI_OP_CAN_RESEARCH: {
         int16_t tid = (int16_t)nd->b;
-        const ps2_live_tech_def_t *td;
-        if(tid < 0 || tid >= w->tech_count || w->tech_status[p] == NULL ||
-           w->tech_status[p][tid] != 1u || w->research_tech_id[p] >= 0)
+        if(native_tech_status(w, p, tid) != 1 ||
+           count_player_units(w, p, native_tech_location(w, tid), 1, 0) == 0)
             return 0;
-        td = &w->tech_defs[tid];
-        if(count_player_units(w, p, td->location, 1, 0) == 0)
-            return 0;
-        for(int k = 0; k < 3; ++k) {
-            if(td->cost_paid[k] != 0 && td->cost_id[k] >= 0 &&
-               (size_t)td->cost_id[k] < pl->resource_count &&
-               pl->resources[td->cost_id[k]] < (float)td->cost_amt[k])
-                return 0;
-        }
-        return 1;
+        /* 2D3EA0 with charge 0 only checks availability and cost. */
+        return ps2_func_2D3EA0(pl->technology, tid, 0, NULL, -1) > 0;
     }
     case AI_OP_GOAL: return ai->goals[nd->a & 63u] == nd->b;
     case AI_OP_TIMER: {
@@ -1099,17 +1100,18 @@ static ps2_object_t *find_player_building_for_cmd(const ps2_live_world_t *w, int
     return NULL;
 }
 
-static int find_build_site(const ps2_live_world_t *w, int p, int16_t mid,
+static int find_build_site(ps2_live_world_t *w, int p, int16_t mid,
                            float *ox, float *oy) {
     const ps2_object_player_t *pl = &w->players[p];
+    const ps2_object_master_t *m;
     const ps2_object_t *anchor = NULL;
-    float r_need = 1.5f;
+    float gap, frac;
     int16_t i;
-    int ring, dir;
-    if(mid >= 0 && (size_t)mid < pl->master_count && pl->master[mid] != NULL) {
-        float sx = pl->master[mid]->size_x;
-        if(sx > 0.5f) r_need = sx + 0.8f;
-    }
+    int ring, active, found = -1;
+    if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
+        return -1;
+    gap = m->size_x + 1.0f;
+    frac = fmodf(m->size_x, 1.0f) != 0.0f ? 0.5f : 0.0f;
     for(i = 0; i < pl->objects.count; ++i) {
         const ps2_object_t *o = pl->objects.items[i];
         if(o != NULL && o->state == 2 && o->master != NULL &&
@@ -1123,14 +1125,19 @@ static int find_build_site(const ps2_live_world_t *w, int p, int16_t mid,
     if(anchor == NULL)
         return -1;
 
-    static const float dx[8] = {1.f, 1.f, 0.f, -1.f, -1.f, -1.f, 0.f, 1.f};
-    static const float dy[8] = {0.f, 1.f, 1.f, 1.f, 0.f, -1.f, -1.f, -1.f};
-    for(ring = 4; ring <= 14; ring += 2) {
-        for(dir = 0; dir < 8; ++dir) {
-            float tx = anchor->x + dx[dir] * (float)ring;
-            float ty = anchor->y + dy[dir] * (float)ring;
-            int mx = (int)tx, my = (int)ty, busy = 0;
+    active = w->active_player;
+    w->active_player = p;
+    for(ring = 4; ring <= 20 && found != 0; ++ring) {
+        int cx = (int)anchor->x, cy = (int)anchor->y;
+        for(int k = 0; k < ring * 8 && found != 0; ++k) {
+            int side = k / (ring * 2), off = k % (ring * 2) - ring;
+            int mx = side == 0 ? cx + off : side == 1 ? cx + ring :
+                     side == 2 ? cx - off : cx - ring;
+            int my = side == 0 ? cy - ring : side == 1 ? cy + off :
+                     side == 2 ? cy + ring : cy - off;
+            float tx = (float)mx + frac, ty = (float)my + frac;
             uint8_t ter;
+            int busy = 0;
             if(mx < 2 || my < 2 || mx >= w->map_copy.width - 2 ||
                my >= w->map_copy.height - 2)
                 continue;
@@ -1138,25 +1145,95 @@ static int find_build_site(const ps2_live_world_t *w, int p, int16_t mid,
             if(ter == 1 || ter == 4 || ter == 10 || ter == 13 || ter == 19 ||
                ter == 22 || ter == 23)
                 continue;
-            for(int32_t j = 0; j < w->registry.count; ++j) {
-                const ps2_object_t *o = w->registry.objects[j];
+            /* Leave walking room between buildings. */
+            for(int q = 0; q < PS2_SCN_MAX_PLAYERS && !busy; ++q)
+            for(int16_t j = 0; j < w->players[q].objects.count && !busy; ++j) {
+                const ps2_object_t *o = w->players[q].objects.items[j];
                 if(o != NULL && o->state <= 2 && o->master != NULL &&
-                   o->master->type >= GENIE_UNIT_FLAG) {
-                    float ddx = o->x - tx, ddy = o->y - ty;
-                    if(ddx * ddx + ddy * ddy < (r_need + 1.2f) * (r_need + 1.2f)) {
+                   o->master->type == GENIE_UNIT_BUILDING) {
+                    float ddx = fabsf(o->x - tx), ddy = fabsf(o->y - ty);
+                    if(ddx < gap + o->master->size_x && ddy < gap + o->master->size_y)
                         busy = 1;
-                        break;
-                    }
                 }
             }
-            if(!busy) {
-                *ox = tx;
-                *oy = ty;
-                return 0;
+            if(busy || ps2_live_world_site_clear(w, mid, tx, ty) != 1)
+                continue;
+            *ox = tx;
+            *oy = ty;
+            found = 0;
+        }
+    }
+    w->active_player = active;
+    return found;
+}
+
+/* Computer players (player+00 != 1) keep a targetless kind0x6E gather or
+ * kind0x65 build action in its search state (3) until the AI retasks the
+ * villager. */
+static int ai_villager_needs_task(const ps2_object_t *v) {
+    const ps2_action_state_t *a;
+    if(v->fCC->head == NULL || (a = v->fCC->head->action) == NULL)
+        return 1;
+    return (a->kind == 0x6E || a->kind == 0x65) && a->f0C == 3 && a->target == NULL;
+}
+
+static int ai_farm_taken(const ps2_object_list_t *pl, const ps2_object_t *farm) {
+    for(int16_t i = 0; i < pl->count; ++i) {
+        const ps2_object_t *u = pl->items[i];
+        if(u != NULL && u->state == 2 && u->fCC != NULL && u->fCC->head != NULL &&
+           u->fCC->head->action != NULL && u->fCC->head->action->target == farm)
+            return 1;
+    }
+    return 0;
+}
+
+/* Nearest gaia resource of the wanted kind (0 food, 1 wood, 3 gold, 2 stone);
+ * food also accepts an unworked completed farm of the villager's player. */
+static ps2_object_t *ai_find_resource(ps2_live_world_t *w, ps2_object_list_t *gaia_lists[2],
+                                      const ps2_object_list_t *pl, const ps2_object_t *v,
+                                      int kind) {
+    ps2_object_t *best = NULL;
+    float best_d2 = 60.0f * 60.0f;
+    (void)w;
+    for(int k = 0; k < 2; ++k)
+    for(int16_t j = 0; j < gaia_lists[k]->count; ++j) {
+        ps2_object_t *g = gaia_lists[k]->items[j];
+        int match = 0;
+        float d2;
+        if(g == NULL || g->state != 2 || g->master == NULL || g->hitpoints <= 0.0f)
+            continue;
+        if(kind == 0 && (g->master->id == 59 || g->master->id == 594 ||
+                         g->master->unit_class == 9))
+            match = 1;
+        else if(kind == 1 && g->master->unit_class == 15)
+            match = 1;
+        else if(kind == 3 && g->master->id == 66)
+            match = 1;
+        else if(kind == 2 && g->master->id == 102)
+            match = 1;
+        if(!match) continue;
+        d2 = (g->x - v->x) * (g->x - v->x) + (g->y - v->y) * (g->y - v->y);
+        if(d2 < best_d2) {
+            best_d2 = d2;
+            best = g;
+        }
+    }
+    if(kind == 0 && best == NULL) {
+        best_d2 = 60.0f * 60.0f;
+        for(int16_t j = 0; j < pl->count; ++j) {
+            ps2_object_t *f = pl->items[j];
+            float d2;
+            if(f == NULL || f->state != 2 || f->master == NULL || f->master->id != 50 ||
+               f->carried_amount <= 0.0f || ai_farm_taken(pl, f))
+                continue;
+            d2 = (f->x - v->x) * (f->x - v->x) + (f->y - v->y) * (f->y - v->y);
+            if(d2 < best_d2) {
+                best_d2 = d2;
+                best = f;
             }
         }
     }
-    return -1;
+    return best;
 }
 
 static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
@@ -1175,13 +1252,11 @@ static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
         ps2_object_t *v = pl->items[i];
         int wants_kind = 0;
         ps2_object_t *best = NULL;
-        float best_d2 = 30.0f * 30.0f;
-        int16_t j;
         if(v == NULL || v->state != 2 || v->master == NULL || v->fCC == NULL ||
            v->master->unit_class != 4)
             continue;
         ++n_vil;
-        if(v->f14C != NULL && v->f14C->head != NULL)
+        if(!ai_villager_needs_task(v))
             continue;
         {
             int tot = want_food + want_wood + want_gold + ai->sn[SN_STONE_PCT];
@@ -1193,28 +1268,12 @@ static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
             else if(mod < want_food + want_wood + want_gold) wants_kind = 3;
             else wants_kind = 2;
         }
-        for(int k = 0; k < 2; ++k)
-        for(j = 0; j < gaia_lists[k]->count; ++j) {
-            ps2_object_t *g = gaia_lists[k]->items[j];
-            int match = 0;
-            float d2;
-            if(g == NULL || g->state != 2 || g->master == NULL || g->hitpoints <= 0.0f)
-                continue;
-            if(wants_kind == 0 && (g->master->id == 59 || g->master->id == 594 ||
-                                   g->master->unit_class == 9))
-                match = 1;
-            else if(wants_kind == 1 && g->master->unit_class == 15)
-                match = 1;
-            else if(wants_kind == 3 && g->master->id == 66)
-                match = 1;
-            else if(wants_kind == 2 && g->master->id == 102)
-                match = 1;
-            if(!match) continue;
-            d2 = (g->x - v->x) * (g->x - v->x) + (g->y - v->y) * (g->y - v->y);
-            if(d2 < best_d2) {
-                best_d2 = d2;
-                best = g;
-            }
+        for(int attempt = 0; attempt < 4 && best == NULL; ++attempt) {
+            static const int order[4] = {0, 1, 3, 2};
+            int kind = attempt == 0 ? wants_kind : order[attempt - 1];
+            if(attempt > 0 && kind == wants_kind)
+                kind = order[3];
+            best = ai_find_resource(w, gaia_lists, pl, v, kind);
         }
         if(best != NULL &&
            ps2_func_13A280(v, best, -1, best->x, best->y, best->z, &w->action_queue_view) >= 0)
@@ -1255,7 +1314,7 @@ static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
            u->master->type != GENIE_UNIT_CREATABLE || u->master->unit_class == 4 ||
            u->master->speed <= 0.0f)
             continue;
-        if(u->f14C != NULL && u->f14C->head != NULL)
+        if(u->fCC->head != NULL)
             continue;
         (void)ps2_func_13A280(u, target, -1, tx, ty, target->z, &w->action_queue_view);
     }
@@ -1323,13 +1382,24 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
             }
             case AI_ACT_BUILD: {
                 float bx = 0.0f, by = 0.0f;
+                const ps2_object_player_t *bp = &w->players[p];
+                const ps2_object_master_t *bm =
+                    (act->arg0 >= 0 && (size_t)act->arg0 < bp->master_count)
+                        ? bp->master[act->arg0] : NULL;
+                if(bm == NULL || bm->type != GENIE_UNIT_BUILDING || !bm->f42 ||
+                   ps2_func_2E01E0(bp, act->arg0, 1.0f, NULL, 1, 0, 0) <= 0)
+                    break;
+                /* One pending foundation per building type at a time. */
+                if(count_player_units(w, p, act->arg0, 1, 1) >
+                   count_player_units(w, p, act->arg0, 1, 0))
+                    break;
                 if(find_build_site(w, p, act->arg0, &bx, &by) == 0)
                     (void)ps2_live_world_place_building_for(w, p, act->arg0, bx, by);
                 break;
             }
             case AI_ACT_RESEARCH: {
-                if(act->arg0 >= 0 && act->arg0 < w->tech_count) {
-                    int16_t loc = w->tech_defs[act->arg0].location;
+                if(native_tech_status(w, p, act->arg0) == 1) {
+                    int16_t loc = native_tech_location(w, act->arg0);
                     ps2_object_t *b = find_player_building_for_cmd(w, p, loc);
                     if(b != NULL)
                         (void)ps2_live_world_research_tech_for(w, p, b, act->arg0);

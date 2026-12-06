@@ -861,9 +861,8 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
             sp->attr[1] = (float)session->world->scenario.resources[p - 1][1];
             sp->attr[2] = (float)session->world->scenario.resources[p - 1][2];
             sp->attr[3] = (float)session->world->scenario.resources[p - 1][3];
-            sp->attr[4] = 5.0f;
             sp->attr[32] = 75.0f;
-            sp->attr_mask = UINT64_C(0x1F) | (UINT64_C(1) << 32);
+            sp->attr_mask = UINT64_C(0x0F) | (UINT64_C(1) << 32);
         }
     }
 
@@ -902,7 +901,7 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         return NULL;
     }
     session->los_tables = los_tables;
-    session->campaign_resource = 0; /* Triggers E[4] ai_petersen_rules in ps2_ai */
+    session->campaign_resource = 0; /* Triggers the E[4] RandomGame script in ps2_ai */
     session->scenario_index = map_idx;
     snprintf(session->version, sizeof session->version, "1.19");
     snprintf(msg, msg_size, "RMS %s %dx%d %s vs %s (%uu)",

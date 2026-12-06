@@ -12,6 +12,28 @@ documents each ported routine, its original address and its current limits.
   pool. Walls now form one ring per player, one wall per free land tile at the
   middle of the script's distance range. This is an approximation; the
   original RMS object placer is not ported yet.
+- Skirmish AI players now run the `randomgame` E[4] script instead of
+  `ai_petersen_rules`, and starting housing comes from the native population
+  storages (Town Center and houses) rather than a fixed headroom of 5.
+
+### Gameplay
+
+- **Path chain leak:** `owner_path_2F4`, `owner_path_288` and the temporary
+  recovery path reset a chain with `1FCD90` and dropped the pointer, so the
+  960-chain pool ran out after about ten minutes and gatherers stopped
+  depositing. They now release it with `1FC610`, as the original does.
+- **Civilian population:** retiring a unit of type 70 or higher now calls
+  `272A90(-1)`, as the original destructor `272DD0` does, so dead villagers
+  free their population slot and the AI keeps training.
+- **AI research:** AI players can queue research (the queue paths refused any
+  player with an AI), and the AI's `can-research`, `research` and
+  `current-age` read the native technology states. The skirmish AI now
+  reaches the Feudal Age.
+- **AI economy (interpreter heuristics, not original code):** idle and stuck
+  villagers are retasked, food gatherers also use the player's own farms,
+  only one pending foundation per building type is placed at a time, and
+  build-site search checks every player's objects so buildings no longer
+  overlap.
 
 ## 0.1.1 (beta)
 

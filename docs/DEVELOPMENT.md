@@ -522,7 +522,7 @@ an AI script. Missing sources, overlong names and missing named scripts
 are diagnosed instead of substituting another script. Tests compile the
 real mixed-case Wallace7 name, a different explicitly named archive
 script and source2's script at target3, alongside existing AI state
-save/restore and live execution checks. Skirmish retains `ai_petersen_rules`.
+save/restore and live execution checks. Skirmish uses the `randomgame` script.
 This binds script ownership only; application setup, player references
 inside AI rules and trigger routing still require verification before
 non-identity gameplay can be enabled.

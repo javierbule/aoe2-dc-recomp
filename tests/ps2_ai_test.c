@@ -339,10 +339,10 @@ int main(int argc, char **argv) {
         ps2_campaign_session_release(mapped);
     }
 
-    /* Switch session to skirmish (campaign_resource=0) momentarily to test full ai_petersen_rules. */
+    /* Switch session to skirmish (campaign_resource=0) momentarily to test the RandomGame skirmish script. */
     session->campaign_resource = 0;
     ps2_ai_player_t *pet = ps2_ai_create_for_player(w, 2, abuf, asz);
-    assert(pet != NULL && strcmp(pet->script_name, "ai_petersen_rules") == 0);
+    assert(pet != NULL && strcmp(pet->script_name, "randomgame") == 0);
     assert(pet->rule_count >= 100);
     {
         ps2_ai_player_t *original = w->ai_players[2];
@@ -374,6 +374,6 @@ int main(int argc, char **argv) {
     free(abuf);
     ps2_campaign_runtime_shutdown();
     fclose(g_data);
-    printf("ps2_ai: OK (122 E[4] scripts decoded, wallace-scn7_player_2 & ai_petersen_rules live)\n");
+    printf("ps2_ai: OK (122 E[4] scripts decoded, wallace-scn7_player_2 & randomgame live)\n");
     return 0;
 }

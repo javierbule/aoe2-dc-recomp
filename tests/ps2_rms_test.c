@@ -871,6 +871,9 @@ static void check_native_training_completion(ps2_live_world_t *w) {
     const ps2_object_master_t *master = player->master[83];
     int count = player->objects.count;
     float pending = player->resources[81], saved_step = w->path_world_view.step;
+    /* Native TC housing (5) is used up by the starting units; three births
+     * below need explicit headroom or 270660 refuses with reason 4. */
+    player->resources[4] += 3.0f;
     assert(building != NULL && building->f157 == 0 && building->f14C->head == NULL &&
            master != NULL && master->build_time > 0 && building->master->fD4 > 0.0f);
     assert(ps2_func_26FCC0(building, 83, 1, &w->production_cancel_view) == 1 &&
@@ -1423,7 +1426,7 @@ int main(int argc, char **argv) {
                 continue;
             assert(multi->ai_players[p] != NULL &&
                    multi->ai_players[p]->player_index == p &&
-                   strcmp(multi->ai_players[p]->script_name, "ai_petersen_rules") == 0);
+                   strcmp(multi->ai_players[p]->script_name, "randomgame") == 0);
             if(p > 2)
                 assert(multi->ai_players[p]->rules != multi->ai_players[p - 1]->rules &&
                        multi->native_tech_states[p] != multi->native_tech_states[p - 1]);
@@ -1483,7 +1486,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    /* Boot Arabia into full live world with AI running ai_petersen_rules + host render. */
+    /* Boot Arabia into full live world with AI running randomgame + host render. */
     ps2_rms_config_t cfg = {
         .map_index = 0, .map_size = 96, .player_count = 2,
         .player_civ = 1, .ai_civ = 13, .game_mode = PS2_RMS_MODE_RANDOM_MAP,
@@ -1501,7 +1504,7 @@ int main(int argc, char **argv) {
         assert(restricted > 0 && !arabia->all_techs);
     }
     check_elevation_seams(w, argv[1]);
-    assert(strcmp(w->ai_players[2]->script_name, "ai_petersen_rules") == 0);
+    assert(strcmp(w->ai_players[2]->script_name, "randomgame") == 0);
     uint32_t tree_headings = 0;
     for(int i = 0; i < w->registry.count; ++i) {
         const ps2_object_t *object = w->registry.objects[i];
@@ -1591,17 +1594,35 @@ int main(int argc, char **argv) {
             ai_units += o != NULL && o->owner == &w->players[2] && o->master != NULL &&
                         (o->master->id == 83 || o->master->id == 293);
         }
+        /* The live AI keeps queueing villagers, so wait for a birth rather
+         * than an empty queue; the extra headroom keeps housing out of it. */
         w->players[2].resources[0] += 50.0f;
+        w->players[2].resources[4] += 1.0f;
         assert(ps2_live_world_train_unit_for(w, 2, ai_center, 83) == 1 &&
-               ai_center->f157 == 1);
-        for(int t = 0; t < 1200 && ai_center->f157 > 0; ++t)
+               ai_center->f157 >= 1);
+        for(int t = 0; t < 1200 && born <= ai_units; ++t) {
             assert(ps2_live_world_tick(w, 50) >= 0);
-        for(int i = 0; i < w->registry.count; ++i) {
-            const ps2_object_t *o = w->registry.objects[i];
-            born += o != NULL && o->owner == &w->players[2] && o->master != NULL &&
-                    (o->master->id == 83 || o->master->id == 293);
+            born = 0;
+            for(int i = 0; i < w->registry.count; ++i) {
+                const ps2_object_t *o = w->registry.objects[i];
+                born += o != NULL && o->owner == &w->players[2] && o->master != NULL &&
+                        (o->master->id == 83 || o->master->id == 293);
+            }
         }
-        assert(ai_center->f157 == 0 && born > ai_units && w->ai_stop_count == 0);
+        assert(born > ai_units && w->ai_stop_count == 0);
+    }
+
+    {
+        /* AI players queue research through the same 26FC20 path. */
+        ps2_object_t *ai_center = research_town_center(w, 2);
+        ps2_object_player_t *ai = &w->players[2];
+        for(int r = 0; r < 4; ++r)
+            ai->resources[r] += 1000.0f;
+        /* Feudal Age is enabled once its two Dark Age building prerequisites
+         * exist; mark it available directly. */
+        w->native_tech_states[2][101].status = 1;
+        assert(w->ai_players[2] != NULL &&
+               ps2_live_world_research_tech_for(w, 2, ai_center, 101) == 1);
     }
 
     ps2_live_world_release(w);
@@ -1611,6 +1632,6 @@ int main(int argc, char **argv) {
     ps2_campaign_runtime_shutdown();
     fclose(g_data);
     ps2_ui_unload();
-    printf("ps2_rms: OK (14/14 PS2 .rms maps, 3/4-player live modes, Arabia + ai_petersen_rules)\n");
+    printf("ps2_rms: OK (14/14 PS2 .rms maps, 3/4-player live modes, Arabia + randomgame)\n");
     return 0;
 }

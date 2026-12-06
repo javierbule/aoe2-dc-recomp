@@ -786,6 +786,10 @@ static int live_retire_object(ps2_object_t *self) {
       return -1;
     self->fC8 = NULL;
   }
+  /* 272DD0, the type-70 destructor, undoes the r37/r40 count from 272E80. */
+  if (self->master != NULL && self->master->type >= 70 &&
+      ps2_func_272A90(self, -1.0f) < 0)
+    return -1;
   /* The live sprite list is pooled, whereas the base destructor frees it. */
   if (ps2_func_1820F0(self->sprites, &w->sprite_nodes, 0) < 0)
     return -1;
@@ -897,6 +901,9 @@ static int live_set_state_70(ps2_object_t *self, int32_t state) {
     ps2_live_world_t *w = world_from_object(self);
     if (w == NULL)
       return live_error("missing building completion world");
+    /* Native 26C734: vt+0x388 adds mode>=4 storage on completion. */
+    if (ps2_func_26C2D0(self) < 0)
+      return -1;
     /* Native 26C7A4, within the still-partial building state adapter. */
     if (live_set_graphic(self, &w->graphic_view,
                          self->master->standing_graphic) < 0)
@@ -918,6 +925,9 @@ static int live_set_state_70(ps2_object_t *self, int32_t state) {
     if (live_building_research(w, self, 1) < 0)
       return -1;
   }
+  /* Native 26CC68: vt+0x384 removes the storage when 2 -> 3. */
+  if (revoke && ps2_func_26C1F0(self) < 0)
+    return -1;
   if (ps2_func_268200(self, state) < 0)
     return -1;
   if (revoke) {
@@ -1111,10 +1121,7 @@ static int live_destroy_358(ps2_object_t *self) {
 
 static int live_recover_tick_temp(ps2_live_world_t *w) {
   if (w->pending_chain != NULL) {
-    if (w->pending_chain->node != NULL)
-      (void)ps2_func_1FCD90(&w->path_world_view, w->pending_chain);
-    else
-      (void)ps2_func_1FC610(&w->path_world_view, w->pending_chain);
+    (void)ps2_func_1FC610(&w->path_world_view, w->pending_chain);
     w->pending_chain = NULL;
   }
   if (w->temp_path_node.vectors != NULL || w->temp_path_node.f1C != NULL)
@@ -1139,8 +1146,9 @@ static int live_owner_path_2F4(ps2_object_t *owner, int32_t target_id, float x,
     *result = 0;
   if (w == NULL || owner == NULL)
     return -1;
+  /* Release the slot, not just reset it: dropping a reset chain leaks pool bits. */
   if (owner->fB4 != NULL)
-    (void)ps2_func_1FCD90(&w->path_world_view, owner->fB4);
+    (void)ps2_func_1FC610(&w->path_world_view, owner->fB4);
   owner->fB4 = NULL;
 
   chain = ps2_func_1FC4F0(&w->path_pools);
@@ -1148,6 +1156,8 @@ static int live_owner_path_2F4(ps2_object_t *owner, int32_t target_id, float x,
   if (chain == NULL || node == NULL) {
     if (chain != NULL)
       (void)ps2_func_1FC610(&w->path_world_view, chain);
+    if (node != NULL)
+      (void)ps2_func_333660(&w->path_world_view, node);
     return 1;
   }
   p_start[0] = owner->x;
@@ -1184,7 +1194,7 @@ static int live_owner_path_288(ps2_object_t *owner, int32_t *result) {
   (void)live_recover_tick_temp(w);
   if (r < 0) {
     if (owner->fB4 != NULL) {
-      (void)ps2_func_1FCD90(&w->path_world_view, owner->fB4);
+      (void)ps2_func_1FC610(&w->path_world_view, owner->fB4);
       owner->fB4 = NULL;
     }
     if (result != NULL)
@@ -3990,6 +4000,12 @@ static ps2_object_t *spawn_unit_internal(
       return NULL;
     if (live_index_created(w, obj) < 0)
       return NULL;
+    /* 263A30 applies the master's mode 1/2 storage and 272E80 counts
+     * creatable units into r37/r40. */
+    if (ps2_func_264290(obj) < 0)
+      return NULL;
+    if (ptype == 0x46 && ps2_func_272A90(obj, 1.0f) < 0)
+      return NULL;
     if (scn_id >= 0 && w->scn_unit_ids != NULL && w->live_unit_ids != NULL &&
         w->scn_id_count < w->scn_id_cap) {
       w->scn_unit_ids[w->scn_id_count] = scn_id;
@@ -4009,6 +4025,10 @@ static ps2_object_t *spawn_unit_internal(
           return NULL;
         }
       }
+      /* 26BA70 creates buildings in state 0; 26C600's 0->2 transition adds
+       * the mode>=4 storage (housing) through vt+0x388. */
+      if (obj->state == 2 && ps2_func_26C2D0(obj) < 0)
+        return NULL;
       if (obj->state == 2 && live_building_research(w, obj, 1) < 0)
         return NULL;
     }
@@ -5680,16 +5700,28 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       }
     }
     if (ordered == 0) {
+      /* Nearest villager not already constructing (head kind 0x65). */
+      ps2_object_t *builder = NULL;
+      float best_d2 = 0.0f;
       for (int16_t j = 0; j < pl->objects.count; ++j) {
         ps2_object_t *v = pl->objects.items[j];
-        if (v != NULL && v->state == 2 && v->master != NULL && v->fCC != NULL &&
-            (v->master->unit_class == 4 || v->master->id == 83 ||
-             v->master->id == 293)) {
-          (void)ps2_func_13A280(v, b, -1, b->x, b->y, b->z,
-                                &w->action_queue_view);
-          break;
+        float d2;
+        if (v == NULL || v->state != 2 || v->master == NULL || v->fCC == NULL ||
+            !(v->master->unit_class == 4 || v->master->id == 83 ||
+              v->master->id == 293))
+          continue;
+        if (v->fCC->head != NULL && v->fCC->head->action != NULL &&
+            v->fCC->head->action->kind == 0x65)
+          continue;
+        d2 = (v->x - b->x) * (v->x - b->x) + (v->y - b->y) * (v->y - b->y);
+        if (builder == NULL || d2 < best_d2) {
+          builder = v;
+          best_d2 = d2;
         }
       }
+      if (builder != NULL)
+        (void)ps2_func_13A280(builder, b, -1, b->x, b->y, b->z,
+                              &w->action_queue_view);
     }
     w->audio_events |= PS2_LIVE_AUDIO_MAKE;
     return b->id;
@@ -5744,8 +5776,8 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
     if (building->state != 2)
       return 0;
     if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
-       w->ai_players[player] != NULL || pl->resource_f00 != 0)
-      return live_error("research requires unbound native world/panel/AI/selector services");
+       pl->resource_f00 != 0)
+      return live_error("research requires unbound native world/panel/selector services");
     result = ps2_func_2D3EA0(view, tech_id, 0,
                              &failure, building->master->id);
     if(result <= 0)
@@ -6065,9 +6097,8 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
             return -1;
           if(!live_command_work_busy(kind)) {
             if(w->native_world_f31 != 0 || w->native_primary_panel != NULL ||
-               w->ai_players[building->owner->number] != NULL ||
                building->owner->resource_f00 != 0)
-              return live_error("command101 requires unbound native world/panel/AI/selector services");
+              return live_error("command101 requires unbound native world/panel/selector services");
             result = ps2_func_26FC20(building, tech, notification, &w->action_queue_view);
             if(result < 0)
               return -1;
