@@ -22,8 +22,11 @@ replaces the PS2 hardware services with Dreamcast equivalents:
 Status: **[Beta 0.1.1](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.1)
 (experimental pre-release)**. Packaged Builders are available for Windows, macOS
 and Linux (x86-64). See the [changelog](CHANGELOG.md) for what changed.
-The menus, the campaign flow and the William Wallace
-tutorial run in the Flycast emulator; testing on real hardware is welcome.
+The game boots and plays on **real Dreamcast hardware** and in Flycast:
+menus, the campaign flow, the William Wallace tutorial and Random Map /
+Regicide / Death Match games against up to three AI players.
+As in the PS2 original, skirmishes allow 2–4 players in total: open
+**Settings** in the game lobby and change **Other Players** (1–3).
 Bugs and missing features remain; see
 the [documentation index](docs/README.md) for the current developer guide and
 the historical investigation notes (Spanish).
@@ -56,12 +59,21 @@ hardware.
 
 ## Supported disc
 
-Only the **PAL release (SLES-50282)** is supported at the moment. The Builder
-checks the SHA-1 of every file it needs and refuses other versions (such as
-NTSC-U SLUS or NTSC-J SLPM) with a clear message.
+All Builder apps (Windows, macOS and Linux) need the same disc:
 
-Accepted image formats: `.iso` (2048-byte sectors) or raw `.bin` (2352-byte
-Mode 2 sectors), as made by common disc-dumping tools.
+| Field | Required value |
+|-------|----------------|
+| Game | *Age of Empires II: The Age of Kings* for PlayStation 2 |
+| Release | **PAL (Europe), serial SLES-50282** |
+| Version (`SYSTEM.CNF`) | `VER = 2.00`, `VMODE = PAL` |
+| Image format | `.iso` (2048-byte sectors) or raw `.bin` (2352-byte Mode 2 sectors) |
+
+The Builder checks the SHA-1 of every file it needs (the five localized
+executables, `ALL_DATA.BIN`, `DATA.CAT` and the language files), so any clean
+dump of that release works. Other versions, such as NTSC-U SLUS-20090 or
+NTSC-J SLPM-65025, or modified images are refused with a clear message.
+For reference, the 2048-byte `.iso` dump used for development is
+551,100,416 bytes, SHA-1 `77a9cec2083a7c3d82518b3ae47371b55ec2e7ce`.
 
 ## Using the Builder
 
@@ -69,9 +81,8 @@ Download the Builder for your system
 from the [Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
 For local setup and packaging, see the [Builder guide](builder/README.md).
 
-The standalone applications pass automated checks with synthetic disc headers.
-Full disc generation and boot testing with the published applications remain
-unverified; these checks do not establish real-hardware compatibility.
+Discs generated with the published 0.1.1 Builder have been booted and played
+on a real Dreamcast console.
 
 ### Windows
 
@@ -99,6 +110,18 @@ unverified; these checks do not establish real-hardware compatibility.
    `./AoE2DC-Builder --cli /path/to/your/PS2.iso -o disc.cdi` without a GUI).
    The build targets x86-64 with glibc 2.35 or newer (Ubuntu 22.04 or later).
 3. Follow steps 2–4 of the Windows instructions.
+
+### Container (Docker/Podman, command line)
+
+The Linux Builder is also published as a container image in the repository's
+[Packages](https://github.com/javierbule/aoe2-dc-recomp/pkgs/container/aoe2dc-builder).
+It contains only the Builder, no game data. Run it from the folder that holds
+your PS2 image:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.1 \
+  "SLES_502.82.iso" -o disc.cdi
+```
 
 ### What the Builder does
 

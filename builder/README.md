@@ -131,7 +131,8 @@ release or bump a version just to fill GitHub metadata.
    the tested version/platform. Do not substitute `make disc` for this check.
 6. Describe known limitations, supported disc, tested architectures, unsigned
    app warnings and hardware/emulator coverage in the release notes. Do not
-   label an untested Windows or Linux build or real hardware as verified.
+   label an untested platform build as verified; mention real-hardware
+   testing only for versions that were actually booted on a Dreamcast.
 
 For local checks before a release exists, use the freshly packaged app.
 On macOS its CLI executable is

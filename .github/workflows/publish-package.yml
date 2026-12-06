@@ -1,0 +1,77 @@
+name: Publish Builder package
+
+# Publishes the Linux Builder (CLI mode) as a container image on GHCR so it is
+# listed under the repository's Packages. The image contains only the Builder
+# app; no game data. Run it with the PS2 disc mounted as a volume.
+on:
+  workflow_run:
+    workflows: ["Build Builder release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (for example v0.1.1)
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          tag="${INPUT_TAG:-$RUN_BRANCH}"
+          case "$tag" in v*) ;; *) echo "Not a release tag: $tag"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Linux Builder
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p pkg && cd pkg
+          gh release download "${{ steps.tag.outputs.tag }}" -R "$GITHUB_REPOSITORY" \
+            -p 'AoE2DC-Builder-Linux-x86_64.tar.gz' -p 'AoE2DC-Builder-Linux-x86_64.tar.gz.sha256'
+          sha256sum -c AoE2DC-Builder-Linux-x86_64.tar.gz.sha256
+          tar -xzf AoE2DC-Builder-Linux-x86_64.tar.gz
+          test -x AoE2DC-Builder
+
+      - name: Write Dockerfile
+        run: |
+          cat > pkg/Dockerfile <<'EOF'
+          FROM ubuntu:22.04
+          COPY AoE2DC-Builder /usr/local/bin/AoE2DC-Builder
+          WORKDIR /work
+          ENTRYPOINT ["/usr/local/bin/AoE2DC-Builder", "--cli"]
+          EOF
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/aoe2dc-builder"
+          docker build pkg \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.description=AoE2DC Builder (CLI): builds a Dreamcast disc.cdi from your own PAL PS2 disc SLES-50282. Contains no game data." \
+            --label "org.opencontainers.image.licenses=GPL-3.0-only" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            -t "$image:$VERSION" -t "$image:latest"
+          docker run --rm "$image:$VERSION" --version
+          docker push "$image:$VERSION"
+          docker push "$image:latest"

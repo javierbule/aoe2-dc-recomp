@@ -970,8 +970,10 @@ born for every AI, check independent AI state and score slots, and verify that
 conquest does not finish until the last opposing player is defeated. The
 frontend test configures the fourth civilization and checks four-player
 launch/restart. Missing or malformed E[4] and invalid initial-object data are
-tested as startup failures. Emulator/hardware performance remains unverified; team
-and color settings retain their existing limitations.
+tested as startup failures. The player count is changed in the Settings
+dialog's Other Players row (values 1–3 other players, as in the original `385710`
+list); lobby rows above that count stay Closed. Team and color settings retain
+their existing limitations.
 The producer's game44 callback now follows the verified `2F9F30` dispatch:
 event103 has no case, and event102 skips before lookup/effects for a
 non-current world98 player or absent app1468 panel. An active panel is

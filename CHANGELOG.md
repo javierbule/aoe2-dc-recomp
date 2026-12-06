@@ -5,13 +5,16 @@ documents each ported routine, its original address and its current limits.
 
 ## 0.1.1 (beta)
 
-Experimental pre-release. Still tested mainly in Flycast; real Dreamcast
-hardware remains unverified.
+Experimental pre-release. Discs generated with the 0.1.1 Builder boot and play
+on real Dreamcast hardware as well as in Flycast. Requires the PAL PS2 disc
+SLES-50282 (`VER = 2.00`) as `.iso` or raw `.bin`.
 
 ### Builder
 
 - New **Linux (x86-64)** standalone Builder, `AoE2DC-Builder-Linux-x86_64.tar.gz`,
   built on Ubuntu 22.04 (glibc 2.35 or newer), alongside Windows and macOS.
+- The Linux Builder is also published as the container image
+  `ghcr.io/javierbule/aoe2dc-builder` (command-line mode, no game data).
 - The disc now includes all five localized executables (`LANG/BOOT,EN,FR,GR,IT,SP`)
   so the original language selector and localized UI text are available.
 - Boot credit updated to "Beta 0.1.1".
@@ -57,6 +60,8 @@ hardware remains unverified.
 
 ### Known limitations
 
+- Skirmishes allow 2–4 players in total, the PS2 limit; change it in the lobby's
+  Settings → Other Players.
 - The game is not complete: network play, the full command manager, tactical AI
   accounting and other original paths are still unported.
 - The applications are unsigned; Windows and macOS may warn on first launch.
