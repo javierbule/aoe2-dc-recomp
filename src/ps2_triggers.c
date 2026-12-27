@@ -199,6 +199,17 @@ static int eval_condition(ps2_live_world_t *w, int trig_idx, const ps2_scn_condi
             return 0;
         return w->players[p[5]].resources[attr] >= (float)p[0];
     }
+    case 9: /* Research Technology */
+    case 17: { /* Researching Technology */
+        int16_t status;
+        if(!valid_player(w, p[5])) {
+            fprintf(stderr, "ps2 triggers: invalid research condition player %" PRId32 "\n", p[5]);
+            return -1;
+        }
+        if(ps2_func_2D33E0(&w->native_tech_views[p[5]], (int16_t)p[6], &status) < 0)
+            return -1;
+        return status == (c->type == 9 ? 3 : 2);
+    }
     case 10: { /* Timer */
         uint64_t wait_ms = p[7] > 0 ? (uint64_t)p[7] * 1000u : 0u;
         return trigger_elapsed_ms(w, trig_idx) >= wait_ms;
@@ -343,7 +354,11 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             w->players[p[7]].relations[p[8]] = (dip == 0 || p[7] == p[8]) ? 1 : 0;
         }
         break;
-    case 2: /* Research Technology (safe gate if scenario pre-researches) */
+    case 2: /* Research Technology */
+        if(valid_player(w, p[7]) &&
+           ps2_func_2D34A0(&w->native_tech_views[p[7]], (int16_t)p[9]) < 0)
+            return -1;
+        break;
     case 6: /* Unlock Gate */
     case 7: /* Lock Gate */
         break;

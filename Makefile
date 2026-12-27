@@ -103,7 +103,7 @@ build/obj/src/ps2_live_world.o: src/ps2_score.h src/ps2_live_world.h src/ps2_ai.
 build/obj/src/ps2_ai.o: src/ps2_ai.h src/ps2_live_world.h src/ps2_random.h src/genie_data.h
 build/obj/src/ps2_rms.o: src/ps2_rms.h src/ps2_campaign.h src/ps2_object.h src/ps2_random.h src/ps2_scenario.h src/ps2_visibility.h src/genie_data.h
 build/obj/src/dc_live_play.o: src/dc_live_play.h src/ps2_live_world.h src/ps2_combat.h src/ps2_campaign.h src/ps2_scenario.h src/ps2_object.h src/ps2_visibility.h src/ps2_ui.h src/drs.h src/genie_data.h
-build/obj/src/dc_live_play.o: CFLAGS += -O2
+build/obj/src/dc_live_play.o: CFLAGS += -O3
 build/obj/src/ps2_ui.o build/obj/src/dc_kcet_hal.o: src/disc_read.h
 build/obj/src/ps2_ui.o: src/ps2_ui.h
 build/obj/src/menu_layout.o: src/menu_layout.h src/dc_kcet_hal.h src/ps2_ui.h src/dc_instructions_text.h
@@ -181,7 +181,7 @@ help:
 	@printf '%s\n' \
 		'Build (load the KallistiOS environment first):' \
 		'  make                  build/aoe2dc.elf' \
-		'  make disc             build/aoe2dc.cdi (requires local build/disc data)' \
+		'  make disc             build/disc.cdi (requires local build/disc data)' \
 		'  make builder-payload  builder/payload/ and build/aoe2dc-payload.zip' \
 		'' \
 		'Host checks (no KallistiOS environment required):' \

@@ -77,6 +77,8 @@ int dc_live_menu_error_input(dc_live_menu_t *menu, int confirm_held,
                              int mouse_held, int pointer_hit);
 int dc_live_play_render_error(uint16_t *fb, int stride, int width, int height,
                               const char *error);
+/* First renderer diagnostic from the last composed frame; empty on success. */
+const char *dc_live_play_last_render_error(void);
 /* A fresh A press or click on OK acknowledges the error before returning. */
 void dc_live_play_show_error(const char *error);
 void dc_live_menu_open(dc_live_menu_t *menu, const ps2_live_world_t *world,

@@ -31,8 +31,25 @@ typedef enum {
     DC_SCREEN_INSTR_COMMAND, /* 1DA5AD0 mode 0, Command window */
     DC_SCREEN_INSTR_SYSTEM,  /* 1DA5AD0 mode 1, System Menu */
     DC_SCREEN_INSTR_DRAG,    /* 1DA5AD0 mode 2, drag selection */
+    DC_SCREEN_ASPECT,        /* Dreamcast startup display aspect selector */
     DC_SCREEN_COUNT
 } dc_screen_t;
+
+typedef enum {
+    DC_ASPECT_4_3,
+    DC_ASPECT_16_9
+} dc_display_aspect_t;
+
+typedef struct {
+    int x;
+    int width;
+    int y;
+    int height;
+} dc_display_viewport_t;
+
+int dc_display_set_aspect(dc_display_aspect_t aspect);
+dc_display_aspect_t dc_display_get_aspect(void);
+dc_display_viewport_t dc_display_viewport(void);
 
 /* Native slider positions from SMENU 1DA09F0: volumes use 50 positions
  * (attenuation = 50 - position), scroll uses 100 (prefs+0x8C = 110 - position;
@@ -60,7 +77,8 @@ typedef enum {
     DC_REQUEST_NONE = 0,
     DC_REQUEST_PLAY_SCENARIO,
     DC_REQUEST_LANGUAGE_SELECTED,
-    DC_REQUEST_INTRO_FINISHED
+    DC_REQUEST_INTRO_FINISHED,
+    DC_REQUEST_ASPECT_SELECTED
 } dc_request_t;
 
 typedef struct {

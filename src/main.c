@@ -38,6 +38,28 @@ static int run_request(int request) {
     return 0;
 }
 
+static void report_video_mode(void) {
+    if(vid_mode == NULL) {
+        fprintf(stderr, "video: KallistiOS did not report the active mode\n");
+        return;
+    }
+    if(vid_mode->width == 640 && vid_mode->height == 480 &&
+       (vid_mode->flags & VID_INTERLACE) == 0) {
+        printf("video: 640x480p progressive output active\n");
+    } else if(vid_mode->width == 640 && vid_mode->height == 480) {
+        printf("video: 640x480 interlaced; 480p requires a VGA cable\n");
+    } else {
+        printf("video: %ux%u output selected\n", vid_mode->width, vid_mode->height);
+    }
+}
+
+static void report_display_aspect(void) {
+    dc_display_viewport_t viewport = dc_display_viewport();
+    printf("video: selected %s aspect, viewport %dx%d at %d,%d\n",
+           dc_display_get_aspect() == DC_ASPECT_16_9 ? "16:9" : "4:3",
+           viewport.width, viewport.height, viewport.x, viewport.y);
+}
+
 int main(void) {
 #ifdef AOE2DC_LIVE_AUTOTEST
     dc_screen_t screen = DC_SCREEN_TUTORIAL;
@@ -46,6 +68,7 @@ int main(void) {
 #endif
     printf("boot: main at %lu ms\n", (unsigned long)timer_ms_gettime64());
     vid_set_mode(DM_640x480, PM_RGB565);
+    report_video_mode();
     vid_clear(0, 0, 0);
     if(elf_globals_load("/cd/AGE2.ELF") != 0) {
         fprintf(stderr, "boot: cannot read original data from /cd/AGE2.ELF\n");
@@ -66,9 +89,12 @@ int main(void) {
         fprintf(stderr, "boot: cannot read BIOS language; using English initially\n");
     }
     if(ps2_ui_load("/cd/AGE2.ELF") < 0 ||
-       ps2_ui_load_language_menu("/cd/LANG/BOOT.ELF") < 0 ||
-       ps2_ui_select_language("/cd/LANG", language) < 0) {
+       ps2_ui_load_language_menu("/cd/LANG/BOOT.ELF") < 0) {
         fprintf(stderr, "boot: cannot load original language resources\n");
+        return 1;
+    }
+    if(ps2_ui_select_language("/cd/LANG", language) < 0) {
+        fprintf(stderr, "boot: cannot load BIOS-selected language\n");
         return 1;
     }
     if(dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
@@ -76,6 +102,12 @@ int main(void) {
         fprintf(stderr, "boot: original language selection did not complete\n");
         return 1;
     }
+    if(dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
+                        DC_SCREEN_ASPECT) != DC_REQUEST_ASPECT_SELECTED) {
+        fprintf(stderr, "boot: display aspect selection did not complete\n");
+        return 1;
+    }
+    report_display_aspect();
     if(show_intros() < 0)
         return 1;
     screen = DC_SCREEN_TITLE;

@@ -37,6 +37,33 @@ class BuilderTest(unittest.TestCase):
     def path(self, name):
         return os.path.join(self.tmp.name, name)
 
+    def test_cdi_cleanup_keeps_only_latest_project_build_output(self):
+        project = self.path('project')
+        build_dir = os.path.join(project, 'build')
+        release_dir = os.path.join(build_dir, 'release-test', 'v0.1.1')
+        os.makedirs(release_dir)
+        output = os.path.join(build_dir, 'disc.cdi')
+        old_outputs = (
+            os.path.join(build_dir, 'aoe2dc.cdi'),
+            os.path.join(release_dir, 'disc.cdi'),
+        )
+        for path in (output,) + old_outputs:
+            with open(path, 'wb') as cdi:
+                cdi.write(b'cdi')
+
+        external = self.path('custom.cdi')
+        with open(external, 'wb') as cdi:
+            cdi.write(b'cdi')
+
+        fake_pipeline = os.path.join(project, 'builder', 'aoe2dc_builder', 'pipeline.py')
+        with patch.object(pipeline, '__file__', fake_pipeline):
+            pipeline._cleanup_previous_cdis(output)
+
+        self.assertTrue(os.path.isfile(output))
+        for path in old_outputs:
+            self.assertFalse(os.path.exists(path))
+        self.assertTrue(os.path.isfile(external))
+
     def test_reads_iso_and_raw_bin(self):
         for raw in (False, True):
             make_ps2_iso(self.path('game'), 'SLES_502.82', raw)
@@ -72,9 +99,23 @@ class BuilderTest(unittest.TestCase):
                     out.write(b'fixture')
             fractions = []
             packaged_overlays = {}
+            project = self.path('build-project')
+            output_dir = os.path.join(project, 'build')
+            release_dir = os.path.join(output_dir, 'release-test', 'v0.1.1')
+            os.makedirs(release_dir)
+            output = os.path.join(output_dir, 'disc.cdi')
+            old_outputs = (
+                os.path.join(output_dir, 'aoe2dc.cdi'),
+                os.path.join(release_dir, 'disc.cdi'),
+            )
+            for old_output in old_outputs:
+                with open(old_output, 'wb') as cdi:
+                    cdi.write(b'old')
+            fake_pipeline = os.path.join(project, 'builder', 'aoe2dc_builder', 'pipeline.py')
             with patch.object(pipeline, 'export_cursors', return_value=(b'one', b'all')), \
                     patch.object(pipeline, 'IsoImage') as image, \
-                    patch.object(pipeline, 'write_cdi'):
+                    patch.object(pipeline, 'write_cdi'), \
+                    patch.object(pipeline, '__file__', fake_pipeline):
                 def capture_overlays(entries, *_args, **_kwargs):
                     for target, path in entries.items():
                         if target.endswith('-MULT.BIN'):
@@ -83,8 +124,11 @@ class BuilderTest(unittest.TestCase):
                     return image.return_value
                 image.side_effect = capture_overlays
                 image.return_value.total_sectors = 1
-                pipeline.build(source, self.path('synthetic-output'), payload,
+                pipeline.build(source, output, payload,
                                intros=False, log=lambda _: None, progress=fractions.append)
+            self.assertTrue(os.path.isfile(output))
+            for old_output in old_outputs:
+                self.assertFalse(os.path.exists(old_output))
             packaged = image.call_args.args[0]
             for language in ('BOOT', 'EN', 'FR', 'GR', 'IT', 'SP'):
                 self.assertIn('LANG/%s.ELF' % language, packaged)

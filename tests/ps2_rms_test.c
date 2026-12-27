@@ -11,6 +11,7 @@
 #include "ps2_live_world.h"
 #include "ps2_random.h"
 #include "ps2_rms.h"
+#include "ps2_triggers.h"
 #include "ps2_visibility.h"
 #include "ps2_ui.h"
 
@@ -348,6 +349,27 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
     float gold = player->resources[3];
     int16_t hp = player->master[83]->hitpoints;
     int16_t other_hp = w->players[2].master[83]->hitpoints;
+    ps2_scn_triggers_t original_triggers = w->session->world->triggers;
+    ps2_scn_condition_t conditions[] = {
+        {.type = 17, .param = {[5] = 1, [6] = 22}},
+        {.type = 9, .param = {[5] = 1, [6] = 22}},
+        {.type = 9, .param = {[5] = 2, [6] = 22}}
+    };
+    ps2_scn_effect_t research_effect = {
+        .type = 2, .param = {[6] = INT16_MAX, [7] = 2, [9] = 22}
+    };
+    ps2_scn_trigger_t triggers[4] = {0};
+    for(int i = 0; i < 3; ++i)
+        triggers[i] = (ps2_scn_trigger_t){.enabled = 1, .condition_count = 1,
+                                         .conditions = &conditions[i]};
+    triggers[3] = (ps2_scn_trigger_t){
+        .enabled = 0, .effect_count = 1, .effects = &research_effect
+    };
+    ps2_triggers_release(w);
+    w->session->world->triggers =
+        (ps2_scn_triggers_t){.count = 4, .triggers = triggers};
+    assert(ps2_triggers_init(w) == 0);
+    assert(ps2_triggers_tick(w, 250) == 0);
     assert(tc != NULL && ps2_live_world_select(w, tc, 0) == 1);
     assert(dc_live_commands_list(w, &view, commands) > 0);
     index = command_index(w, PS2_LIVE_CMD_TECH, 22);
@@ -388,6 +410,9 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
            player->resources[3] == gold - loom.gold);
     for(int i = 0; i < 10; ++i)
         assert(ps2_live_world_tick(w, 100) >= 0);
+    assert(w->trig_enabled[0] == PS2_TRIGGER_COMPLETED &&
+           w->trig_enabled[1] == PS2_TRIGGER_ACTIVE &&
+           w->trig_enabled[2] == PS2_TRIGGER_ACTIVE);
     assert(ps2_live_world_research_progress(w, tc, &tech, &pct) == 1 &&
            tech == 22 && pct > 0 && pct < 100);
     assert(dc_live_play_render_panel_host(w, data_path, tc->x, tc->y,
@@ -409,12 +434,30 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
         assert(ps2_live_world_tick(w, 100) >= 0);
     assert(w->native_tech_states[1][22].status == 2 &&
            player->master[83]->hitpoints == hp);
+    assert(w->trig_enabled[1] == PS2_TRIGGER_ACTIVE);
     assert(ps2_live_world_tick(w, 100) >= 0);
     assert(w->native_tech_states[1][22].status == 3 && tc->f12C->head == NULL &&
            player->master[83]->hitpoints == hp + 15 &&
            w->players[2].master[83]->hitpoints == other_hp &&
            player->resources[3] == gold - loom.gold &&
            command_index(w, PS2_LIVE_CMD_TECH, 22) == -1);
+    assert(ps2_triggers_tick(w, 250) >= 0 &&
+           w->trig_enabled[1] == PS2_TRIGGER_COMPLETED &&
+           w->trig_enabled[2] == PS2_TRIGGER_ACTIVE);
+    int16_t other_player_hp = w->players[2].master[83]->hitpoints;
+    assert(w->native_tech_states[2][22].status != 3);
+    w->trig_enabled[2] = PS2_TRIGGER_DISABLED;
+    w->trig_enabled[3] = PS2_TRIGGER_ACTIVE;
+    w->trig_start_ms[3] = w->world_time_ms;
+    assert(ps2_triggers_tick(w, 250) == 1 &&
+           w->trig_enabled[3] == PS2_TRIGGER_COMPLETED &&
+           w->native_tech_states[2][22].status == 3 &&
+           w->players[2].master[83]->hitpoints == other_player_hp + 15 &&
+           player->master[83]->hitpoints == hp + 15);
+    ps2_triggers_release(w);
+    w->session->world->triggers = original_triggers;
+    assert(ps2_triggers_init(w) == 0);
+    puts("research triggers: real queued Loom conditions and type-2 grant use player param[7] and technology param[9] OK");
     static const int16_t prerequisites[] = {68, 562};
     ps2_object_t *prerequisite_buildings[2] = {0};
     for(int i = 0; i < 2; ++i) {

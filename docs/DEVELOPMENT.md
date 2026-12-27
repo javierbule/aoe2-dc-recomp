@@ -98,6 +98,15 @@ supported raw BIN sector layout. These are different entry points.
 
 ## Normal iteration
 
+Fatal frame-render failures retain the first renderer diagnostic for the
+on-screen error notice as well as stderr. The expanded notice includes
+SLP/frame or object identifiers where available (including the missing SLP
+and frame for dialog artwork), simulation time/tick, camera coordinates and
+active player. Capture this screen before pressing
+OK when reporting a failure; the diagnostic resets before each composed
+frame so an earlier failure cannot replace the current one. This is a port
+diagnostic, not original PS2 interface behavior.
+
 Once `build/disc/` exists:
 
 ```sh
@@ -117,8 +126,10 @@ cd builder
 
 Use the packaged Builder for release acceptance, not only the source CLI.
 The legacy `make disc` target remains for diagnostics/comparison and writes
-`build/aoe2dc.bin`, `build/IP.BIN`, `build/aoe2dc.iso` and `build/aoe2dc.cdi`;
-it is not evidence that the standalone application works.
+`build/aoe2dc.bin`, `build/IP.BIN`, `build/aoe2dc.iso` and `build/disc.cdi`.
+Both project build paths replace that same CDI; after a successful build, only
+the newest project-generated CDI remains in `build/`. This is not evidence
+that the standalone application works.
 
 `make` requires the extracted data even for a code build: the global-storage
 generator reads the local `AGE2.ELF` layout. It emits storage declarations and
@@ -126,12 +137,27 @@ runtime loading metadata; the data is filled from `/cd/AGE2.ELF` at runtime.
 
 ### Original language selection
 
-Source builds show the bootstrap's language selector before the three intros.
+Source builds first show the bootstrap's language selector, then the Dreamcast
+aspect selector before the three intros. The aspect menu uses the selected
+language and the language selector's stone frame; 4:3 preserves the existing
+640x448 view. In 16:9 mode, the 640x448 image is fitted without stretching
+inside a centered 640x360 widescreen area (514x360 image with side bars).
+The Dreamcast signal remains 640x480; the console cannot set a widescreen flag
+on the connected display, so a TV or emulator may need its aspect configured
+to display the 16:9 area as intended. The game image retains its original
+composition; this does not expand the field of view. The choice is session-local
+and defaults to 4:3 on each boot.
 The initial language follows the Dreamcast BIOS setting (English for unsupported
 languages); the original order is English, French, German, Italian, Spanish.
 The labels remain in that initial language while focus moves. Up/down wrap,
 left/right do nothing, Cancel is ignored, and confirmation loads the selected
 text table. Controller/keyboard and mouse use the existing input path.
+Controller, keyboard and mouse devices are scanned across all four Maple
+ports. Relative mouse deltas and button edges accumulate in the Maple interrupt
+until the frame loop reads them, preventing slow frames from dropping or
+repeating motion. KallistiOS' generic 640x480 mode selects progressive 480p
+when a VGA cable is detected; composite/RGB output is interlaced because those
+cables cannot carry 480p.
 Autotest builds retain their direct-entry English behavior.
 
 The selector reads labels from the user's `LANG/BOOT.ELF` (bootstrap
@@ -534,12 +560,23 @@ The live trigger evaluator's `300E50` condition13 now checks the original
 player+BA6 defeat state2 instead of assuming an empty object list means
 defeat. Focused tests cover live players with retained objects, exact
 defeat-state matching and diagnosed invalid-player recovery without
-executing the trigger's effects. Conditions9 and17 still need the original
-research state backing: `2D33E0` consumes signed low16 research IDs and
-`300E50` compares status3/2, respectively. Production world creation does
-not yet bind that backing. Enabling just those comparisons broke the real
-Wallace7 live regression, so they remain unimplemented rather than using
-synthetic research states or claiming a partial backend is complete.
+executing the trigger's effects. Conditions9 and17 now query the production
+player's native research view through `2D33E0`. The original `300E50` jump
+table routes them to `3011B0`/`3013F4`, which load the signed low16 research
+ID at condition+24 and compare status3/2, respectively. Invalid players or
+missing bindings fail diagnostically without consuming the trigger; valid
+out-of-range research IDs retain the native status-1 miss. Tests cover
+exact status matching, player ownership, signed low16 IDs and binding
+recovery. A real queued Loom regression observes the started trigger during
+research and the completed trigger only after the native action finishes;
+the other player's completed trigger remains pending. Effect 2 follows
+`301A90` -> `2D34A0`, reading the technology's signed low16 ID from
+effect+`0x30` (`param[9]`) and the target player resolved from `param[7]`.
+The grant uses that player's existing native manager, and binding failures
+propagate as trigger errors. RMS tests verify the effect changes only the
+selected player's real Loom state and master effects, while a distinct invalid
+`param[6]` confirms the ID is not read from there. The real Wallace7 AI
+simulation and Wallace1/Joan1 live regressions pass with these paths enabled.
 The research field adapter now includes the original `2D3310` constructor
 and `2D33E0` status query. The constructor copies the definition count into
 distinct caller-owned storage, binds the table/player and clears the entire
@@ -1136,8 +1173,14 @@ the donor's available balance caps the transfer. With the original zero-tax
 argument, the live player resource service also updates the donor/recipient
 tribute counters (`0x35`, `0xAF`, `0xAB` and the player-specific slots).
 The original notification/network callbacks after those counters remain
-unported. Research Technology and Lock/Unlock Gate still require the real
-technology binding and gate object's virtual method, respectively.
+unported. Lock/Unlock Gate still requires the gate object's virtual method.
+The native effect executor `301A90` resolves targets through `302350`, then
+dispatches both effects through object vtable slot `+0x390`: Unlock Gate calls
+the slot with the object, while Lock Gate also passes `1`. The native gate
+interaction path `2D0160` reads slot `+0x38C` and writes the inverse value
+through `+0x390`. The live object vtables do not yet bind these gate-specific
+methods, so the effects remain unimplemented rather than mutating guessed
+object fields.
 Trigger condition 2 (Bring Object to Object) now follows original evaluator
 `300E50`: it truncates each coordinate difference toward zero and checks
 both axes against the sum of the two objects' master `size_x` values,
@@ -1383,20 +1426,12 @@ visibility (`137810`), explored-object indices (`328020`) and all three
 object lists (`1EBE80`). Resource and terrain sections do not replace
 these original records or their pointer/ID reconstruction passes.
 
-Other conditions remain incomplete: native condition 13 reads player status
-at `+0xBA6` (the live world currently infers defeat from unit count), while
-condition 14 uses an object virtual target getter rather than the port's
-action-head proxy. Condition 11 tests pointer membership in the active
-player's selection; the port no longer rejects a still-selected object
-merely because its state has changed, as exercised by an isolated
-active-player selection fixture. Native conditions 9/17 read technology
-status 3/2 from
-the player's technology service; the live world's `tech_status`/`tech_count`
-fields are not initialized during scenario creation, so no working trigger
-condition can be wired to them yet. Conditions 15/16 query a separate
-original indexed object-status service (`324910` -> `3270E0`, including its
-entry flag), not just player fog; the current fog-based check is not an
-exact replacement. No replacement status/index service is invented here.
+Other conditions remain incomplete: condition 14 uses an object virtual
+target getter rather than the port's action-head proxy. Conditions 15/16
+query a separate original indexed object-status service (`324910` ->
+`3270E0`, including its entry flag), not just player fog; the current
+fog-based check is not an exact replacement. No replacement status/index
+service is invented here.
 Conditions 6/7 follow the same evaluator's registry/owner check: Destroy
 Object is true when the scenario ID no longer resolves to an object, not
 merely when an object still in the registry has a destroyed state; Capture
@@ -1430,6 +1465,8 @@ make test-hal test-hal-sanitize
 `make AUTOTEST=1`, `make LIVE_AUTOTEST=1` and `make AUDIO_TRACE=1` retain
 their existing debugging roles. Run `make clean` before switching these
 compiler flags: Make does not otherwise track command-line flag changes.
+The live renderer is built with `-O3`; `LIVE_AUTOTEST=1` prints its average FPS
+after 240 rendered frames so performance can be measured on Flycast or hardware.
 `make clean` removes Dreamcast compiler products and generated source files,
 not the original images, extracted data, CDI/ISO outputs, Builder environment,
 host-test products or `.local/` archive. It does not recursively delete

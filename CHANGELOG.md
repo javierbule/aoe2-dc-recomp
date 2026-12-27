@@ -18,6 +18,22 @@ documents each ported routine, its original address and its current limits.
 
 ### Gameplay
 
+- **Input/video:** keyboard, mouse and controller detection now scans all four
+  Maple ports. Relative mouse deltas and button edges continue to be accumulated
+  across frames. The startup log reports whether progressive 640x480 output
+  (480p) is active; a VGA cable is required.
+- **Display/performance:** a bootstrap-style startup menu now selects 4:3 or
+  letterboxed 16:9 after language selection. The live renderer is compiled at
+  `-O3`; live autotest output reports its measured average FPS.
+- Fatal render screens now show the first renderer diagnostic, world time,
+  tick, camera and player. Missing dialog artwork identifies its SLP/frame,
+  instead of showing only "live frame rendering failed".
+- **Campaign research triggers:** conditions 9 (technology researched) and
+  17 (research in progress) now query each player's native research manager,
+  matching the original completed/in-progress states rather than remaining
+  permanently false. Effect 2 now grants research through the same player's
+  native technology manager. Tests exercise both conditions through queued
+  Loom research and the effect through a real player-2 grant.
 - **Path chain leak:** `owner_path_2F4`, `owner_path_288` and the temporary
   recovery path reset a chain with `1FCD90` and dropped the pointer, so the
   960-chain pool ran out after about ten minutes and gatherers stopped

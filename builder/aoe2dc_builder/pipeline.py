@@ -17,6 +17,29 @@ class BuildError(Exception):
     pass
 
 
+def _cleanup_previous_cdis(output):
+    build_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'build'))
+    output_path = os.path.abspath(output)
+    try:
+        if os.path.commonpath((build_dir, output_path)) != build_dir:
+            return
+    except ValueError:
+        return
+
+    previous_cdis = (
+        os.path.join(build_dir, 'disc.cdi'),
+        os.path.join(build_dir, 'aoe2dc.cdi'),
+        os.path.join(build_dir, 'release-test', 'v0.1.1', 'disc.cdi'),
+    )
+    for path in previous_cdis:
+        if os.path.abspath(path) == output_path:
+            continue
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def default_payload_dir():
     base = getattr(sys, '_MEIPASS', None)
     if base:
@@ -95,6 +118,7 @@ def build(source, output, payload_dir=None, intros=True, log=print, progress=Non
             write_cdi(out, image.chunks(), os.path.basename(output),
                       lambda done: progress(0.5 + 0.5 * min(done, total) / total))
         os.replace(partial, output)
+        _cleanup_previous_cdis(output)
         progress(1.0)
         log('Done: %s' % output)
         return output

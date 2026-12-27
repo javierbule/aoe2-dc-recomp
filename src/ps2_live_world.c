@@ -2722,20 +2722,39 @@ int ps2_live_world_receive_signal(ps2_live_world_t *w, uint8_t sender,
   return created;
 }
 
-static const size_t live_index_capacities[PS2_LIVE_INDEX_CATEGORIES] = {
-  PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY,
-  PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY, PS2_LIVE_INDEX_CAPACITY,
-  PS2_LIVE_INDEX_CAPACITY
-};
+static int live_index_reserve(ps2_live_world_t *w, size_t player,
+                              size_t category, size_t needed) {
+  size_t capacity = w->player_index_capacities[player][category];
+  size_t new_capacity = capacity == 0 ? 16 : capacity;
+  ps2_object_index_record_t *records;
+  if (needed > PS2_LIVE_INDEX_CAPACITY)
+    return live_error("explored object index capacity exceeded");
+  while (new_capacity < needed) {
+    if (new_capacity > PS2_LIVE_INDEX_CAPACITY / 2) {
+      new_capacity = PS2_LIVE_INDEX_CAPACITY;
+      break;
+    }
+    new_capacity *= 2;
+  }
+  if (new_capacity == capacity)
+    return 1;
+  records = realloc(w->player_index_records[player][category],
+                    new_capacity * sizeof(*records));
+  if (records == NULL)
+    return live_error("OOM growing explored object index");
+  w->player_index_records[player][category] = records;
+  w->player_index_capacities[player][category] = new_capacity;
+  return 1;
+}
 
 static int live_index_add(ps2_live_world_t *w, size_t p, const ps2_object_t *obj) {
   uint8_t category = obj->master->f91;
-  if (category < PS2_LIVE_INDEX_CATEGORIES &&
-      w->player_index_records[p][category] == NULL) {
-    w->player_index_records[p][category] =
-        calloc(PS2_LIVE_INDEX_CAPACITY, sizeof(ps2_object_index_record_t));
-    if (w->player_index_records[p][category] == NULL)
-      return live_error("OOM allocating explored object index");
+  if (category < PS2_LIVE_INDEX_CATEGORIES) {
+    int32_t count = w->player_index_counts[p][category];
+    if (count < 0 || count >= PS2_LIVE_INDEX_CAPACITY)
+      return live_error("explored object index full or invalid");
+    if (live_index_reserve(w, p, category, (size_t)count + 1) < 0)
+      return -1;
   }
   return ps2_func_328230(&w->player_index[p], &w->registry, obj->id, category);
 }
@@ -4309,7 +4328,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       w->player_index[p].counts = w->player_index_counts[p];
       w->player_index[p].enabled = PS2_LIVE_INDEX_CATEGORIES;
       w->player_index[p].category_count = PS2_LIVE_INDEX_CATEGORIES;
-      w->player_index[p].capacities = live_index_capacities;
+      w->player_index[p].capacities = w->player_index_capacities[p];
       pl->object_index = &w->player_index[p];
       w->player_selections[p].cache = &w->selection_cache_word;
       pl->selection = &w->player_selections[p];

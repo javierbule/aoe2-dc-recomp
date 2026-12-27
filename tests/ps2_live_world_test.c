@@ -1253,6 +1253,56 @@ static void check_native_trigger_conditions(ps2_live_world_t *w) {
     assert(ps2_triggers_tick(w, 250) == (old_status == 2));
     ps2_triggers_release(w);
   }
+  {
+    int player = w->active_player;
+    int16_t old_status = w->native_tech_states[player][22].status;
+    int16_t other_status = w->native_tech_states[2][22].status;
+    condition.param[5] = player;
+    condition.param[6] = 22;
+    for(int type = 9; type <= 17; type += 8) {
+      condition.type = type;
+      for(int16_t status = -1; status <= 3; ++status) {
+        w->native_tech_states[player][22].status = status;
+        assert(ps2_triggers_init(w) == 0);
+        assert(ps2_triggers_tick(w, 250) == (status == (type == 9 ? 3 : 2)));
+        ps2_triggers_release(w);
+      }
+      w->native_tech_states[player][22].status = type == 9 ? 3 : 2;
+      condition.param[6] = 0x10016;
+      assert(ps2_triggers_init(w) == 0);
+      assert(ps2_triggers_tick(w, 250) == 1);
+      ps2_triggers_release(w);
+      condition.param[6] = 0x8000;
+      assert(ps2_triggers_init(w) == 0);
+      assert(ps2_triggers_tick(w, 250) == 0);
+      ps2_triggers_release(w);
+      condition.param[6] = w->native_tech_count;
+      assert(ps2_triggers_init(w) == 0);
+      assert(ps2_triggers_tick(w, 250) == 0);
+      ps2_triggers_release(w);
+      condition.param[6] = 22;
+    }
+    assert(w->native_tech_states[2][22].status == other_status);
+    w->native_tech_states[player][22].status = old_status;
+    condition.type = 9;
+    condition.param[5] = 2;
+    assert(ps2_triggers_init(w) == 0);
+    assert(ps2_triggers_tick(w, 250) == (other_status == 3));
+    ps2_triggers_release(w);
+    condition.param[5] = PS2_SCN_MAX_PLAYERS;
+    assert(ps2_triggers_init(w) == 0);
+    assert(ps2_triggers_tick(w, 250) == -1);
+    assert(w->trig_enabled[0] == PS2_TRIGGER_ACTIVE);
+    condition.param[5] = player;
+    const int16_t *count = w->native_tech_views[player].count;
+    w->native_tech_views[player].count = NULL;
+    assert(ps2_triggers_tick(w, 250) == -1);
+    assert(w->trig_enabled[0] == PS2_TRIGGER_ACTIVE);
+    w->native_tech_views[player].count = count;
+    assert(ps2_triggers_tick(w, 250) == (old_status == 3));
+    ps2_triggers_release(w);
+    puts("research triggers: native states, player ownership, signed low16 IDs and diagnosed binding recovery OK");
+  }
   w->session->world->triggers = original;
   assert(ps2_triggers_init(w) == 0);
 }
@@ -3886,11 +3936,14 @@ static void check_sprite_render(ps2_live_world_t *world, const char *data_path) 
   }
   view->players[view->active_player].visibility = NULL;
   assert(dc_live_play_render_host(view, data_path, 32, 32, check, 640, 448, 640) == -1);
+  assert(strcmp(dc_live_play_last_render_error(),
+                "missing original draw visibility") == 0);
   view->players[view->active_player].visibility = visibility;
   master.f57 = 3;
   assert(dc_live_play_pick_object_host(view, data_path, 32, 32,
                                        hit_x, hit_y, &picked) == 0 && picked == NULL);
   assert(dc_live_play_render_host(view, data_path, 32, 32, check, 640, 448, 640) == 0);
+  assert(dc_live_play_last_render_error()[0] == '\0');
   assert(memcmp(base, check, 640u * 448u * sizeof *base) == 0);
   for (unsigned i = 0; i < 64u * 64u; ++i)
     visibility_words[i] = view->players[view->active_player].fog_explored_mask;
@@ -5144,6 +5197,8 @@ static void check_index_save(ps2_live_world_t *w) {
   record = w->player_index_records[p][c];
   assert(record != NULL);
   count = w->player_index_counts[p][c];
+  assert(w->player_index_capacities[p][c] >= (size_t)count &&
+         w->player_index_capacities[p][c] < PS2_LIVE_INDEX_CAPACITY);
   id = record[0].id;
   data = record[0].data;
   assert(ps2_live_index_save(w, &saved, &size) == 0);
@@ -5161,20 +5216,32 @@ static void check_index_save(ps2_live_world_t *w) {
          record[0].id == id && record[0].data == data);
   {
     int32_t enabled = w->player_index[p].enabled;
+    size_t capacity = w->player_index_capacities[p][c];
     w->player_index_records[p][c] = NULL;
+    w->player_index_capacities[p][c] = 0;
     w->player_index_counts[p][c] = 0;
     w->player_index[p].enabled = 0;
     assert(ps2_live_index_restore(w, disk, size) == 0);
     assert(w->player_index_records[p][c] != NULL &&
            w->player_index_records[p][c] != record &&
+           w->player_index_capacities[p][c] >= (size_t)count &&
+           w->player_index_capacities[p][c] < PS2_LIVE_INDEX_CAPACITY &&
            w->player_index_records[p][c][0].id == id &&
            w->player_index_counts[p][c] == count &&
            w->player_index[p].enabled == enabled);
     free(w->player_index_records[p][c]);
     w->player_index_records[p][c] = record;
+    w->player_index_capacities[p][c] = capacity;
   }
   ps2_object_t *unit = find_mobile_player_unit(w, 1);
   assert(unit != NULL);
+  if((size_t)count >= w->player_index_capacities[p][c]) {
+    size_t capacity = (size_t)count + 1;
+    record = realloc(record, capacity * sizeof(*record));
+    assert(record != NULL);
+    w->player_index_records[p][c] = record;
+    w->player_index_capacities[p][c] = capacity;
+  }
   assert(ps2_func_328230(&w->player_index[p], &w->registry,
                          unit->id, (int32_t)c) == 1);
   assert(w->player_index_counts[p][c] == count + 1);
@@ -5733,18 +5800,34 @@ static void verify_scenario(const char *label, const char *data_path,
      * previously went straight through cleanup and back to the menu. */
     assert(dc_live_play_render_host(w, NULL, u->x, u->y, error_frame,
                                     640, 448, 640) < 0);
+    assert(strstr(dc_live_play_last_render_error(),
+                  "invalid graphic archive/palette binding (SLP ") != NULL);
+    char message[384];
+    snprintf(message, sizeof message,
+              "live frame rendering failed\n%s\nt=123456 ms; tick=2469\n"
+              "cam=32.0,32.0; player=1", dc_live_play_last_render_error());
     assert(dc_live_play_render_error(error_frame, 640, 640, 448,
-                                     "live frame rendering failed") == 0);
+                                     message) == 0);
     dc_live_menu_error(&error_menu);
     for (int y = 0; y < 448; ++y)
       for (int x = 0; x < 640; ++x)
         if (error_frame[y * 640 + x] != 0) {
-          if (y >= 150 && y < 270)
+          if (y >= 110 && y < 330)
             ++body_pixels;
           if (dc_live_menu_hit(&error_menu, x, y) == 0)
             ++button_pixels;
         }
     assert(body_pixels > 0 && button_pixels > 0);
+    int diagnostic_pixels = 0;
+    for (int y = 145; y < 330; ++y)
+      for (int x = 32; x < 608; ++x)
+        diagnostic_pixels += error_frame[y * 640 + x] != 0;
+    assert(diagnostic_pixels > 0);
+    dc_live_menu_t missing_art_menu = {.dialog = DC_LIVE_DIALOG_MENU};
+    assert(dc_live_play_render_menu_host(w, NULL, u->x, u->y, error_frame,
+                                         640, 448, 640, &missing_art_menu) < 0);
+    assert(strstr(dc_live_play_last_render_error(),
+                  "background SLP 56232 frame 0") != NULL);
     assert(w->world_time_ms == time && w->outcome == outcome && u->state == 2);
     free(error_frame);
     puts("live failure: negative renderer, visible diagnostic/OK and no false result OK");

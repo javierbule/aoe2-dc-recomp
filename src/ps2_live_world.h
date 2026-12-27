@@ -194,8 +194,8 @@ typedef struct ps2_live_world {
     uint8_t diplomacy[PS2_SCN_MAX_PLAYERS][PS2_SCN_MAX_PLAYERS];
     ps2_object_color_t player_colors[PS2_SCN_MAX_PLAYERS];
     ps2_object_footprint_list_t player_footprints[PS2_SCN_MAX_PLAYERS];
-    /* player+0xC64 explored-object index; record blocks are allocated on the
-     * first add so unused categories do not cost DC memory. */
+    /* player+0xC64 explored-object index; backing grows on demand up to the
+     * native per-category limit to keep sparse indexes small on Dreamcast. */
     ps2_object_index_t player_index[PS2_SCN_MAX_PLAYERS];
     ps2_object_index_record_t *player_index_records[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES];
     int32_t player_index_counts[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES];
@@ -412,6 +412,7 @@ typedef struct ps2_live_world {
     ps2_live_event_ring_t events;
     ps2_live_alert_icon_t icon_queue[PS2_LIVE_ICON_QUEUE];
     int icon_queue_count;
+    size_t player_index_capacities[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES];
 } ps2_live_world_t;
 
 /* Allocates and initializes a complete live scenario world from a loaded

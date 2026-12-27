@@ -80,5 +80,6 @@ cp "$KOS_BASE/AUTHORS" build/cd_root/KOS-AUTHORS.TXT
 "$ISO" -C 0,11702 -V AOE2DC -G build/IP.BIN -r -J -l \
     -o build/aoe2dc.iso build/cd_root/
 "$CDI4DC" build/aoe2dc.iso "$temporary/aoe2dc.cdi"
-mv "$temporary/aoe2dc.cdi" build/aoe2dc.cdi
-echo "CDI generado: build/aoe2dc.cdi (recursos PS2 originales; campana interactiva experimental)."
+mv "$temporary/aoe2dc.cdi" build/disc.cdi
+rm -f build/aoe2dc.cdi build/release-test/v0.1.1/disc.cdi
+echo "CDI generado: build/disc.cdi (recursos PS2 originales; campana interactiva experimental)."

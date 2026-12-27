@@ -473,22 +473,35 @@ int func_00135118(int port, int *out) {
 }
 
 int func_136230(int port) {
+#ifdef _arch_dreamcast
+  if (port < 0 || port >= MAPLE_PORT_COUNT)
+    return 0;
+#else
   if (port != 0)
     return 0;
+#endif
   if (hal_mock_kbd_pending)
-    return 1;
+    return port == 0;
 #ifdef _arch_dreamcast
-  if (maple_enum_type(0, MAPLE_FUNC_KEYBOARD) != NULL)
-    return 1;
+  return maple_enum_type(port, MAPLE_FUNC_KEYBOARD) != NULL;
 #endif
   return 0;
 }
 
 int func_136190(int port, void *packet) {
   unsigned char *pkt = (unsigned char *)packet;
-  if (port != 0 || pkt == NULL)
+  if (pkt == NULL)
     return 0;
+#ifdef _arch_dreamcast
+  if (port < 0 || port >= MAPLE_PORT_COUNT)
+    return 0;
+#else
+  if (port != 0)
+    return 0;
+#endif
   if (hal_mock_kbd_pending) {
+    if (port != 0)
+      return 0;
     hal_mock_kbd_pending = 0;
     memset(pkt, 0, 8u);
     pkt[2] = 0x04u; /* USB HID 'A' */
@@ -496,14 +509,14 @@ int func_136190(int port, void *packet) {
   }
 #ifdef _arch_dreamcast
   {
-    static int dc_kbd_sent = 0;
-    maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
+    static uint8_t dc_kbd_sent[MAPLE_PORT_COUNT];
+    maple_device_t *dev = maple_enum_type(port, MAPLE_FUNC_KEYBOARD);
     kbd_state_t *st_k =
         dev == NULL ? NULL : (kbd_state_t *)maple_dev_status(dev);
     int slot = 2;
     unsigned k;
-    if (dc_kbd_sent || st_k == NULL) {
-      dc_kbd_sent = 0;
+    if (dc_kbd_sent[port] || st_k == NULL) {
+      dc_kbd_sent[port] = 0;
       return 0;
     }
     memset(pkt, 0, 8u);
@@ -511,7 +524,7 @@ int func_136190(int port, void *packet) {
       if (st_k->key_states[k].is_down)
         pkt[slot++] = (unsigned char)k;
     }
-    dc_kbd_sent = 1;
+    dc_kbd_sent[port] = 1;
     return 1;
   }
 #else
@@ -856,12 +869,43 @@ static const unsigned screen_sin[DC_SCREEN_COUNT] = {
     55210u,                         /* t_sousa_base, Control Instructions Menu */
     55208u,                         /* s_menu_base, mouse page */
     55209u,                         /* ctrl2_base, controller page */
-    55211u, 55211u, 55211u          /* to_base1, Command/System/Drag pages */
+    55211u, 55211u, 55211u,         /* to_base1, Command/System/Drag pages */
+    0u                              /* Dreamcast aspect selector */
 };
 
 /* Volumes keep the port's former 8/10 default (attenuation 10, not yet traced
  * to the PS2 profile); scroll starts at the game-init raw value 10. */
 static dc_options_t hal_options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+static dc_display_aspect_t hal_display_aspect = DC_ASPECT_4_3;
+
+int dc_display_set_aspect(dc_display_aspect_t aspect) {
+  if (aspect != DC_ASPECT_4_3 && aspect != DC_ASPECT_16_9) {
+    fprintf(stderr, "video: invalid display aspect %d\n", (int)aspect);
+    return -1;
+  }
+  hal_display_aspect = aspect;
+  return 0;
+}
+
+dc_display_aspect_t dc_display_get_aspect(void) {
+  return hal_display_aspect;
+}
+
+dc_display_viewport_t dc_display_viewport(void) {
+  dc_display_viewport_t viewport;
+  if (hal_display_aspect == DC_ASPECT_16_9) {
+    viewport.y = (DC_LIVE_OUTPUT_H - 360) / 2;
+    viewport.height = 360;
+    viewport.width = SCREEN_W * viewport.height / SCREEN_H;
+    viewport.x = (DC_LIVE_SCREEN_W - viewport.width) / 2;
+  } else {
+    viewport.x = 0;
+    viewport.width = SCREEN_W;
+    viewport.y = DC_LIVE_PRESENT_Y;
+    viewport.height = DC_LIVE_SCREEN_H;
+  }
+  return viewport;
+}
 
 const dc_options_t *dc_options_get(void) { return &hal_options; }
 
@@ -2465,6 +2509,26 @@ static void hal_language_patch(hal_ui_t *u, int x, int y, int w, int h,
   }
 }
 
+static int hal_bootstrap_panel(hal_ui_t *u, int x, int y, int w, int h) {
+  if (hal_language_art(u) < 0)
+    return -1;
+  for (int dy = 0; dy < h; dy += 88)
+    for (int dx = 0; dx < w; dx += 88) {
+      int pw = w - dx < 88 ? w - dx : 88;
+      int ph = h - dy < 88 ? h - dy : 88;
+      hal_language_patch(u, x + dx, y + dy, pw, ph, 0, 0, pw, ph);
+    }
+  hal_language_patch(u, x, y, w, 8, 216, 0, 8, 8);
+  hal_language_patch(u, x, y + h - 8, w, 8, 216, 32, 8, 8);
+  hal_language_patch(u, x, y, 8, h, 200, 16, 8, 8);
+  hal_language_patch(u, x + w - 8, y, 8, h, 232, 16, 8, 8);
+  hal_language_patch(u, x, y, 16, 16, 200, 0, 16, 16);
+  hal_language_patch(u, x + w - 16, y, 16, 16, 224, 0, 16, 16);
+  hal_language_patch(u, x, y + h - 16, 16, 16, 200, 24, 16, 16);
+  hal_language_patch(u, x + w - 16, y + h - 16, 16, 16, 224, 24, 16, 16);
+  return 0;
+}
+
 /* Bootstrap 148D60 layout and 143200's stone fill/nine-slice frame. */
 static int hal_compose_language(hal_ui_t *u) {
   const char *title = ps2_ui_language_label(ps2_ui_language(), 0);
@@ -2482,20 +2546,8 @@ static int hal_compose_language(hal_ui_t *u) {
   }
   int w = width + 32, h = 13 * height + 32, x = 320 - w / 2, y = 44;
   memset(u->fb16, 0, (size_t)TEX_W * SCREEN_H * sizeof *u->fb16);
-  for (int dy = 0; dy < h; dy += 88)
-    for (int dx = 0; dx < w; dx += 88) {
-      int pw = w - dx < 88 ? w - dx : 88;
-      int ph = h - dy < 88 ? h - dy : 88;
-      hal_language_patch(u, x + dx, y + dy, pw, ph, 0, 0, pw, ph);
-    }
-  hal_language_patch(u, x, y, w, 8, 216, 0, 8, 8);
-  hal_language_patch(u, x, y + h - 8, w, 8, 216, 32, 8, 8);
-  hal_language_patch(u, x, y, 8, h, 200, 16, 8, 8);
-  hal_language_patch(u, x + w - 8, y, 8, h, 232, 16, 8, 8);
-  hal_language_patch(u, x, y, 16, 16, 200, 0, 16, 16);
-  hal_language_patch(u, x + w - 16, y, 16, 16, 224, 0, 16, 16);
-  hal_language_patch(u, x, y + h - 16, 16, 16, 200, 24, 16, 16);
-  hal_language_patch(u, x + w - 16, y + h - 16, 16, 16, 224, 24, 16, 16);
+  if (hal_bootstrap_panel(u, x, y, w, h) < 0)
+    return -1;
   ps2_ui_draw_text(&surface, 2, 320 - ps2_ui_text_width(2, title) / 2, 60,
                     title, 0xFFFF, 0);
   for (int i = 0; i < PS2_LANGUAGE_COUNT; ++i) {
@@ -2505,6 +2557,66 @@ static int hal_compose_language(hal_ui_t *u) {
                       i == u->selected ? 0xFFE0 : 0xFFFF, 0);
   }
   return 0;
+}
+
+static int hal_compose_aspect(hal_ui_t *u) {
+  static const char *const titles[PS2_LANGUAGE_COUNT] = {
+      "Select display aspect", "Choisir le format d'image",
+      "Bildformat auswaehlen", "Scegli formato schermo",
+      "Elegir formato de pantalla"};
+  static const char *const labels[PS2_LANGUAGE_COUNT][2] = {
+      {"4:3 (Original)", "16:9 (Widescreen)"},
+      {"4:3 (Original)", "16:9 (Panoramique)"},
+      {"4:3 (Original)", "16:9 (Breitbild)"},
+      {"4:3 (Originale)", "16:9 (Panoramico)"},
+      {"4:3 (Original)", "16:9 (Panoramico)"}};
+  static const char *const instructions[PS2_LANGUAGE_COUNT] = {
+      "UP/DOWN - A", "HAUT/BAS - A", "HOCH/RUNTER - A", "SU/GIU - A",
+      "ARRIBA/ABAJO - A"};
+  int language = ps2_ui_language();
+  const char *title, *instruction;
+  ps2_surface_t surface = {u->fb16, TEX_W, SCREEN_W, SCREEN_H};
+  int x = 144, y = 142, w = 352, h = 160;
+  if (language < 0 || language >= PS2_LANGUAGE_COUNT)
+    language = 0;
+  title = titles[language];
+  instruction = instructions[language];
+  if (ps2_ui_font_height(2) <= 0 || hal_language_art(u) < 0)
+    return -1;
+  memset(u->fb16, 0, (size_t)TEX_W * SCREEN_H * sizeof *u->fb16);
+  if (hal_bootstrap_panel(u, x, y, w, h) < 0)
+    return -1;
+  ps2_ui_draw_text(&surface, 2, 320 - ps2_ui_text_width(2, title) / 2, 160,
+                   title, 0xFFFF, 0);
+  for (int i = 0; i < 2; ++i)
+    ps2_ui_draw_text(&surface, 2,
+                     320 - ps2_ui_text_width(2, labels[language][i]) / 2,
+                     204 + i * 34, labels[language][i],
+                     i == u->selected ? 0xFFE0 : 0xFFFF, 0);
+  ps2_ui_draw_text(&surface, 2,
+                   320 - ps2_ui_text_width(2, instruction) / 2, 274,
+                   instruction, 0xFFFF, 0);
+  return 0;
+}
+
+static int hal_aspect_hit(int x, int y) {
+  if (x < 168 || x >= 472)
+    return -1;
+  if (y >= 198 && y < 230)
+    return 0;
+  if (y >= 232 && y < 264)
+    return 1;
+  return -1;
+}
+
+static int hal_cursor_logical_y(int output_y) {
+  dc_display_viewport_t viewport = dc_display_viewport();
+  return (output_y - viewport.y) * SCREEN_H / viewport.height;
+}
+
+static int hal_cursor_logical_x(int output_x) {
+  dc_display_viewport_t viewport = dc_display_viewport();
+  return (output_x - viewport.x) * SCREEN_W / viewport.width;
 }
 
 /* Achievements (23ADC0 builds, 23C660 switches pages, 23E100 draws). Focus
@@ -3479,6 +3591,13 @@ static void hal_compose(hal_ui_t *u) {
     }
     return;
   }
+  if (u->screen == DC_SCREEN_ASPECT) {
+    if (hal_compose_aspect(u) < 0) {
+      fprintf(stderr, "decomp_hal: cannot compose display aspect menu\n");
+      hal_runtime_error = hal_quit_requested = 1;
+    }
+    return;
+  }
   if (u->screen == DC_SCREEN_KONAMI) {
     if (hal_compose_logo(u) < 0) {
       fprintf(stderr, "decomp_hal: cannot compose original Konami screen\n");
@@ -4069,6 +4188,29 @@ static int hal_menu_input(hal_ui_t *u, int dir, int accept, int back) {
   ps2_menu_set_dialog_players(u->settings.player_count);
   if (u->screen == DC_SCREEN_PLAYER_SELECT)
     return hal_player_input(u, dir, accept, back);
+  if (u->screen == DC_SCREEN_ASPECT) {
+    if (dir >= 0) {
+      int selected = u->selected;
+      if (dir == MENU_UP || dir == MENU_DOWN || dir == MENU_LEFT ||
+          dir == MENU_RIGHT)
+        u->selected = 1 - u->selected;
+      if (u->selected != selected && hal_audio_ready)
+        (void)ps2_audio_play(0x40fe, 64, 127, hal_options.sound_volume);
+      return u->selected != selected;
+    }
+    if (!accept || back)
+      return 0;
+    if (dc_display_set_aspect(u->selected == 0 ? DC_ASPECT_4_3
+                                                : DC_ASPECT_16_9) < 0) {
+      hal_runtime_error = hal_quit_requested = 1;
+      return 0;
+    }
+    if (hal_audio_ready)
+      (void)ps2_audio_play(0x4015, 64, 127, hal_options.sound_volume);
+    u->request = DC_REQUEST_ASPECT_SELECTED;
+    hal_quit_requested = 1;
+    return 0;
+  }
   if (u->screen == DC_SCREEN_TITLE) {
     if (!accept || back || dir >= 0 || u->title_phase != 1)
       return 0;
@@ -4917,7 +5059,7 @@ int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path) {
   for (screen = DC_SCREEN_MAIN; screen < DC_SCREEN_COUNT && rc == 0; ++screen) {
     if (screen == DC_SCREEN_CAMPAIGN_END || screen == DC_SCREEN_CREDITS)
       continue; /* Timed private resources have their own verification below. */
-    int choice, count = ps2_menu_count(screen);
+    int choice, count = screen == DC_SCREEN_ASPECT ? 2 : ps2_menu_count(screen);
     uint64_t t0 = hal_now_ms();
     uint32_t prev = 0;
     u->screen = screen;
@@ -4942,7 +5084,8 @@ int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path) {
           nz += p != 0;
         }
       unsigned minimum_pixels =
-          screen == DC_SCREEN_LANGUAGE || screen == DC_SCREEN_TITLE
+          screen == DC_SCREEN_LANGUAGE || screen == DC_SCREEN_TITLE ||
+                  screen == DC_SCREEN_ASPECT
               ? 30000u : 150000u;
       if (nz < minimum_pixels || (choice > 0 && sum == prev)) {
         fprintf(stderr, "hal: screen %d choice %d nz=%u unchanged=%d\n",
@@ -5398,21 +5541,27 @@ static void emit_hal_quad(float x, float y, float w, float h, float z, float u1,
 }
 
 static void present_pvr_frame(void) {
+  dc_display_viewport_t viewport = dc_display_viewport();
   pvr_wait_ready();
   pvr_scene_begin();
   pvr_list_begin(PVR_LIST_OP_POLY);
   pvr_prim(&hal_hdr, sizeof(hal_hdr));
-  emit_hal_quad(0.0f, (float)DC_LIVE_PRESENT_Y, (float)SCREEN_W,
-                (float)SCREEN_H, 1.0f, (float)SCREEN_W / TEX_W,
+  emit_hal_quad((float)viewport.x, (float)viewport.y,
+                (float)viewport.width,
+                (float)viewport.height, 1.0f, (float)SCREEN_W / TEX_W,
                 (float)SCREEN_H / TEX_H);
   pvr_list_finish();
   if (hal_ui != NULL && hal_ui->screen != DC_SCREEN_KONAMI &&
       hal_ui->mouse_attached && hal_cur_ready) {
     pvr_list_begin(PVR_LIST_TR_POLY);
     pvr_prim(&hal_cur_hdr, sizeof(hal_cur_hdr));
-    emit_hal_quad((float)(hal_ui->cur_x - hal_cur_hx),
-                  (float)(hal_ui->cur_y - hal_cur_hy), 32.0f, 32.0f, 10.0f,
-                  1.0f, 1.0f);
+    {
+      float scale_x = (float)viewport.width / SCREEN_W;
+      float scale_y = (float)viewport.height / SCREEN_H;
+      emit_hal_quad((float)hal_ui->cur_x - hal_cur_hx * scale_x,
+                    (float)hal_ui->cur_y - hal_cur_hy * scale_y,
+                    32.0f * scale_x, 32.0f * scale_y, 10.0f, 1.0f, 1.0f);
+    }
     pvr_list_finish();
   }
   pvr_scene_finish();
@@ -5462,34 +5611,39 @@ static void poll_interactive_ui(hal_ui_t *u) {
   uint32_t pressed = editing ? input_controller_pressed() : hal_next_input();
   int back = (pressed & CONT_B) != 0;
   int accept = (pressed & (CONT_A | CONT_START)) != 0;
-  maple_device_t *keyboard = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
   int key;
-  while (keyboard != NULL && (key = kbd_queue_pop(keyboard, true)) != KBD_QUEUE_END) {
-    if (!editing || u->player_modal != HAL_PLAYER_NAME)
-      continue; /* Discard stale menu/movie keys before a later name field. */
-    if (key == 27) {
-      dirty |= u->keyboard_open ? hal_player_key(u, 0x10, 0)
-                                : hal_player_input(u, -1, 0, 1);
-    } else if (key == (KBD_KEY_LEFT << 8))
-      dirty |= hal_player_key(u, 0x81a9, 0);
-    else if (key == (KBD_KEY_RIGHT << 8))
-      dirty |= hal_player_key(u, 0x81a8, 0);
-    else if (key == (KBD_KEY_DEL << 8))
-      dirty |= hal_player_key(u, 0x7f, 0);
-    else if (key == (KBD_KEY_HOME << 8)) {
-      u->player_cursor = 0;
-      dirty = 1;
-    } else if (key == (KBD_KEY_END << 8)) {
-      u->player_cursor = (unsigned)strlen(u->player_name);
-      dirty = 1;
-    } else if (key == 9 || key == (KBD_KEY_DOWN << 8))
-      dirty |= hal_player_input(u, MENU_DOWN, 0, 0);
-    else if (key == (KBD_KEY_UP << 8))
-      dirty |= hal_player_input(u, MENU_UP, 0, 0);
-    else if (key > 0 && key < 256)
-      dirty |= key == 13 && u->selected != 2 && !u->keyboard_open
-          ? hal_player_input(u, -1, 1, 0) : hal_player_key(u, key, 0);
+#ifdef _arch_dreamcast
+  for (int port = 0; port < MAPLE_PORT_COUNT; ++port) {
+    maple_device_t *keyboard = maple_enum_type(port, MAPLE_FUNC_KEYBOARD);
+    while (keyboard != NULL &&
+           (key = kbd_queue_pop(keyboard, true)) != KBD_QUEUE_END) {
+      if (!editing || u->player_modal != HAL_PLAYER_NAME)
+        continue; /* Discard stale menu/movie keys before a later name field. */
+      if (key == 27) {
+        dirty |= u->keyboard_open ? hal_player_key(u, 0x10, 0)
+                                  : hal_player_input(u, -1, 0, 1);
+      } else if (key == (KBD_KEY_LEFT << 8))
+        dirty |= hal_player_key(u, 0x81a9, 0);
+      else if (key == (KBD_KEY_RIGHT << 8))
+        dirty |= hal_player_key(u, 0x81a8, 0);
+      else if (key == (KBD_KEY_DEL << 8))
+        dirty |= hal_player_key(u, 0x7f, 0);
+      else if (key == (KBD_KEY_HOME << 8)) {
+        u->player_cursor = 0;
+        dirty = 1;
+      } else if (key == (KBD_KEY_END << 8)) {
+        u->player_cursor = (unsigned)strlen(u->player_name);
+        dirty = 1;
+      } else if (key == 9 || key == (KBD_KEY_DOWN << 8))
+        dirty |= hal_player_input(u, MENU_DOWN, 0, 0);
+      else if (key == (KBD_KEY_UP << 8))
+        dirty |= hal_player_input(u, MENU_UP, 0, 0);
+      else if (key > 0 && key < 256)
+        dirty |= key == 13 && u->selected != 2 && !u->keyboard_open
+            ? hal_player_input(u, -1, 1, 0) : hal_player_key(u, key, 0);
+    }
   }
+#endif
   if (editing && u->keyboard_open && (pressed & (CONT_START | CONT_X))) {
     dirty |= hal_player_key(u, pressed & CONT_START ? 13 : 0x10, 1);
     accept = 0;
@@ -5523,13 +5677,20 @@ static void poll_interactive_ui(hal_ui_t *u) {
     u->cur_y = u->cur_y < 0 ? 0 : u->cur_y > 479 ? 479 : u->cur_y;
     if (mpress & MOUSE_RIGHTBUTTON)
       back = 1;
-    hovered = u->screen == DC_SCREEN_PLAYER_SELECT
-                  ? hal_player_hit(u, u->cur_x, u->cur_y - 16)
+    hovered = u->screen == DC_SCREEN_ASPECT
+                  ? hal_aspect_hit(hal_cursor_logical_x(u->cur_x),
+                                   hal_cursor_logical_y(u->cur_y))
+                  : u->screen == DC_SCREEN_PLAYER_SELECT
+                  ? hal_player_hit(u, hal_cursor_logical_x(u->cur_x),
+                                   hal_cursor_logical_y(u->cur_y))
                   : u->screen == DC_SCREEN_ACHIEVEMENTS
-                  ? hal_ach_hit(u->cur_x, u->cur_y - 16)
-                  : ps2_menu_hit(u->screen, u->cur_x, u->cur_y - 16);
+                  ? hal_ach_hit(hal_cursor_logical_x(u->cur_x),
+                                hal_cursor_logical_y(u->cur_y))
+                  : ps2_menu_hit(u->screen, hal_cursor_logical_x(u->cur_x),
+                                 hal_cursor_logical_y(u->cur_y));
     if (hovered < 0)
-      hovered = hal_label_hit(u->screen, u->cur_x, u->cur_y - 16);
+      hovered = hal_label_hit(u->screen, hal_cursor_logical_x(u->cur_x),
+                              hal_cursor_logical_y(u->cur_y));
     if (hovered >= 0 && hovered != u->selected &&
         (mdx != 0 || mdy != 0 || (mpress & MOUSE_LEFTBUTTON))) {
       u->selected = hovered;
@@ -5838,7 +5999,8 @@ pvr_cleanup:
   pvr_shutdown();
   vid_set_mode(DM_640x480, PM_RGB565);
   vid_clear(0, 0, 0);
-  if (rc == DC_REQUEST_LANGUAGE_SELECTED || rc == DC_REQUEST_INTRO_FINISHED) {
+  if (rc == DC_REQUEST_LANGUAGE_SELECTED || rc == DC_REQUEST_INTRO_FINISHED ||
+      rc == DC_REQUEST_ASPECT_SELECTED) {
     hal_menu_free(hal_menu_state);
     hal_menu_state = NULL;
     entered = 0;

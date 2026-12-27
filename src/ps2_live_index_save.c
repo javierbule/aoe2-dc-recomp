@@ -34,15 +34,17 @@ static int valid_index(const ps2_live_world_t *w, size_t *players) {
         if(w->players[p].object_index != index ||
            index->records != w->player_index_records[p] ||
            index->counts != w->player_index_counts[p] ||
+           index->capacities != w->player_index_capacities[p] ||
            index->capacities == NULL ||
            index->category_count != PS2_LIVE_INDEX_CATEGORIES ||
            index->enabled < 0 || index->enabled > PS2_LIVE_INDEX_CATEGORIES)
             return 0;
         for(size_t c = 0; c < PS2_LIVE_INDEX_CATEGORIES; ++c) {
             int32_t count = index->counts[c];
-            if(index->capacities[c] != PS2_LIVE_INDEX_CAPACITY ||
-               count < 0 || count > PS2_LIVE_INDEX_CAPACITY ||
-               (count != 0 && index->records[c] == NULL))
+            size_t capacity = index->capacities[c];
+            if(capacity > PS2_LIVE_INDEX_CAPACITY || count < 0 ||
+               (size_t)count > capacity ||
+               (capacity == 0) != (index->records[c] == NULL))
                 return 0;
         }
     }
@@ -107,6 +109,7 @@ failed:
 int ps2_live_index_restore(ps2_live_world_t *w,
                            const uint8_t *data, size_t size) {
     ps2_object_index_record_t *pending[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES] = {{0}};
+    size_t pending_capacities[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES] = {{0}};
     const uint8_t *records[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES];
     int32_t counts[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES], enabled[PS2_SCN_MAX_PLAYERS];
     const uint8_t *cursor, *end;
@@ -154,18 +157,31 @@ int ps2_live_index_restore(ps2_live_world_t *w,
         goto failed;
     for(size_t p = 0; p < players; ++p)
         for(size_t c = 0; c < PS2_LIVE_INDEX_CATEGORIES; ++c)
-            if(counts[p][c] != 0 && w->player_index_records[p][c] == NULL) {
-                pending[p][c] = calloc(PS2_LIVE_INDEX_CAPACITY, sizeof(**pending[p]));
+            if((size_t)counts[p][c] > w->player_index_capacities[p][c]) {
+                size_t capacity = w->player_index_capacities[p][c];
+                if(capacity == 0)
+                    capacity = 16;
+                while(capacity < (size_t)counts[p][c]) {
+                    if(capacity > PS2_LIVE_INDEX_CAPACITY / 2) {
+                        capacity = PS2_LIVE_INDEX_CAPACITY;
+                        break;
+                    }
+                    capacity *= 2;
+                }
+                pending[p][c] = malloc(capacity * sizeof(**pending[p]));
                 if(pending[p][c] == NULL)
                     goto failed;
+                pending_capacities[p][c] = capacity;
             }
     for(size_t p = 0; p < players; ++p) {
         w->player_index[p].enabled = enabled[p];
         for(size_t c = 0; c < PS2_LIVE_INDEX_CATEGORIES; ++c) {
             ps2_object_index_record_t *dest = w->player_index_records[p][c];
             if(pending[p][c] != NULL) {
+                free(dest);
                 dest = pending[p][c];
                 w->player_index_records[p][c] = dest;
+                w->player_index_capacities[p][c] = pending_capacities[p][c];
                 pending[p][c] = NULL;
             }
             for(int32_t i = 0; i < counts[p][c]; ++i) {

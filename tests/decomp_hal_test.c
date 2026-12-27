@@ -127,9 +127,26 @@ static void check_multimedia_state(void) {
     assert(ps2_multimedia_update(&scene, 6001) == 1);
 }
 
+static void check_display_aspect(void) {
+    dc_display_viewport_t viewport;
+    assert(dc_display_set_aspect(DC_ASPECT_4_3) == 0);
+    viewport = dc_display_viewport();
+    assert(viewport.x == 0 && viewport.width == 640);
+    assert(viewport.y == 16 && viewport.height == 448);
+    assert(dc_display_set_aspect(DC_ASPECT_16_9) == 0);
+    viewport = dc_display_viewport();
+    assert(viewport.x == 63 && viewport.width == 514);
+    assert(viewport.y == 60 && viewport.height == 360);
+    assert(dc_display_get_aspect() == DC_ASPECT_16_9);
+    assert(dc_display_set_aspect((dc_display_aspect_t)2) < 0);
+    assert(dc_display_get_aspect() == DC_ASPECT_16_9);
+    assert(dc_display_set_aspect(DC_ASPECT_4_3) == 0);
+}
+
 int main(int argc, char **argv) {
     dc_decomp_stats_t st;
     int rc;
+    check_display_aspect();
     if(argc < 2) {
         puts("decomp_hal_test: skipped (no ALL_DATA.BIN arg)");
         return 0;

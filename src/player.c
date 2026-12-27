@@ -42,6 +42,16 @@ static pvr_poly_hdr_t headers[MAX_SLOTS] __attribute__((aligned(32)));
 static unsigned slot_count;
 static pvr_vertex_t quad[4];
 
+static maple_device_t *first_maple_device(uint32_t function) {
+    unsigned port;
+    for(port = 0; port < MAPLE_PORT_COUNT; ++port) {
+        maple_device_t *device = maple_enum_type((int)port, function);
+        if(device != NULL)
+            return device;
+    }
+    return NULL;
+}
+
 static uint32_t keyboard_buttons(void) {
     static const struct { kbd_key_t key; uint32_t button; } map[] = {
         {KBD_KEY_ENTER, CONT_START}, {KBD_KEY_SPACE, CONT_A}, {KBD_KEY_Z, CONT_A},
@@ -50,20 +60,22 @@ static uint32_t keyboard_buttons(void) {
         {KBD_KEY_UP, CONT_DPAD_UP}, {KBD_KEY_DOWN, CONT_DPAD_DOWN},
         {KBD_KEY_LEFT, CONT_DPAD_LEFT}, {KBD_KEY_RIGHT, CONT_DPAD_RIGHT}
     };
-    maple_device_t *device = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
-    kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
     uint32_t buttons = 0;
-    unsigned i;
-    if(state == NULL)
-        return 0;
-    for(i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
-        if(state->key_states[map[i].key].is_down)
-            buttons |= map[i].button;
+    unsigned port, i;
+    for(port = 0; port < MAPLE_PORT_COUNT; ++port) {
+        maple_device_t *device = maple_enum_type((int)port, MAPLE_FUNC_KEYBOARD);
+        kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
+        if(state == NULL)
+            continue;
+        for(i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
+            if(state->key_states[map[i].key].is_down)
+                buttons |= map[i].button;
+    }
     return buttons;
 }
 
 static uint32_t controller_buttons(void) {
-    maple_device_t *controller = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+    maple_device_t *controller = first_maple_device(MAPLE_FUNC_CONTROLLER);
     cont_state_t *state = controller == NULL ? NULL : maple_dev_status(controller);
     return state == NULL ? 0u : (uint32_t)state->buttons;
 }
@@ -73,7 +85,7 @@ uint32_t input_held(void) {
 }
 
 int input_analog(int *jx, int *jy) {
-    maple_device_t *controller = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+    maple_device_t *controller = first_maple_device(MAPLE_FUNC_CONTROLLER);
     cont_state_t *state = controller == NULL ? NULL : maple_dev_status(controller);
     *jx = state == NULL ? 0 : state->joyx;
     *jy = state == NULL ? 0 : state->joyy;
@@ -100,15 +112,17 @@ uint32_t game_hotkeys_held(void) {
         {KBD_KEY_ESCAPE, GAME_KEY_ESC}, {KBD_KEY_W, GAME_KEY_W},
         {KBD_KEY_A, GAME_KEY_A}, {KBD_KEY_S, GAME_KEY_S}, {KBD_KEY_D, GAME_KEY_D}
     };
-    maple_device_t *device = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
-    kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
     uint32_t mask = 0;
-    unsigned i;
-    if(state == NULL)
-        return 0;
-    for(i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
-        if(state->key_states[map[i].key].is_down)
-            mask |= map[i].bit;
+    unsigned port, i;
+    for(port = 0; port < MAPLE_PORT_COUNT; ++port) {
+        maple_device_t *device = maple_enum_type((int)port, MAPLE_FUNC_KEYBOARD);
+        kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
+        if(state == NULL)
+            continue;
+        for(i = 0; i < sizeof(map) / sizeof(map[0]); ++i)
+            if(state->key_states[map[i].key].is_down)
+                mask |= map[i].bit;
+    }
     return mask;
 }
 
@@ -202,7 +216,7 @@ static int mouse_hook(maple_device_t *device) {
 int mouse_read_edges(int *dx, int *dy, uint32_t *held, uint32_t *pressed,
                      uint32_t *released) {
     static uint32_t previous;
-    maple_device_t *device = maple_enum_type(0, MAPLE_FUNC_MOUSE);
+    maple_device_t *device = first_maple_device(MAPLE_FUNC_MOUSE);
     mouse_state_t *state = device == NULL ? NULL : maple_dev_status(device);
     uint32_t buttons, down, up;
     *dx = *dy = 0;
