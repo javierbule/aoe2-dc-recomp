@@ -1,6 +1,7 @@
 #include "ps2_terrain.h"
 #include "ps2_math.h"
 #include "ps2_random.h"
+#include "ps2_spatial.h"
 #include "ps2_visibility.h"
 
 #include <math.h>
@@ -539,8 +540,11 @@ int ps2_func_1CF9B0(const ps2_terrain_update_view_t *self,
                 if(tile == NULL)
                     return -1;
                 previous = tile->terrain;
-                if(previous != kind && paint != 0)
+                if(previous != kind && paint != 0) {
                     tile->terrain = kind;
+                    ++ps2_navigation_source_version;
+                    tile->f18[3] = 1; /* DC: saved games store this tile */
+                }
                 if(owner != NULL &&
                    ps2_func_1CDF30(self, owner, row, col, previous, remove, -1, -1) < 0)
                     return -1;
@@ -609,6 +613,8 @@ int ps2_func_270BA0(ps2_object_t *self,
                (row == y0 + 2 || row == y0 + 3))
                 continue;
             tile->terrain = kind;
+            ++ps2_navigation_source_version;
+            tile->f18[3] = 1; /* DC: saved games store this tile */
             changed = 1;
         }
     }

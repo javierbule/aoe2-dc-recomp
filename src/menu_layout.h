@@ -70,7 +70,10 @@ typedef enum {
     PS2_MENU_CANCEL_SETTINGS,
     PS2_MENU_START_GAME,
     PS2_MENU_REQUEST,
-    PS2_MENU_PLAYER /* MAIN_PLAYER row handled by the original profile flow */
+    PS2_MENU_PLAYER, /* MAIN_PLAYER row handled by the original profile flow */
+    PS2_MENU_SAVED_GAMES, /* Single Player row 4: list of games on the card */
+    PS2_MENU_TECH_TREE, /* Civilization Setting, 381280 */
+    PS2_MENU_HISTORY /* MAIN row 3: the screen is already the new one */
 } ps2_menu_action_t;
 /* *request receives a dc_request_t for PS2_MENU_REQUEST. */
 ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *request);

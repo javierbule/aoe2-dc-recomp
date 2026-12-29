@@ -31,9 +31,13 @@
 
 #include "drs.h"
 #include "dc_live_play.h"
-#include "dc_pad_art.h"
+#include "dc_saves.h"
+#include "dc_tech_tree.h"
+#include "dc_history.h"
+#include "dc_instructions.h"
 #define DC_INSTRUCTIONS_TEXT_KEYS_ONLY
 #include "dc_instructions_text.h"
+#include "dc_labels.h"
 #include "genie_data.h"
 #include "menu_layout.h"
 #include "ps2_audio.h"
@@ -814,6 +818,9 @@ typedef struct {
   dc_screen_t screen;
   int selected;
   int ach_tab; /* Achievements page 1..5 (23C660) */
+  dc_saves_t *saves; /* list of saved games over the Single Player menu */
+  dc_tech_tree_t *tree; /* technology tree over Civilization Setting */
+  dc_history_t *history; /* only in DC_SCREEN_HISTORY */
   ps2_multimedia_t ending;
   hal_blob_t ending_pictures;
   uint16_t ending_lut[256];
@@ -840,6 +847,7 @@ typedef struct {
   ps2_rms_config_t dialog_settings_snapshot;
   char session_status[96];
   char status[96];
+  int briefing, briefing_page; /* the campaign whose text is shown, and where */
 } hal_ui_t;
 
 static void hal_publish_scenarios(hal_ui_t *u);
@@ -875,7 +883,7 @@ static const unsigned screen_sin[DC_SCREEN_COUNT] = {
 
 /* Volumes keep the port's former 8/10 default (attenuation 10, not yet traced
  * to the PS2 profile); scroll starts at the game-init raw value 10. */
-static dc_options_t hal_options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+static dc_options_t hal_options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
 static dc_display_aspect_t hal_display_aspect = DC_ASPECT_4_3;
 
 int dc_display_set_aspect(dc_display_aspect_t aspect) {
@@ -909,6 +917,26 @@ dc_display_viewport_t dc_display_viewport(void) {
 
 const dc_options_t *dc_options_get(void) { return &hal_options; }
 
+/* 223FD0: moves the whole picture. The original gives the offset to the video
+ * chip; here it goes to the place of the bitmap that vid_set_mode wrote. */
+static void hal_screen_position(int x, int y) {
+#ifdef _arch_dreamcast
+  static int now_x, now_y;
+  if (vid_mode == NULL || (x == now_x && y == now_y))
+    return;
+  now_x = x;
+  now_y = y;
+  x += vid_mode->bitmapx;
+  y = vid_mode->bitmapy + ((vid_mode->flags & VID_INTERLACE) ? y / 2 : y);
+  PVR_SET(PVR_BITMAP_X, (uint32_t)(x < 0 ? 0 : x));
+  y = y < 0 ? 0 : y;
+  PVR_SET(PVR_BITMAP_Y, (uint32_t)(y + ((vid_mode->flags & VID_PAL) ? 1 : 0)) << 16 | (uint32_t)y);
+#else
+  (void)x;
+  (void)y;
+#endif
+}
+
 int dc_options_apply(const dc_options_t *options) {
   if (options == NULL || options->sound_volume < 0 ||
       options->sound_volume > DC_OPTIONS_VOLUME_POSITIONS ||
@@ -917,11 +945,15 @@ int dc_options_apply(const dc_options_t *options) {
       options->scroll_speed < 0 ||
       options->scroll_speed > DC_OPTIONS_SCROLL_INITIAL ||
       (options->stereo != 0 && options->stereo != 1) ||
-      (options->audio_taunts != 0 && options->audio_taunts != 1)) {
+      (options->audio_taunts != 0 && options->audio_taunts != 1) ||
+      options->game_speed < DC_GAME_SPEED_SLOW || options->game_speed > DC_GAME_SPEED_FAST ||
+      abs(options->screen_x) > DC_OPTIONS_SCREEN_LIMIT ||
+      abs(options->screen_y) > DC_OPTIONS_SCREEN_LIMIT) {
     fprintf(stderr, "decomp_hal: invalid live options\n");
     return -1;
   }
   hal_options = *options;
+  hal_screen_position(options->screen_x, options->screen_y);
 #ifdef _arch_dreamcast
   aica_fw_set_stereo(hal_options.stereo);
 #endif
@@ -1243,6 +1275,7 @@ static void hal_game_settings_init(hal_ui_t *u, int mode) {
   u->settings.victory_time = 11000;
   u->settings.victory_score = 10000;
   u->settings.fixed_positions = 1;
+  u->settings.team_together = 1;
   for (int i = 0; i < 4; ++i)
     u->settings.player_color[i] = i;
   u->dialog_settings_snapshot = u->settings;
@@ -1321,6 +1354,11 @@ static int hal_settings_step(int value, int delta, int count) {
   return (value + delta + count) % count;
 }
 
+/* 37E050: four players can have 75 each. */
+static int hal_population_limit(const hal_ui_t *u) {
+  return u->settings.player_count >= 4 ? 75 : 100;
+}
+
 static void hal_settings_dialog_adjust(hal_ui_t *u, int item, int delta) {
   static const int map_sizes[] = {96, 120, 144};
   static const int ages[] = {0, 2, 3, 4, 5, 6};
@@ -1337,6 +1375,8 @@ static void hal_settings_dialog_adjust(hal_ui_t *u, int item, int delta) {
   case 1:
     u->settings.player_count = hal_clamp_step(
         u->settings.player_count, delta, 2, 4, 1);
+    u->settings.population = hal_clamp_step(u->settings.population, 0, 25,
+                                            hal_population_limit(u), 0);
     break;
   case 2:
     hal_game_settings_adjust(u, 1, delta);
@@ -1353,7 +1393,7 @@ static void hal_settings_dialog_adjust(hal_ui_t *u, int item, int delta) {
     break;
   case 5:
     u->settings.population = hal_clamp_step(
-        u->settings.population, delta * 25, 25, 100, 1);
+        u->settings.population, delta * 25, 25, hal_population_limit(u), 1);
     break;
   case 6:
     u->settings.reveal_map = hal_settings_step(u->settings.reveal_map, delta, 3);
@@ -1594,16 +1634,38 @@ static void hal_game_settings_summary(const hal_ui_t *u, char *out,
   SUMMARY_LINE(0x25e9, u->settings.fixed_positions ? yes : no);
   SUMMARY_LINE(0x25b8, reveal);
   SUMMARY_LINE(0x25ec, u->settings.all_techs ? yes : no);
-  if ((size_t)used < out_size)
-    (void)snprintf(out + used, out_size - (size_t)used, "\n%s %d",
-                   ps2_ui_string(0x25f0), u->settings.population);
+  SUMMARY_LINE(0x25f0, u->settings.population);
 #undef SUMMARY_LINE
+}
+
+static void hal_multimedia_release(hal_ui_t *u);
+static void hal_credits_release(hal_ui_t *u);
+
+/* Frees every menu resource that its own loader reads again on demand. A
+ * scenario needs this space while it loads. */
+static void hal_drop_menu_cache(hal_ui_t *u) {
+  int i;
+  for (i = 0; i < HAL_MAX_BLOBS; ++i) {
+    free(u->blobs[i].data);
+    memset(&u->blobs[i], 0, sizeof(u->blobs[i]));
+  }
+  free(u->keyboard_art);
+  u->keyboard_art = NULL;
+  free(u->language_art);
+  u->language_art = NULL;
+  free(u->title_art);
+  u->title_art = NULL;
+  free(u->logo_art);
+  u->logo_art = NULL;
+  hal_multimedia_release(u);
+  hal_credits_release(u);
 }
 
 static void hal_start_game_settings(hal_ui_t *u) {
   ps2_rms_config_t cfg = u->settings;
   uint32_t seed = (uint32_t)time(NULL) ^ ((uint32_t)hal_frames_pumped << 16);
   cfg.seed = seed;
+  cfg.rules = PS2_RULES_CURRENT;
   if (cfg.player_civ == 0)
     cfg.player_civ = 1 + (int)(seed % 13u);
   if (cfg.ai_civ == 0)
@@ -1615,6 +1677,7 @@ static void hal_start_game_settings(hal_ui_t *u) {
   ps2_campaign_session_release(u->session);
   u->session = NULL;
   u->session_status[0] = '\0';
+  hal_drop_menu_cache(u);
   {
     uint64_t t0 = hal_now_ms();
     u->session = ps2_rms_generate_session(&cfg, u->los_tables,
@@ -1639,6 +1702,287 @@ static void hal_start_game_settings(hal_ui_t *u) {
 #endif
 }
 
+/* A saved game may be of a mission that this player has not reached, because
+ * its profile is not loaded: it opens anyway, and the profile stays as it is. */
+static ps2_campaign_session_t *hal_mission_session(hal_ui_t *u, int campaign, int scenario) {
+  ps2_campaign_record_t *rec = &u->records[campaign];
+  const ps2_campaign_record_t before = *rec;
+  ps2_campaign_session_t *session;
+  int staging;
+  if (scenario < 0 || scenario >= rec->count || scenario >= PS2_CAMPAIGN_MAX_STATUS)
+    return NULL;
+  /* A game in play has dropped the buffer: take it only for this read. */
+  if ((staging = ps2_campaign_acquire_staging()) < 0)
+    return NULL;
+  if (rec->status[scenario] == 0)
+    rec->status[scenario] = 2;
+  if (rec->unlocked < scenario)
+    rec->unlocked = scenario;
+  session = ps2_campaign_session_load(rec, scenario, u->los_tables, u->session_status,
+                                      sizeof u->session_status);
+  rec->unlocked = before.unlocked;
+  rec->status[scenario] = before.status[scenario];
+  if (staging > 0)
+    ps2_campaign_release_staging();
+  return session;
+}
+
+/* The game chosen in the menu, for dc_decomp_play_scenario. */
+static uint8_t *hal_load_data;
+static size_t hal_load_size;
+static int hal_load_failed; /* say it when the menu is back */
+
+/* Prepares the mission or random map of a saved game. The screen is the one
+ * of its campaign, as if the mission had been chosen there. */
+static ps2_campaign_session_t *hal_saved_session(hal_ui_t *u,
+                                                 const ps2_live_save_info_t *info,
+                                                 dc_screen_t *screen) {
+  static const dc_screen_t screens[] = {DC_SCREEN_CAM_JOAN, DC_SCREEN_CAM_SALADIN,
+      DC_SCREEN_CAM_GENGHIS, DC_SCREEN_CAM_BARBAROSSA, DC_SCREEN_TUTORIAL};
+  ps2_campaign_session_t *session = NULL;
+  u->session_status[0] = '\0';
+  if (info->campaign < 0) {
+    *screen = DC_SCREEN_MAIN_SINGLE;
+    session = ps2_rms_generate_session(&info->rms, u->los_tables, u->session_status,
+                                       sizeof u->session_status);
+    if (session != NULL)
+      u->session_settings = info->rms;
+  } else if (info->campaign < (int)(sizeof screens / sizeof *screens)) {
+    const int c = info->campaign == 4 ? u->tutorial_index : info->campaign;
+    *screen = screens[info->campaign];
+    if (c >= 0 && c < PS2_CAMPAIGN_COUNT && u->records[c].info != NULL &&
+        (int32_t)u->records[c].info->resource == info->campaign_resource &&
+        info->scenario < u->records[c].count)
+      session = hal_mission_session(u, c, info->scenario);
+    if (session != NULL)
+      session->rules = info->rms.rules;
+  }
+  if (session == NULL || session->world == NULL) {
+    fprintf(stderr, "decomp_hal: no mission for the saved game: %s\n", u->session_status);
+    ps2_campaign_session_release(session);
+    return NULL;
+  }
+  return session;
+}
+
+static void hal_saves_close(hal_ui_t *u) {
+  if (u->saves != NULL) {
+    dc_saves_close(u->saves);
+    free(u->saves);
+    u->saves = NULL;
+  }
+}
+
+static const dc_saves_io_t *hal_saves_io(void) {
+#ifdef _arch_dreamcast
+  return dc_saves_vmu();
+#else
+  return NULL;
+#endif
+}
+
+static int hal_saves_open(hal_ui_t *u, const dc_saves_io_t *io, unsigned message) {
+  if (io == NULL || (u->saves == NULL && (u->saves = malloc(sizeof *u->saves)) == NULL))
+    return 0;
+  if (message != 0)
+    dc_saves_open_message(u->saves, DC_SAVES_LOAD, io, message);
+  else
+    dc_saves_open(u->saves, DC_SAVES_LOAD, io, NULL, 0);
+  return 1;
+}
+
+/* After an input or some work on the card. 1 when the screen changed. */
+static int hal_saves_finish(hal_ui_t *u) {
+  dc_saves_t *saves = u->saves;
+  dc_screen_t screen;
+  if (saves->result == DC_SAVES_CLOSED) {
+    hal_saves_close(u);
+    return 1;
+  }
+  if (saves->result != DC_SAVES_LOADED)
+    return 0;
+  ps2_campaign_session_release(u->session);
+  hal_drop_menu_cache(u);
+  u->session = hal_saved_session(u, &saves->info, &screen);
+  if (u->session == NULL)
+    return hal_saves_open(u, saves->io, 50126);
+  u->screen = screen;
+  u->selected = saves->info.campaign < 0 ? 4 : saves->info.scenario;
+  free(hal_load_data);
+  hal_load_data = saves->data;
+  hal_load_size = saves->size;
+  saves->data = NULL;
+  hal_saves_close(u);
+  u->request = DC_REQUEST_PLAY_SCENARIO;
+  hal_quit_requested = 1;
+  return 0;
+}
+
+static void hal_tree_close(hal_ui_t *u) {
+  if (u->tree != NULL) {
+    dc_tech_tree_close(u->tree);
+    free(u->tree);
+    u->tree = NULL;
+    hal_drop_menu_cache(u); /* its pictures take 640 KB */
+  }
+}
+
+static int hal_tree_load(ps2_tech_tree_t *tree, int civ) {
+  ps2_tech_tree_data_t data;
+  uint8_t *trees = ps2_campaign_load_resource(PS2_TECH_TREE_ENTRY, &data.tree_size);
+  uint8_t *techs = ps2_campaign_load_resource(165, &data.tech_size);
+  uint8_t *effects = ps2_campaign_load_resource(166, &data.effect_size);
+  uint8_t *units = ps2_campaign_load_resource(172 + civ, &data.civ_size);
+  int rc = -1;
+  data.tree = trees;
+  data.techs = techs;
+  data.effects = effects;
+  data.civ = units;
+  if (trees != NULL && techs != NULL && effects != NULL && units != NULL)
+    rc = ps2_tech_tree_build(tree, &data, civ);
+  free(trees);
+  free(techs);
+  free(effects);
+  free(units);
+  return rc;
+}
+
+/* 381280: the tree of the first player's civilization, or of the first one
+ * when it is random. 0, or -1 with the menu as it was. */
+static int hal_tree_open(hal_ui_t *u, int civ) {
+  ps2_tech_tree_t tree;
+  size_t size = 0;
+  uint8_t *atlas;
+  hal_tree_close(u);
+  hal_drop_menu_cache(u);
+  if (hal_tree_load(&tree, civ < 1 ? 1 : civ) < 0)
+    return -1;
+  atlas = ps2_campaign_load_resource(194, &size);
+  u->tree = malloc(sizeof *u->tree);
+  if (atlas == NULL || u->tree == NULL) {
+    free(atlas);
+    free(u->tree);
+    u->tree = NULL;
+    ps2_tech_tree_free(&tree);
+    return -1;
+  }
+  dc_tech_tree_open(u->tree, &tree, atlas, size, (uint32_t)hal_now_ms());
+  return 0;
+}
+
+/* After an input. 1 when the screen changed. */
+static int hal_tree_finish(hal_ui_t *u) {
+  if (u->tree->closed) {
+    hal_tree_close(u);
+    return 1;
+  }
+  if (u->tree->want_civ != 0) {
+    ps2_tech_tree_t tree;
+    if (hal_tree_load(&tree, u->tree->want_civ) < 0) {
+      fprintf(stderr, "decomp_hal: technology tree unavailable\n");
+      hal_tree_close(u);
+      return 1;
+    }
+    dc_tech_tree_replace(u->tree, &tree);
+    return 1;
+  }
+  return 0;
+}
+
+static const uint8_t *hal_tree_picture(void *context, unsigned slp, size_t *size) {
+  const hal_blob_t *b = hal_blob(context, 1, slp);
+  *size = b == NULL ? 0 : b->size;
+  return b == NULL ? NULL : b->data;
+}
+
+static int hal_compose_tree(hal_ui_t *u) {
+  const dc_tech_tree_draw_t draw = {u, {u->fb16, TEX_W, SCREEN_W, SCREEN_H}, u->lut,
+                                    hal_tree_picture};
+  return hal_use_palette(u, 50500) < 0 ? -1 : dc_tech_tree_draw(u->tree, &draw);
+}
+
+static int hal_history_read(void *context, uint32_t offset, void *out, size_t size) {
+  return disc_read_exact(context, offset, out, size);
+}
+
+static void hal_history_close(hal_ui_t *u) {
+  if (u->history != NULL) {
+    dc_history_close(u->history);
+    free(u->history);
+    u->history = NULL;
+    hal_drop_menu_cache(u);
+  }
+}
+
+/* 1D990D0. The three pieces of a row are read when it opens. */
+static int hal_history_show(hal_ui_t *u, int row) {
+  static const unsigned slps[2] = {PS2_HISTORY_LARGE, PS2_HISTORY_SMALL};
+  const ps2_history_file_t pictures = {hal_history_read, u->file};
+  ps2_history_picture_t picture[2] = {{0}, {0}};
+  ps2_history_file_t texts = {hal_history_read, NULL};
+  ps2_history_t history;
+  char path[sizeof u->language_directory + 32], *text = NULL;
+  FILE *f;
+  int rc = -1;
+  snprintf(path, sizeof path, "%s/%s-HIST.BIN", u->language_directory,
+           ps2_ui_language_code(ps2_ui_language()));
+  f = fopen(path, "rb");
+  if (f == NULL) {
+    fprintf(stderr, "decomp_hal: %s is not in this disc\n", path);
+    return -1;
+  }
+  texts.context = f;
+  if (setvbuf(f, NULL, _IONBF, 0) == 0 && ps2_history_open(&history, &texts) == 0)
+    text = ps2_history_text(&history, &texts, row);
+  fclose(f);
+  for (int i = 0; i < 2 && text != NULL; ++i) {
+    const DrsResourceRecord *rec = drs_find_resource(u->slp_recs, u->slp_count, slps[i]);
+    if (rec == NULL || ps2_history_picture(&picture[i], &pictures, ARCHIVE1_BASE + rec->offset,
+                                           rec->size, row) < 0)
+      break;
+    if (i == 1)
+      rc = dc_history_show(u->history, row, text, &picture[0], &picture[1]);
+  }
+  if (rc < 0) {
+    free(text);
+    free(picture[0].px);
+    free(picture[1].px);
+  }
+  return rc;
+}
+
+/* 257E40, choice 3. 0, or -1 with the menu as it was. */
+static int hal_history_open(hal_ui_t *u) {
+  hal_sin_t s;
+  hal_history_close(u);
+  hal_drop_menu_cache(u);
+  u->history = malloc(sizeof *u->history);
+  if (u->history == NULL)
+    return -1;
+  dc_history_open(u->history, (uint32_t)hal_now_ms());
+  if (hal_history_show(u, 0) < 0 || hal_parse_sin(u, 50062, &s) < 0 ||
+      hal_use_palette(u, s.pal_id) < 0 || hal_ensure_background(u, 50062, &s) < 0) {
+    hal_history_close(u);
+    return -1;
+  }
+  hal_drop_menu_cache(u); /* the background is already in its own place */
+  return 0;
+}
+
+/* After an input. 1 when the screen changed. */
+static int hal_history_finish(hal_ui_t *u) {
+  const int row = u->history->want;
+  u->history->want = -1;
+  if (row >= 0 && hal_history_show(u, row) < 0)
+    u->history->closed = 1;
+  if (u->history->closed) {
+    hal_history_close(u);
+    u->selected = ps2_menu_back(&u->screen);
+    u->status[0] = '\0';
+  }
+  return row >= 0 || u->history == NULL;
+}
+
 static int hal_restart_session(hal_ui_t *u, ps2_campaign_session_t **session,
                                 int campaign) {
   int scenario;
@@ -1655,9 +1999,7 @@ static int hal_restart_session(hal_ui_t *u, ps2_campaign_session_t **session,
   ps2_campaign_session_release(*session);
   *session = NULL;
   if (campaign >= 0)
-    *session = ps2_campaign_session_load(&u->records[campaign], scenario,
-                                          u->los_tables, u->session_status,
-                                          sizeof u->session_status);
+    *session = hal_mission_session(u, campaign, scenario);
   else
     *session = ps2_rms_generate_session(&u->session_settings, u->los_tables,
                                          u->session_status,
@@ -1672,12 +2014,53 @@ static int hal_restart_session(hal_ui_t *u, ps2_campaign_session_t **session,
 /* Text button: button_file tile (frame 0), bevel_colors and centred font 2
  * text in text_color or focus_color. The GS fill path of the PS2 button class
  * is not traced; this follows the .sin data it consumes. */
+/* Font 5 is font 4 with its lines 10 apart, one over another: it is no use for
+ * more than a line. The first of the panel fonts, from the given one down, with room for a line
+ * of w pixels: some translations are wider than the place of the original. */
+static int hal_fit(int font, int w, const char *text) {
+  static const uint8_t smaller[4] = {2, 4, 3, 4};
+  while (font < 4 && ps2_ui_text_width(font, text) > w)
+    font = smaller[font];
+  return font;
+}
+
+/* The same for wrapped text, without splitting a word. */
+static int hal_fit_box(int font, int w, int h, const char *text) {
+  static const uint8_t smaller[4] = {2, 4, 3, 4};
+  for (; font < 4; font = smaller[font]) {
+    const char *p = text;
+    int fits = ps2_ui_text_lines(font, w, text) * ps2_ui_font_height(font) <= h;
+    while (fits && *p != '\0') {
+      char word[64];
+      const size_t length = strcspn(p, " \n");
+      snprintf(word, sizeof word, "%.*s", (int)length, p);
+      fits = ps2_ui_text_width(font, word) <= w;
+      p += length;
+      p += strspn(p, " \n");
+    }
+    if (fits)
+      break;
+  }
+  return font;
+}
+
+static void hal_one_line(char *text) {
+  for (; *text != '\0'; ++text)
+    if (*text == '\n' || *text == '\r')
+      *text = ' ';
+}
+
+#ifndef _arch_dreamcast
+static void hal_texts_button(const ps2_item_t *it); /* hal_verify_texts */
+#endif
+
 static void hal_draw_button(hal_ui_t *u, const hal_sin_t *s,
                             const ps2_item_t *it, int focused) {
   ps2_surface_t surf = {u->fb16, TEX_W, SCREEN_W, SCREEN_H};
   hal_frame_t tile;
   const char *text = hal_item_text(it);
-  int fh = ps2_ui_font_height(2), tw = ps2_ui_text_width(2, text);
+  const int font = hal_fit(2, it->w - 6, text);
+  int fh = ps2_ui_font_height(font), tw = ps2_ui_text_width(font, text);
   if (hal_frame(hal_blob(u, 1, s->button_slp), 0, &tile) == 0 && tile.w > 0 &&
       tile.h > 0) {
     int y, x;
@@ -1690,7 +2073,10 @@ static void hal_draw_button(hal_ui_t *u, const hal_sin_t *s,
       }
   }
   hal_bevel(u, s, it->x, it->y, it->w, it->h);
-  ps2_ui_draw_text(&surf, 2, it->x + (it->w - tw) / 2,
+#ifndef _arch_dreamcast
+  hal_texts_button(it);
+#endif
+  ps2_ui_draw_text(&surf, font, it->x + (it->w - tw) / 2,
                    it->y + (it->h - fh) / 2, text,
                    rgb565(focused ? s->focus1 : s->text1),
                    rgb565(focused ? s->focus2 : s->text2));
@@ -1754,6 +2140,9 @@ static void hal_player_options(void) {
   hal_player.stereo = (uint8_t)hal_options.stereo;
   hal_player.scroll_delay = (uint8_t)(110 - hal_options.scroll_speed);
   hal_player.taunts = (uint8_t)hal_options.audio_taunts;
+  hal_player.speed = (int8_t)hal_options.game_speed;
+  hal_player.screen_x = (int8_t)hal_options.screen_x;
+  hal_player.screen_y = (int8_t)hal_options.screen_y;
 }
 
 static int hal_player_store(void) {
@@ -1840,7 +2229,8 @@ static int hal_player_activate(hal_ui_t *u,
                                 const ps2_player_profile_t *profile, int index) {
   dc_options_t options = {50 - profile->sound_attenuation,
                           50 - profile->music_attenuation, profile->stereo,
-                          110 - profile->scroll_delay, profile->taunts};
+                          110 - profile->scroll_delay, profile->taunts,
+                          profile->speed, profile->screen_x, profile->screen_y};
   if (dc_options_apply(&options) < 0)
     return -1;
   hal_player = *profile;
@@ -2270,22 +2660,21 @@ static int hal_compose_player(hal_ui_t *u) {
     memcpy(u->fb16 + y * TEX_W, u->bg + y * SCREEN_W, SCREEN_W * 2);
   if (hal_draw_sprite(u, 56258, 1, 57, 79) < 0)
     return -1;
-  ps2_ui_draw_native_text_box(&surf, 2, 232, 26, 174, 22,
-      ps2_ui_string(u->player_delete ? 9216 : u->player_from_menu ? 9276 : 9838),
-      PS2_ALIGN_CENTER, 0xffffff);
+  const char *heading =
+      ps2_ui_string(u->player_delete ? 9216 : u->player_from_menu ? 9276 : 9838);
+  ps2_ui_draw_native_text_box(&surf, hal_fit(2, 196, heading), 221, 26, 196, 22,
+                               heading, PS2_ALIGN_CENTER, 0xffffff);
   char card_text[128];
   if (hal_profiles_state > 0 && hal_profile_free_kb >= 0) {
     snprintf(card_text, sizeof card_text, ps2_ui_string(50146), hal_profile_free_kb);
-    for (char *p = card_text; *p != '\0'; ++p)
-      if (*p == '\n' || *p == '\r')
-        *p = ' ';
   } else
     snprintf(card_text, sizeof card_text, "%s",
         ps2_ui_string(hal_profiles_state > 0 ? 50147
                       : hal_profiles_state == 0 ? 50112 : 50121));
+  hal_one_line(card_text);
   snprintf(message, sizeof message, "VMU %s: %s", hal_profile_directory, card_text);
-  ps2_ui_draw_native_text_box(&surf, 2, 72, 56, 500, 22,
-                               message, PS2_ALIGN_LEFT, 0xffffff);
+  ps2_ui_draw_native_wrapped_text_box(&surf, hal_fit_box(2, 500, 22, message), 72, 56,
+                                       500, 22, message, PS2_ALIGN_LEFT, 0xffffff);
   for (int row = 0; row < 13 && (unsigned)(row + u->player_first) < hal_profiles.count; ++row) {
     int index = row + u->player_first;
     ps2_ui_draw_native_text_box(&surf, 2, 72, 94 + row * 18, 500, 18,
@@ -2313,18 +2702,21 @@ static int hal_compose_player(hal_ui_t *u) {
       : u->player_modal == HAL_PLAYER_CONFIRM_LOAD ? 9276
       : u->player_modal == HAL_PLAYER_ERROR ? 50110
       : u->player_modal == HAL_PLAYER_CONFIRM_SAVE ? 9411 : 9231;
-  ps2_ui_draw_native_text_box(&surf, 2, 172, 144, 322, 24,
-      ps2_ui_string(title), PS2_ALIGN_CENTER, 0xffffff);
+  snprintf(message, sizeof message, "%s", ps2_ui_string(title));
+  hal_one_line(message);
+  ps2_ui_draw_native_wrapped_text_box(&surf, hal_fit_box(2, 300, 36, message),
+      168, 144, 300, 36, message, PS2_ALIGN_CENTER, 0xffffff);
   if (u->player_modal == HAL_PLAYER_NAME) {
-    ps2_ui_draw_native_text_box(&surf, 2, 172, 226, 72, 18, ps2_ui_string(50004),
+    ps2_ui_draw_native_text_box(&surf, 2, 172, 226, 82, 18, ps2_ui_string(50004),
                                  PS2_ALIGN_LEFT, 0xffffff);
     hal_bevel(u, &s, 257, 226, 168, 22);
-    ps2_ui_draw_native_text_box(&surf, 2, 259, 228, 164, 18, u->player_name,
+    const int name_font = hal_fit(2, 164, u->player_name);
+    ps2_ui_draw_native_text_box(&surf, name_font, 259, 228, 164, 18, u->player_name,
                                  PS2_ALIGN_LEFT, 0xffffff);
     char prefix[PS2_PLAYER_NAME_CAPACITY];
     memcpy(prefix, u->player_name, u->player_cursor);
     prefix[u->player_cursor] = '\0';
-    int x = 259 + ps2_ui_text_width(2, prefix);
+    int x = 259 + ps2_ui_text_width(name_font, prefix);
     if (u->selected == 2 || u->keyboard_open)
       for (int y = 229; y < 244; ++y)
         u->fb16[y * TEX_W + (x < 424 ? x : 424)] = 0xffff;
@@ -2341,7 +2733,8 @@ static int hal_compose_player(hal_ui_t *u) {
     else
       snprintf(message, sizeof message, ps2_ui_string(50103), hal_player.name,
                 hal_player_index < 0 ? "VMU" : hal_player_saved_name);
-    ps2_ui_draw_native_wrapped_text_box(&surf, 2, 172, 186, 322, 98,
+    ps2_ui_draw_native_wrapped_text_box(&surf, hal_fit_box(2, 300, 108, message),
+        168, 180, 300, 108,
         message, PS2_ALIGN_CENTER, 0xffffff);
   }
   button.x = 186; button.y = 301; button.w = 114; button.h = 26;
@@ -2618,6 +3011,36 @@ static int hal_cursor_logical_x(int output_x) {
   dc_display_viewport_t viewport = dc_display_viewport();
   return (output_x - viewport.x) * SCREEN_W / viewport.width;
 }
+
+#ifdef _arch_dreamcast
+/* The keys of the History screen move the pointer (2257C0). */
+static void hal_history_pointer(hal_ui_t *u) {
+  dc_display_viewport_t viewport = dc_display_viewport();
+  u->cur_x = viewport.x + (u->history->pointer_x * viewport.width + SCREEN_W - 1) / SCREEN_W;
+  u->cur_y = viewport.y + (u->history->pointer_y * viewport.height + SCREEN_H - 1) / SCREEN_H;
+}
+
+/* The page keys of the original (0x21 and 0x22) are the triggers. */
+static int hal_history_update(hal_ui_t *u, uint32_t now, uint32_t held, int mouse) {
+  dc_history_t *h = u->history;
+  const dc_history_key_t before = h->key;
+  const int x = hal_cursor_logical_x(u->cur_x), y = hal_cursor_logical_y(u->cur_y);
+  maple_device_t *pad = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
+  const cont_state_t *state = pad == NULL ? NULL : maple_dev_status(pad);
+  const dc_history_key_t key =
+      held & CONT_DPAD_UP ? DC_HISTORY_UP : held & CONT_DPAD_DOWN ? DC_HISTORY_DOWN
+      : held & CONT_DPAD_LEFT ? DC_HISTORY_LEFT : held & CONT_DPAD_RIGHT ? DC_HISTORY_RIGHT
+      : state != NULL && state->ltrig > 64 ? DC_HISTORY_PAGE_UP
+      : state != NULL && state->rtrig > 64 ? DC_HISTORY_PAGE_DOWN : DC_HISTORY_NO_KEY;
+  const int changed = dc_history_update(h, now, x, y, key,
+                                        mouse || (held & (CONT_A | CONT_START)) != 0);
+  if (key != before && key != DC_HISTORY_NO_KEY && hal_audio_ready)
+    (void)ps2_audio_play(0x40ff, 64, 127, hal_options.sound_volume);
+  if (h->pointer_x != x || h->pointer_y != y)
+    hal_history_pointer(u);
+  return changed;
+}
+#endif
 
 /* Achievements (23ADC0 builds, 23C660 switches pages, 23E100 draws). Focus
  * 0..4 are the tab buttons and 5 the main button. */
@@ -3043,8 +3466,10 @@ static int hal_compose_timeline(hal_ui_t *u, const hal_sin_t *s,
                                            0x2C58, 0x2C58, 0x2C59};
   static const unsigned legend_sub[6] = {0x2C63, 0x2C63, 0x2C63,
                                          0x2C5B, 0x2C5C, 0x2C5D};
-  static const int label_x[6] = {0x14, 0x5F, 0xA4, 0x101, 0x18A, 0x206};
-  static const int label_w[6] = {0x39, 0x39, 0x39, 0x4A, 0x55, 0x37};
+  /* As wide as there is room to the next one: the original's own widths
+   * (39, 4A, 55, 37) cut several translations. */
+  static const int label_x[6] = {0x14, 0x5F, 0xA4, 0x101, 0x18A, 0x203};
+  static const int label_w[6] = {0x3E, 0x3C, 0x50, 0x7A, 0x6F, 0x4C};
   const ps2_score_summary_t *sm = &hal_ach_summary;
   hal_frame_t bg;
   int heights[PS2_SCORE_HISTORY_SAMPLES][PS2_SCORE_MAX_PLAYERS][2];
@@ -3212,8 +3637,13 @@ static int hal_compose_timeline(hal_ui_t *u, const hal_sin_t *s,
     if (hal_draw_sprite(u, HAL_ACH_MARK_SLP, legend_frame[i],
                         X + legend_x[i], Y + 0x146) != 0)
       return -1;
-    ps2_ui_draw_black_text_box(surf, 4, X + label_x[i], Y + 0x138, label_w[i], 0x12,
-                               ps2_ui_string(legend_label[i]), PS2_ALIGN_LEFT, 0, 0);
+    /* Three languages leave the second text empty and the first in two lines. */
+    ps2_ui_draw_black_text_box(surf, 4, X + label_x[i], Y + 0x138, label_w[i],
+                               strchr(ps2_ui_string(legend_label[i]), '\n') != NULL
+                                   ? 0x1C : 0x12,
+                               ps2_ui_string(legend_label[i]), PS2_ALIGN_LEFT, 0, 1);
+    if (strspn(ps2_ui_string(legend_sub[i]), " ") == strlen(ps2_ui_string(legend_sub[i])))
+      continue;
     ps2_ui_draw_black_text_box(surf, 4, X + label_x[i], Y + 0x14A, label_w[i], 0x12,
                                ps2_ui_string(legend_sub[i]), PS2_ALIGN_LEFT, 0, 0);
   }
@@ -3250,18 +3680,21 @@ static int hal_compose_achievements(hal_ui_t *u, const hal_sin_t *s,
       hal_draw_sprite(u, HAL_ACH_BUTTON_SLP, u->selected == HAL_ACH_QUIT, 0x1E0,
                       0x171) != 0)
     return -1;
-  for (i = 0; i < HAL_ACH_TABS; ++i)
-    ps2_ui_draw_text_box(surf, 3, hal_ach_tab_x[i] + 4, 0x180 + 8, 83, 36,
-                         ps2_ui_string(hal_ach_tab_label[i]), PS2_ALIGN_CENTER,
+  for (i = 0; i < HAL_ACH_TABS; ++i) {
+    char label[96];
+    ps2_ui_hyphenate(3, 83, ps2_ui_string(hal_ach_tab_label[i]), label, sizeof label);
+    ps2_ui_draw_text_box(surf, hal_fit_box(3, 83, 36, label),
+                         hal_ach_tab_x[i] + 4, 0x180 + 8, 83, 36, label, PS2_ALIGN_CENTER,
                          0, 1, rgb565(u->selected == i ? s->focus1 : s->text1),
                          rgb565(u->selected == i ? s->focus2 : s->text2));
+  }
   ps2_ui_draw_text_box(surf, 2, 0x1E0, 0x171 + 4, 0x7C, 20,
                        ps2_ui_string(0x269C), PS2_ALIGN_CENTER, 0, 0,
                        rgb565(u->selected == HAL_ACH_QUIT ? s->focus1 : s->text1),
                        rgb565(u->selected == HAL_ACH_QUIT ? s->focus2 : s->text2));
   if (tab == 5)
     return hal_compose_timeline(u, s, surf);
-  ps2_ui_draw_text_box(surf, 0, 0xF2, 0x10, 0x9C, 0x15, ps2_ui_string(0x26D0),
+  ps2_ui_draw_text_box(surf, 0, 0xD0, 0x10, 0xE0, 0x15, ps2_ui_string(0x26D0),
                        PS2_ALIGN_CENTER, 0, 0, fg, shade);
   if (tab != 5)
     ps2_ui_draw_text_box(surf, 2, 0x101, 0x25, 0x7C, 0x0F,
@@ -3271,19 +3704,37 @@ static int hal_compose_achievements(hal_ui_t *u, const hal_sin_t *s,
     unsigned long sec = sm->elapsed_ms / 1000u;
     snprintf(text, sizeof text, "%02lu:%02lu:%02lu", sec / 3600u,
              sec / 60u % 60u, sec % 60u);
-    ps2_ui_draw_text_box(surf, 2, 0x1EC, 0x12, 0x4B, 0x11, text,
+    ps2_ui_draw_text_box(surf, 2, 0x1EC, 0x12, 0x4D, 0x11, text,
                          PS2_ALIGN_CENTER, 0, 0, fg, shade);
   }
   if (tab != 5) {
-    ps2_ui_draw_text_box(surf, 2, 0x24, 0x32, 0x5B, 0x32, ps2_ui_string(0x26D1),
+    ps2_ui_draw_text_box(surf, hal_fit_box(2, 0x5B, 0x32, ps2_ui_string(0x26D1)),
+                         0x24, 0x32, 0x5B, 0x32, ps2_ui_string(0x26D1),
                          PS2_ALIGN_CENTER, 0, 1, fg, shade);
-    ps2_ui_draw_text_box(surf, 2, 0x235, 0x39, 0x2E, 0x0D, ps2_ui_string(0x26D9),
+    ps2_ui_draw_text_box(surf, 4, 0x22E, 0x29, 0x46, 0x0D, ps2_ui_string(0x26D9),
                          PS2_ALIGN_CENTER, 0, 0, fg, shade);
   }
-  for (j = 0; j < cols; ++j) {
+  for (j = 0, i = 0; j < cols; ++j) {
     static const unsigned headers[4] = {0x269E, 0x26A8, 0x26B2, 0x26C6};
-    ps2_ui_draw_text_box(surf, 3, j * 0x48 + 0x7A, 0x36, 0x5E, 0x45,
-                         ps2_ui_string(headers[tab - 1] + (unsigned)j),
+    char header[96];
+    ps2_ui_hyphenate(3, 86, ps2_ui_string(headers[tab - 1] + (unsigned)j), header,
+                     sizeof header);
+    int x = j * 0x48 + 0x7A, w = 0;
+    /* The places of two headers overlap and some translations touch: the
+     * second one moves a little to the right. i is where the last one ended. */
+    for (const char *p = header; *p != '\0'; p += strcspn(p, "\n"), p += *p != '\0') {
+      char line[64];
+      int length = (int)strcspn(p, "\n");
+      while (length > 0 && p[length - 1] == ' ')
+        --length;
+      snprintf(line, sizeof line, "%.*s", length, p);
+      if (ps2_ui_text_width(3, line) > w)
+        w = ps2_ui_text_width(3, line);
+    }
+    if (w < 0x5E && x + (0x5E - w) / 2 < i + 2)
+      x = i + 2 - (0x5E - w) / 2;
+    i = x + (0x5E + w) / 2;
+    ps2_ui_draw_text_box(surf, 3, x, 0x36, 0x5E, 0x45, header,
                          PS2_ALIGN_CENTER, 0, 1, fg, shade);
   }
   /* 23E100 marks every player that reaches a column's non-zero maximum;
@@ -3391,41 +3842,6 @@ static int hal_achievements_input(hal_ui_t *u, int dir, int accept, int back) {
   return 0;
 }
 
-static int hal_is_instruction_screen(dc_screen_t screen) {
-  return screen >= DC_SCREEN_INSTRUCTIONS && screen <= DC_SCREEN_INSTR_DRAG;
-}
-
-/* Dreamcast controller art (ARGB4444, dc_pad_art.h) over the RGB565 frame. */
-static void hal_blend_argb4444(hal_ui_t *u, const uint16_t *px, int w, int h,
-                               int x, int y) {
-  for (int sy = 0; sy < h; ++sy) {
-    int dy = y + sy;
-    if (dy < 0 || dy >= SCREEN_H)
-      continue;
-    for (int sx = 0; sx < w; ++sx) {
-      int dx = x + sx;
-      unsigned p = px[sy * w + sx], a = (p >> 12) * 17u, keep = 255u - a;
-      uint16_t *dst;
-      unsigned r, g, b;
-      if (a == 0 || dx < 0 || dx >= SCREEN_W)
-        continue;
-      dst = u->fb16 + dy * TEX_W + dx;
-      r = (((p >> 8) & 15u) * 17u * a + ((*dst >> 11) << 3) * keep) / 255u;
-      g = (((p >> 4) & 15u) * 17u * a + (((*dst >> 5) & 63u) << 2) * keep) / 255u;
-      b = ((p & 15u) * 17u * a + ((*dst & 31u) << 3) * keep) / 255u;
-      *dst = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-    }
-  }
-}
-
-static void hal_draw_pad_art(hal_ui_t *u, int x, int y, int control) {
-  hal_blend_argb4444(u, dc_pad_art_body, DC_PAD_ART_W, DC_PAD_ART_H, x, y);
-  if (control >= 0 && control < DC_PAD_ART_CONTROLS && u->instr_blink == 0) {
-    const dc_pad_art_sprite_t *hl = &dc_pad_art_highlight[control];
-    hal_blend_argb4444(u, hl->px, hl->w, hl->h, x + hl->x, y + hl->y);
-  }
-}
-
 /* Copies part of frame 0 of a full-screen SLP over the composed frame. */
 static int hal_copy_background_rect(hal_ui_t *u, unsigned slp, int x, int y,
                                     int w, int h) {
@@ -3438,110 +3854,32 @@ static int hal_copy_background_rect(hal_ui_t *u, unsigned slp, int x, int y,
   return 0;
 }
 
-/* Text panel of the 1DA2FF0/1DA1F30/1DA5AD0 pages: bevel and wrapped text,
- * shrinking to the next smaller font when the description overflows. */
-static void hal_instruction_text(hal_ui_t *u, const hal_sin_t *s,
-                                 ps2_surface_t *surf, int x, int y, int w,
-                                 int h, const char *text, uint16_t fg,
-                                 uint16_t shade, int shaded) {
-  static const int fonts[] = {2, 4, 5};
-  int font = 2;
-  if (shaded) /* to_base1 pages lay the panel over the game screen */
-    for (int dy = y; dy < y + h && dy < SCREEN_H; ++dy)
-      for (int dx = x; dx < x + w && dx < SCREEN_W; ++dx) {
-        uint16_t *p = u->fb16 + dy * TEX_W + dx;
-        *p = (uint16_t)((*p >> 1) & 0x7BEFu);
-      }
-  hal_bevel(u, s, x, y, w, h);
-  for (size_t k = 0; k < sizeof(fonts) / sizeof(fonts[0]); ++k) {
-    font = fonts[k];
-    if (ps2_ui_text_box_fits(font, w - 24, h - 16, text))
-      break;
-  }
-  ps2_ui_draw_text_box(surf, font, x + 12, y + 8, w - 24, h - 16, text,
-                       PS2_ALIGN_LEFT, 0, 1, fg, shade);
+static int hal_instruction_picture(void *context, unsigned slp, int x, int y) {
+  return hal_draw_sprite(context, slp, 0, x, y);
 }
 
-/* Dreamcast replacement for the 1DA2FF0 DualShock highlight order. */
-static const int hal_pad_art_control[PS2_INSTR_PAD_CONTROLS] = {1, 2, 3, 4, 0, 8, 7, 6, 5};
-static const int hal_pad_desc[PS2_INSTR_PAD_CONTROLS] = {
-    DC_INSTR_DESC_A, DC_INSTR_DESC_B, DC_INSTR_DESC_X,
-    DC_INSTR_DESC_Y, DC_INSTR_DESC_TRIGGER, DC_INSTR_DESC_START,
-    DC_INSTR_DESC_DPAD, DC_INSTR_DESC_STICK, DC_INSTR_DESC_TRIGGER};
-static const int hal_mouse_art_control[PS2_INSTR_MOUSE_TABS] = {6, 1, 2};
-static const int hal_mouse_desc[PS2_INSTR_MOUSE_TABS] = {
-    DC_INSTR_MOUSE_STICK, DC_INSTR_MOUSE_A, DC_INSTR_MOUSE_B};
+static void hal_instruction_button(void *context, const ps2_item_t *item, int focused) {
+  hal_ui_t *u = context;
+  hal_sin_t s;
+  if (hal_parse_sin(u, screen_sin[u->screen], &s) == 0)
+    hal_draw_button(u, &s, item, focused);
+}
 
-static void hal_compose_instructions(hal_ui_t *u, const hal_sin_t *s,
-                                     ps2_surface_t *surf, uint16_t fg,
-                                     uint16_t shade) {
-  ps2_item_t it;
-  int i, count = ps2_menu_count(u->screen), sel = u->selected;
-  uint16_t focus = rgb565(s->focus1), focus_shade = rgb565(s->focus2);
-  switch (u->screen) {
-  case DC_SCREEN_INSTRUCTIONS:
-    ps2_ui_draw_text_box(surf, 0, 224, 19, 186, 28, ps2_ui_string(9543),
-                         PS2_ALIGN_CENTER, 0, 0, fg, shade);
-    break;
-  case DC_SCREEN_INSTR_PAD:
-    ps2_ui_draw_text_box(surf, 0, 224, 19, 186, 28, ps2_ui_string(55001),
-                         PS2_ALIGN_CENTER, 0, 0, fg, shade);
-    hal_draw_pad_art(u, 256, 54,
-                     sel >= 0 && sel < PS2_INSTR_PAD_CONTROLS
-                         ? hal_pad_art_control[sel] : -1);
-    if (sel >= 0 && sel < PS2_INSTR_PAD_CONTROLS)
-      hal_instruction_text(u, s, surf, 61, 227, 526, 160,
-                           ps2_menu_instruction_text(hal_pad_desc[sel]), fg,
-                           shade, 0);
-    break;
-  case DC_SCREEN_INSTR_MOUSE:
-    ps2_ui_draw_text_box(surf, 0, 224, 19, 186, 28, ps2_ui_string(55000),
-                         PS2_ALIGN_CENTER, 0, 0, fg, shade);
-    /* Hide the DualShock of 56268 with the same parchment of 56271. */
-    (void)hal_copy_background_rect(u, 56271, 96, 66, 262, 176);
-    hal_draw_pad_art(u, 121, 85,
-                     sel >= 0 && sel < PS2_INSTR_MOUSE_TABS
-                         ? hal_mouse_art_control[sel] : -1);
-    if (sel == 0)
-      (void)hal_draw_sprite(u, 56270, 0, 356, 109);
-    else if (sel == 1)
-      (void)hal_draw_sprite(u, 56266, 0, 431, 172);
-    else if (sel == 2)
-      (void)hal_draw_sprite(u, 56267, 0, 477, 172);
-    if (sel >= 0 && sel < PS2_INSTR_MOUSE_TABS)
-      hal_instruction_text(u, s, surf, 70, 248, 300, 110,
-                           ps2_menu_instruction_text(hal_mouse_desc[sel]), fg,
-                           shade, 0);
-    break;
-  default: {
-    static const int titles[3][5] = {{55003, 190, 40, 205, 24},
-                                     {55004, 170, 40, 300, 24},
-                                     {55005, 220, 40, 200, 20}};
-    static const int pages[3] = {DC_INSTR_PAGE_COMMAND, DC_INSTR_PAGE_SYSTEM,
-                                 DC_INSTR_PAGE_DRAG};
-    int k = (int)u->screen - (int)DC_SCREEN_INSTR_COMMAND;
-    ps2_ui_draw_text_box(surf, 0, titles[k][1], titles[k][2], titles[k][3],
-                         titles[k][4], ps2_ui_string((unsigned)titles[k][0]),
-                         PS2_ALIGN_CENTER, 0, 0, fg, shade);
-    hal_instruction_text(u, s, surf, 20, 96, 600, 150,
-                         ps2_menu_instruction_text(pages[k]), fg, shade, 1);
-    break;
-  }
-  }
-  for (i = 0; i < count; ++i) {
-    if (ps2_menu_item(u->screen, i, &it) != 0)
-      continue;
-    if (it.kind == PS2_ITEM_BUTTON) {
-      hal_draw_button(u, s, &it, i == sel);
-      continue;
-    }
-    ps2_ui_draw_text_box(surf, 2, it.x, it.y, it.w, it.h, hal_item_text(&it),
-                         u->screen == DC_SCREEN_INSTRUCTIONS ? PS2_ALIGN_CENTER
-                         : it.x < SCREEN_W / 2               ? PS2_ALIGN_RIGHT
-                                                             : PS2_ALIGN_LEFT,
-                         0, 0, i == sel ? focus : fg,
-                         i == sel ? focus_shade : shade);
-  }
+static void hal_compose_instructions(hal_ui_t *u, const hal_sin_t *s) {
+  dc_instructions_draw_t draw = {
+      .context = u,
+      .surface = {u->fb16, TEX_W, SCREEN_W, SCREEN_H},
+      .text = {rgb565(s->text1), rgb565(s->text2)},
+      .focus = {rgb565(s->focus1), rgb565(s->focus2)},
+      .lit = u->instr_blink == 0,
+      .picture = hal_instruction_picture,
+      .button = hal_instruction_button};
+  for (int i = 0; i < 6; ++i)
+    draw.bevel[i] = u->lut[s->bevel[i]];
+  if (u->screen == DC_SCREEN_INSTR_MOUSE)
+    (void)hal_copy_background_rect(u, DC_INSTR_PATCH_SLP, DC_INSTR_PATCH_X, DC_INSTR_PATCH_Y,
+                                   DC_INSTR_PATCH_W, DC_INSTR_PATCH_H);
+  dc_instructions_draw(&draw, u->screen, u->selected);
 }
 
 /* Map labels drawn beside campaign portraits and scenario flags. Their text
@@ -3576,6 +3914,75 @@ static int hal_label_hit(dc_screen_t screen, int x, int y) {
   return -1;
 }
 
+/* The screens 55110 and 55105 of the saved games. */
+typedef struct {
+  hal_ui_t *u;
+  hal_sin_t s;
+} hal_saves_draw_t;
+
+static int hal_saves_use(hal_saves_draw_t *d, unsigned sin_id) {
+  return hal_parse_sin(d->u, sin_id, &d->s) < 0 || hal_use_palette(d->u, d->s.pal_id) < 0
+      ? -1 : 0;
+}
+
+static int hal_saves_screen(void *context) {
+  hal_saves_draw_t *d = context;
+  if (hal_saves_use(d, 55110) < 0 || hal_ensure_background(d->u, 55110, &d->s) < 0)
+    return -1;
+  for (int y = 0; y < SCREEN_H; ++y)
+    memcpy(d->u->fb16 + y * TEX_W, d->u->bg + y * SCREEN_W, SCREEN_W * 2);
+  return hal_draw_sprite(d->u, 56258, 1, 57, 79);
+}
+
+static int hal_saves_panel(void *context) {
+  hal_saves_draw_t *d = context;
+  return hal_saves_use(d, 55105) < 0 ||
+         hal_draw_sprite(d->u, d->s.bg_slp, 0, 157, 129) < 0 ? -1 : 0;
+}
+
+static int hal_saves_button(void *context, int x, int y, int w, int h, unsigned label,
+                            int focused) {
+  hal_saves_draw_t *d = context;
+  ps2_item_t button = {0};
+  button.x = (int16_t)x;
+  button.y = (int16_t)y;
+  button.w = (int16_t)w;
+  button.h = (int16_t)h;
+  button.label_id = (uint16_t)label;
+  hal_draw_button(d->u, &d->s, &button, focused);
+  return 0;
+}
+
+static int hal_compose_saves(hal_ui_t *u) {
+  hal_saves_draw_t d = {.u = u};
+  const dc_saves_draw_t draw = {&d, {u->fb16, TEX_W, SCREEN_W, SCREEN_H}, hal_saves_screen,
+                                hal_saves_panel, hal_saves_button};
+  return dc_saves_draw(u->saves, &draw);
+}
+
+enum { HAL_BRIEFING_ROWS = 9 };
+
+static int hal_briefing_pages(const char *text) {
+  const int font = hal_fit_box(2, 324, 143, text);
+  const int lines = ps2_ui_text_lines(font, 324, text);
+  return lines * ps2_ui_font_height(font) <= 143
+             ? 1 : (lines + HAL_BRIEFING_ROWS - 1) / HAL_BRIEFING_ROWS;
+}
+
+/* 1 when there was another page of the selected campaign's text to turn to. */
+static int hal_briefing_turn(hal_ui_t *u) {
+  ps2_item_t it;
+  int pages;
+  if (u->screen != DC_SCREEN_CAMPAIGNS || u->status[0] != '\0' ||
+      ps2_menu_item(u->screen, u->selected, &it) != 0 || it.kind == PS2_ITEM_BUTTON)
+    return 0;
+  pages = hal_briefing_pages(ps2_ui_string(it.help_id));
+  if (pages < 2)
+    return 0;
+  u->briefing_page = (u->briefing_page + 1) % pages;
+  return 1;
+}
+
 static void hal_compose(hal_ui_t *u) {
   hal_sin_t s;
   ps2_surface_t surf;
@@ -3584,6 +3991,20 @@ static void hal_compose(hal_ui_t *u) {
   int i, count = ps2_menu_count(u->screen);
   int c = ps2_menu_campaign_number(u->screen);
   uint16_t fg, shade;
+  if (u->saves != NULL) {
+    if (hal_compose_saves(u) < 0) {
+      fprintf(stderr, "decomp_hal: cannot compose the saved games screen\n");
+      hal_runtime_error = hal_quit_requested = 1;
+    }
+    return;
+  }
+  if (u->tree != NULL) {
+    if (hal_compose_tree(u) < 0) {
+      fprintf(stderr, "decomp_hal: cannot compose the technology tree\n");
+      hal_runtime_error = hal_quit_requested = 1;
+    }
+    return;
+  }
   if (u->screen == DC_SCREEN_PLAYER_SELECT) {
     if (hal_compose_player(u) < 0) {
       fprintf(stderr, "decomp_hal: cannot compose original player selector\n");
@@ -3651,7 +4072,23 @@ static void hal_compose(hal_ui_t *u) {
   fg = rgb565(s.text1);
   shade = rgb565(s.text2);
 
-  if (ps2_menu_is_main(u->screen)) {
+  if (u->history != NULL) {
+    const hal_blob_t *bars = hal_blob(u, 1, DC_HISTORY_BARS);
+    const dc_history_draw_t draw = {surf, u->lut, bars == NULL ? NULL : bars->data,
+                                    bars == NULL ? 0 : bars->size};
+    if (dc_history_draw(u->history, &draw) < 0) {
+      fprintf(stderr, "decomp_hal: cannot compose the History screen\n");
+      hal_runtime_error = hal_quit_requested = 1;
+      return;
+    }
+    memset(&it, 0, sizeof it);
+    it.x = DC_HISTORY_BUTTON_X;
+    it.y = DC_HISTORY_BUTTON_Y;
+    it.w = DC_HISTORY_BUTTON_W;
+    it.h = DC_HISTORY_BUTTON_H;
+    it.label_id = DC_HISTORY_BUTTON_TEXT;
+    hal_draw_button(u, &s, &it, u->history->focus == DC_HISTORY_BUTTON);
+  } else if (ps2_menu_is_main(u->screen)) {
     const char *help = u->status;
     unsigned title = ps2_menu_list_title(u->screen);
     /* Pictures highlight with the root list row they are linked to (+0x2F8). */
@@ -3670,7 +4107,7 @@ static void hal_compose(hal_ui_t *u) {
     /* 00256800 field +0x8B4: active player name (00185000), refreshed by
      * 002580B0, with the same 001FC160 style as the list title. */
     if (hal_player_ready)
-      ps2_ui_draw_text_box(&surf, 2, 382, 38, 193, 24, hal_player.name,
+      ps2_ui_draw_text_box(&surf, hal_fit(2, 193, hal_player.name), 382, 38, 193, 24, hal_player.name,
                            PS2_ALIGN_CENTER, 0, 0, fg, shade);
     if (help[0] == '\0' && ps2_menu_item(u->screen, u->selected, &it) == 0 &&
         it.help_id != 0)
@@ -3698,12 +4135,16 @@ static void hal_compose(hal_ui_t *u) {
         char summary[768];
         int font = 2;
         hal_game_settings_summary(u, summary, sizeof(summary));
-        if (!ps2_ui_text_box_fits(font, 209, 340, summary))
+        if (!ps2_ui_text_box_fits(font, 219, 340, summary))
           font = 4;
-        if (!ps2_ui_text_box_fits(font, 209, 340, summary))
-          font = 5;
-        ps2_ui_draw_text_box(&surf, font, 400, 48, 209, 340, summary,
-                             PS2_ALIGN_LEFT, 0, 1, fg, shade);
+        { /* the longest victories in French take two lines more */
+          const int lines = ps2_ui_text_lines(font, 219, summary);
+          const int height = ps2_ui_font_height(font);
+          const int step = lines * height <= 344 ? height : 344 / lines;
+          for (int k = 0; k < lines; ++k)
+            ps2_ui_draw_text_line(&surf, font, 400, 46 + k * step, 219, summary, k,
+                                  fg, shade);
+        }
       } else if (i == 2 || i == 3) {
         continue;
       } else if (i >= 4 && i < 8) {
@@ -3735,16 +4176,18 @@ static void hal_compose(hal_ui_t *u) {
         hal_draw_button(u, &s, &it, i == u->selected);
       }
     }
-    if (u->status[0] != '\0') {
-      ps2_ui_draw_text_box(&surf, 2, 38, 202, 340, 176, u->status,
-                           PS2_ALIGN_LEFT, 0, 1, fg, shade);
-    } else if (u->selected >= 0 && u->selected < count) {
-      ps2_ui_draw_text_box(&surf, 2, 38, 202, 340, 176,
-                           ps2_ui_string(help_ids[u->selected]),
-                           PS2_ALIGN_LEFT, 0, 1, fg, shade);
+    {
+      const char *help = u->status[0] != '\0' ? u->status
+                         : u->selected >= 0 && u->selected < count
+                             ? ps2_ui_string(help_ids[u->selected]) : "";
+      ps2_ui_draw_text_box(&surf, hal_fit_box(2, 340, 176, help), 38, 202, 340, 176,
+                           help, PS2_ALIGN_LEFT, 0, 1, fg, shade);
     }
   } else if (u->screen == DC_SCREEN_SETTINGS_DIALOG) {
-    ps2_ui_draw_text_box(&surf, 0, 230, 14, 180, 32, ps2_ui_string(0x25b1),
+    ps2_ui_draw_text_box(&surf, hal_fit(0, 212, ps2_ui_string(0x25b1)), 214,
+                         14 + (20 - ps2_ui_font_height(hal_fit(0, 212, ps2_ui_string(0x25b1)))) / 2,
+                         212, 32,
+                         ps2_ui_string(0x25b1),
                          PS2_ALIGN_CENTER, 0, 0, fg, shade);
     for (i = 0; i < count; ++i) {
       char value[96];
@@ -3764,8 +4207,12 @@ static void hal_compose(hal_ui_t *u) {
           hal_quit_requested = 1;
           return;
         }
-        ps2_ui_draw_text_box(&surf, 2, 175, it.y + 2, 140, 22,
-                             ps2_ui_string(it.label_id), PS2_ALIGN_LEFT, 0, 0,
+        const char *label = ps2_ui_string(it.label_id);
+        const int label_w = ps2_ui_text_width(2, label);
+        ps2_ui_draw_text_box(&surf, hal_fit(2, 178, label),
+                             label_w <= 140 ? 175 : label_w <= 178 ? 315 - label_w : 137,
+                             it.y + 2, 178, 22,
+                             label, PS2_ALIGN_LEFT, 0, 0,
                              fg, shade);
         it.label_id = 0;
         it.label_text = value;
@@ -3780,9 +4227,12 @@ static void hal_compose(hal_ui_t *u) {
       unsigned id;
       int x, w;
     } headers[] = {{0x25d0, 90, 126}, {0x25d1, 245, 121},
-                   {0x25ae, 391, 90}, {0x25af, 488, 62}};
+                   {0x25ae, 391, 90}, {0x25af, 488, 72}};
     ps2_item_t cell;
-    ps2_ui_draw_text_box(&surf, 0, 230, 14, 180, 32, ps2_ui_string(0x25b2),
+    ps2_ui_draw_text_box(&surf, hal_fit(0, 212, ps2_ui_string(0x25b2)), 214,
+                         14 + (20 - ps2_ui_font_height(hal_fit(0, 212, ps2_ui_string(0x25b2)))) / 2,
+                         212, 32,
+                         ps2_ui_string(0x25b2),
                          PS2_ALIGN_CENTER, 0, 0, fg, shade);
     for (i = 0; i < 4; ++i)
       ps2_ui_draw_text_box(&surf, 2, headers[i].x, 94, headers[i].w, 18,
@@ -3847,8 +4297,8 @@ static void hal_compose(hal_ui_t *u) {
       hal_runtime_error = 1;
       hal_quit_requested = 1;
     }
-  } else if (hal_is_instruction_screen(u->screen)) {
-    hal_compose_instructions(u, &s, &surf, fg, shade);
+  } else if (dc_instructions_is_page(u->screen)) {
+    hal_compose_instructions(u, &s);
 } else if (u->screen == DC_SCREEN_OPTIONS) {
     ps2_ui_draw_text_box(&surf, 0, 170, 40, 300, 24, ps2_ui_string(9274),
                          PS2_ALIGN_CENTER, 0, 0, fg, shade);
@@ -3865,12 +4315,14 @@ static void hal_compose(hal_ui_t *u) {
     }
     if (u->selected >= 0 && u->selected < count &&
         ps2_menu_item(u->screen, u->selected, &it) == 0 && it.help_id != 0)
-      ps2_ui_draw_text_box(&surf, 2, 84, 262, 472, 60,
-                           u->selected == 0
-                               /* 31154 names the DUALSHOCK 2 */
-                               ? ps2_menu_instruction_text(DC_INSTR_OPTIONS_HELP)
-                               : ps2_ui_string(it.help_id),
-                           PS2_ALIGN_CENTER, 0, 1, fg, shade);
+    {
+      const char *help = u->selected == 0
+                             /* 31154 names the DUALSHOCK 2 */
+                             ? ps2_menu_instruction_text(DC_INSTR_OPTIONS_HELP)
+                             : ps2_ui_string(it.help_id);
+      ps2_ui_draw_text_box(&surf, hal_fit_box(2, 472, 60, help), 84, 262, 472, 60,
+                           help, PS2_ALIGN_CENTER, 0, 1, fg, shade);
+    }
   } else if (u->screen == DC_SCREEN_CAMPAIGNS) {
     const char *desc = u->status;
     ps2_ui_draw_text_box(&surf, 0, 199, 20, 242, 22, ps2_ui_string(11242),
@@ -3897,15 +4349,27 @@ static void hal_compose(hal_ui_t *u) {
     if (desc[0] == '\0')
       desc = ps2_ui_string(36170);
     hal_bevel(u, &s, 44, 232, 336, 151);
-    /* Long mission briefings step down to the next smaller panel font. */
+    /* The original opens this text with its help button and scrolls it. Here
+     * it is always open, in a smaller font if it does not fit, and Y or a
+     * click on it turns the page. */
     {
-      int font = 2;
-      if (!ps2_ui_text_box_fits(font, 324, 139, desc))
-        font = 4;
-      if (!ps2_ui_text_box_fits(font, 324, 139, desc))
-        font = 5;
-      ps2_ui_draw_text_box(&surf, font, 50, 238, 324, 139, desc,
-                           PS2_ALIGN_LEFT, 0, 1, fg, shade);
+      const int font = hal_fit_box(2, 324, 143, desc);
+      const int lines = ps2_ui_text_lines(font, 324, desc);
+      const int height = ps2_ui_font_height(font);
+      const int pages = hal_briefing_pages(desc);
+      const int rows = pages > 1 ? HAL_BRIEFING_ROWS : lines;
+      if (u->briefing != u->selected || u->briefing_page >= pages)
+        u->briefing_page = 0;
+      u->briefing = u->selected;
+      for (i = 0; i < rows && i + u->briefing_page * rows < lines; ++i)
+        ps2_ui_draw_text_line(&surf, font, 50, 237 + i * height, 324, desc,
+                              i + u->briefing_page * rows, fg, shade);
+      if (pages > 1) {
+        char page[24];
+        snprintf(page, sizeof page, "Y: %d/%d", u->briefing_page + 1, pages);
+        ps2_ui_draw_text_box(&surf, 4, 274, 366, 100, 14, page, PS2_ALIGN_RIGHT, 0, 0,
+                             rgb565(s.focus1), rgb565(s.focus2));
+      }
     }
   } else if (c != 0) {
     uint16_t white = 0xffffu;
@@ -3914,7 +4378,8 @@ static void hal_compose(hal_ui_t *u) {
     if (c == 8) {
       ps2_ui_draw_text_box(&surf, 0, 199, 20, 242, 22, ps2_ui_string(35146),
                            PS2_ALIGN_CENTER, 0, 0, white, 0);
-      ps2_ui_draw_text_box(&surf, 0, 199, 48, 242, 18, ps2_ui_string(35147),
+      ps2_ui_draw_text_box(&surf, hal_fit(0, 242, ps2_ui_string(35147)), 199, 48, 242, 18,
+                           ps2_ui_string(35147),
                            PS2_ALIGN_CENTER, 0, 0, white, 0);
     } else {
       ps2_ui_draw_text_box(&surf, 0, 199, 14, 242, 22,
@@ -4105,6 +4570,8 @@ static void hal_menu_free(hal_ui_t *u) {
   int i;
   if (u == NULL)
     return;
+  hal_saves_close(u);
+  hal_history_close(u);
   hal_multimedia_release(u);
   hal_credits_release(u);
   hal_unload_campaigns(u);
@@ -4186,6 +4653,39 @@ static void hal_set_status_not_ported(hal_ui_t *u) {
 /* Applies one input event; returns 1 if the screen must be redrawn. */
 static int hal_menu_input(hal_ui_t *u, int dir, int accept, int back) {
   ps2_menu_set_dialog_players(u->settings.player_count);
+  if (u->saves != NULL) {
+    static const int directions[4] = {MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT};
+    int direction = -1, changed;
+    for (int i = 0; i < 4 && dir >= 0; ++i)
+      if (directions[i] == dir)
+        direction = i;
+    changed = dc_saves_input(u->saves, direction, accept, back);
+    if (changed && hal_audio_ready)
+      (void)ps2_audio_play(accept || back ? 0x40ff : 0x40fe, 64, 127,
+                           hal_options.sound_volume);
+    return hal_saves_finish(u) | changed;
+  }
+  if (u->tree != NULL) { /* the directions move it in poll_interactive_ui */
+    if (!accept && !back)
+      return 0;
+    if (hal_audio_ready)
+      (void)ps2_audio_play(0x40ff, 64, 127, hal_options.sound_volume);
+    (void)(back ? dc_tech_tree_back(u->tree) : dc_tech_tree_press(u->tree));
+    (void)hal_tree_finish(u);
+    return 1;
+  }
+  if (u->history != NULL) { /* the same */
+    if (!accept && !back)
+      return 0;
+    if (hal_audio_ready)
+      (void)ps2_audio_play(0x40ff, 64, 127, hal_options.sound_volume);
+    if (back)
+      u->history->closed = 1;
+    else
+      (void)dc_history_press(u->history);
+    (void)hal_history_finish(u);
+    return 1;
+  }
   if (u->screen == DC_SCREEN_PLAYER_SELECT)
     return hal_player_input(u, dir, accept, back);
   if (u->screen == DC_SCREEN_ASPECT) {
@@ -4361,6 +4861,7 @@ static int hal_menu_input(hal_ui_t *u, int dir, int accept, int back) {
         if (!already_loaded) {
           uint64_t load_t0 = hal_now_ms();
           ps2_campaign_session_release(u->session);
+          hal_drop_menu_cache(u);
           u->session = ps2_campaign_session_load(
               &u->records[c], u->selected, u->los_tables, u->session_status,
               sizeof(u->session_status));
@@ -4433,6 +4934,31 @@ static int hal_menu_input(hal_ui_t *u, int dir, int accept, int back) {
     case PS2_MENU_START_GAME:
       hal_start_game_settings(u);
       return 1;
+    case PS2_MENU_SAVED_GAMES:
+      if (!hal_saves_open(u, hal_saves_io(), 0))
+        fprintf(stderr, "decomp_hal: saved games unavailable\n");
+      return 1;
+    case PS2_MENU_TECH_TREE:
+      if (hal_tree_open(u, *hal_slot_civ(u, 0)) < 0)
+        fprintf(stderr, "decomp_hal: technology tree unavailable\n");
+#ifdef _arch_dreamcast
+      else if (!u->mouse_attached) {
+        dc_display_viewport_t viewport = dc_display_viewport();
+        u->cur_x = viewport.x + viewport.width / 2;
+        u->cur_y = viewport.y + viewport.height / 2;
+      }
+#endif
+      return 1;
+    case PS2_MENU_HISTORY:
+      if (hal_history_open(u) < 0) {
+        fprintf(stderr, "decomp_hal: History unavailable\n");
+        u->selected = ps2_menu_back(&u->screen);
+      }
+#ifdef _arch_dreamcast
+      else
+        hal_history_pointer(u);
+#endif
+      return 1;
     case PS2_MENU_NOT_PORTED:
       hal_set_status_not_ported(u);
       return 1;
@@ -4498,7 +5024,10 @@ static int hal_verify_restart(hal_ui_t *u, int campaign) {
   civ->masters.entries[83].hitpoints = hp + 1;
   session->world->player[1].attr[0] += 100.0f;
   session->world->player[1].units[0].x += 10.0f;
-  if (hal_restart_session(u, &u->session, campaign) != 0) {
+  /* As during a game, when the menu has dropped its read buffer. */
+  ps2_campaign_release_staging();
+  if (hal_restart_session(u, &u->session, campaign) != 0 ||
+      ps2_campaign_staging() != NULL || ps2_campaign_acquire_staging() < 0) {
     free(map);
     return -1;
   }
@@ -4792,6 +5321,434 @@ static int hal_verify_epilogues(hal_ui_t *u) {
 }
 
 #ifndef _arch_dreamcast
+/* Every text of the menus in the five languages: inside the screen and its
+ * place, whole, and not over another text or button. */
+enum { HAL_TEXTS = 400 };
+static struct {
+  ps2_ui_text_probe_t line[HAL_TEXTS];
+  char text[HAL_TEXTS][96];
+  int button[HAL_TEXTS]; /* the line of a button, whose box is the button */
+  int split[HAL_TEXTS];  /* the line ends inside a word */
+  int count, next_button, problems, scenes, first;
+  ps2_item_t item;
+} hal_texts;
+
+static void hal_texts_button(const ps2_item_t *it) {
+  hal_texts.item = *it;
+  hal_texts.next_button = 1;
+}
+
+static void hal_texts_line(const ps2_ui_text_probe_t *line) {
+  int i = hal_texts.count;
+  if (line->length == 0)
+    return;
+  if (i >= HAL_TEXTS) {
+    fprintf(stderr, "hal: too many texts in a screen\n");
+    ++hal_texts.problems;
+    return;
+  }
+  hal_texts.line[i] = *line;
+  snprintf(hal_texts.text[i], sizeof hal_texts.text[i], "%.*s", (int)line->length, line->text);
+  hal_texts.button[i] = hal_texts.next_button;
+  hal_texts.split[i] = line->box_w > 0 && line->text[line->length - 1] != ' ' &&
+                       line->text[line->length - 1] != '-' &&
+                       strchr(" \r\n", line->text[line->length]) == NULL;
+  if (line->font == 5) /* its letters are those of font 4 */
+    hal_texts.line[i].h = ps2_ui_font_height(4);
+  if (hal_texts.next_button) {
+    hal_texts.line[i].box_x = hal_texts.item.x;
+    hal_texts.line[i].box_y = hal_texts.item.y;
+    hal_texts.line[i].box_w = hal_texts.item.w;
+    hal_texts.line[i].box_h = hal_texts.item.h;
+    hal_texts.next_button = 0;
+  }
+  ++hal_texts.count;
+}
+
+static void hal_texts_problem(const char *scene, const char *what, int a, int b) {
+  const ps2_ui_text_probe_t *t = &hal_texts.line[a];
+  ++hal_texts.problems;
+  printf("%s, %s: %s: \"%s\" (%d,%d %dx%d in %d,%d %dx%d)", ps2_ui_language_code(ps2_ui_language()),
+         scene, what, hal_texts.text[a], t->x, t->y, t->w, t->h, t->box_x, t->box_y, t->box_w,
+         t->box_h);
+  if (b >= 0)
+    printf(" and \"%s\" (%d,%d %dx%d)", hal_texts.text[b], hal_texts.line[b].x,
+           hal_texts.line[b].y, hal_texts.line[b].w, hal_texts.line[b].h);
+  putchar('\n');
+}
+
+static void hal_texts_count(hal_ui_t *u) {
+  hal_texts.count = hal_texts.next_button = 0;
+  ps2_ui_text_probe = hal_texts_line;
+  hal_compose(u);
+  ps2_ui_text_probe = NULL;
+}
+
+/* modal: the lines before that of its title are of the screen under it.
+ * hal_texts.first: the same, for a window whose first line is known. */
+static void hal_texts_check(hal_ui_t *u, const char *scene, int modal) {
+  int first = hal_texts.first;
+  memset(hal_texts.line, 0, sizeof hal_texts.line);
+  hal_texts.count = hal_texts.next_button = 0;
+  ps2_ui_text_probe = hal_texts_line;
+  hal_compose(u);
+  ps2_ui_text_probe = NULL;
+  ++hal_texts.scenes;
+  if (hal_runtime_error)
+    ++hal_texts.problems;
+  if (modal)
+    while (first < hal_texts.count &&
+           !((hal_texts.line[first].box_y == 144 || hal_texts.line[first].box_y == 176) && hal_texts.line[first].box_x >= 165 && hal_texts.line[first].box_x <= 175 &&
+             hal_texts.line[first].box_w >= 290 && hal_texts.line[first].box_w <= 330))
+      ++first;
+  if (first == hal_texts.count) {
+    printf("%s: no texts\n", scene);
+    ++hal_texts.problems;
+  }
+  for (int i = first; i < hal_texts.count; ++i) {
+    const ps2_ui_text_probe_t *a = &hal_texts.line[i];
+    if (a->x < 0 || a->y < 0 || a->x + a->w > SCREEN_W || a->y + a->h > SCREEN_H)
+      hal_texts_problem(scene, "out of the screen", i, -1);
+    if (dc_label_foreign(hal_texts.text[i]))
+      hal_texts_problem(scene, "names the PlayStation 2", i, -1);
+    if (hal_texts.split[i])
+      hal_texts_problem(scene, "a word split", i, -1);
+    if (a->cut)
+      hal_texts_problem(scene, "cut", i, -1);
+    if (a->box_w > 0 && a->w > a->box_w)
+      hal_texts_problem(scene, "wider than its place", i, -1);
+    for (int j = first; j < hal_texts.count; ++j) {
+      const ps2_ui_text_probe_t *b = &hal_texts.line[j];
+      const int tails = strspn(hal_texts.text[i], "0123456789") == strlen(hal_texts.text[i])
+                            ? 6 : 3; /* figures have none and are shorter */
+      if (j < i && a->x < b->x + b->w && b->x < a->x + a->w && a->y + tails < b->y + b->h &&
+          b->y + tails < a->y + a->h)
+        hal_texts_problem(scene, "over another", i, j);
+      else if (j != i && hal_texts.button[j] && a->x < b->box_x + b->box_w &&
+               b->box_x < a->x + a->w && a->y + 3 < b->box_y + b->box_h &&
+               b->box_y + 3 < a->y + a->h)
+        hal_texts_problem(scene, "over the button", i, j);
+    }
+  }
+  if (getenv("AOE2DC_TEXT_SHOTS") != NULL) {
+    char path[512];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/%s-%s.ppm", getenv("AOE2DC_TEXT_SHOTS"), scene,
+             ps2_ui_language_code(ps2_ui_language()));
+    f = fopen(path, "wb");
+    if (f == NULL)
+      return;
+    fprintf(f, "P6\n%d %d\n255\n", SCREEN_W, SCREEN_H);
+    for (int y = 0; y < SCREEN_H; ++y)
+      for (int x = 0; x < SCREEN_W; ++x) {
+        const uint16_t p = u->fb16[y * TEX_W + x];
+        const unsigned char rgb[3] = {(unsigned char)((p >> 11) << 3),
+                                      (unsigned char)(((p >> 5) & 63) << 2),
+                                      (unsigned char)((p & 31) << 3)};
+        fwrite(rgb, 1, 3, f);
+      }
+    fclose(f);
+  }
+}
+
+/* The way the screen is opened and composed; every node, civilization and
+ * place of the tree is in tests/ps2_tech_tree_test.c. */
+static int hal_verify_tree_texts(hal_ui_t *u) {
+  static const char *const names[] = {"tree", "tree help", "tree civilization", "tree list"};
+  if (hal_tree_open(u, 1) < 0)
+    return -1;
+  for (int window = DC_TREE_NO_WINDOW; window <= DC_TREE_LIST; ++window) {
+    dc_tech_tree_t *t = u->tree;
+    t->window = DC_TREE_NO_WINDOW;
+    t->node = -1;
+    hal_texts_count(u);
+    /* The names scroll under the bar, whose two texts are the last. */
+    hal_texts.first = hal_texts.count - (window == DC_TREE_NO_WINDOW ? 2 : 0);
+    t->window = (dc_tree_window_t)window;
+    if (window == DC_TREE_HELP)
+      t->node = ps2_tech_tree_find(&t->tree, PS2_TREE_BUILDING, 109);
+    hal_texts_check(u, names[window], 0);
+    hal_texts.first = 0;
+  }
+  hal_tree_close(u);
+  return 0;
+}
+
+/* How it opens, composes and closes; every line of its 49 texts is in
+ * tests/ps2_history_test.c. */
+static int hal_verify_history(hal_ui_t *u) {
+  u->screen = DC_SCREEN_MAIN;
+  u->selected = 3;
+  if (!hal_menu_input(u, -1, 1, 0) || u->history == NULL || u->screen != DC_SCREEN_HISTORY)
+    return -1;
+  for (int row = 0; row < PS2_HISTORY_ROWS; ++row) {
+    dc_history_t *h = u->history;
+    char scene[40];
+    if (!ps2_history_has_text(row))
+      continue;
+    h->want = row;
+    if (!hal_history_finish(u) || u->history != h || h->shown != row)
+      return -1;
+    h->selected = row;
+    h->focus = (dc_history_focus_t)(row % 3);
+    h->views[0].first = row > 13 ? row - 13 : 0;
+    snprintf(scene, sizeof scene, "history %d", row);
+    hal_texts_check(u, scene, 0);
+  }
+  if (ps2_ui_language() == 0) {
+    size_t bytes = 0;
+    for (int i = 0; i < HAL_MAX_BLOBS; ++i)
+      bytes += u->blobs[i].data != NULL ? u->blobs[i].size : 0;
+    printf("hal: History keeps %zu bytes of the menu's pictures\n", bytes);
+  }
+  /* the button, then once more and B */
+  u->history->pointer_x = DC_HISTORY_BUTTON_X + 9;
+  u->history->pointer_y = DC_HISTORY_BUTTON_Y + 9;
+  for (int back = 0; back < 2; ++back) {
+    if (!hal_menu_input(u, -1, !back, back) || u->history != NULL ||
+        u->screen != DC_SCREEN_MAIN || u->selected != 3)
+      return -1;
+    if (back == 0 && (!hal_menu_input(u, -1, 1, 0) || u->history == NULL))
+      return -1;
+  }
+  return 0;
+}
+
+static int hal_verify_texts(hal_ui_t *u) {
+  static const int sizes[] = {96, 120, 144}, victories[] = {0, 1, 7, 8};
+  static const unsigned save_messages[] = {50112, 50118, 50121, 50126, 50127, 50130, 50132,
+                                           50137, 50143, 50147, 50150, 50151};
+  static const unsigned player_errors[] = {50112, 50118, 50121};
+  const ps2_rms_config_t settings = u->settings;
+  const dc_options_t options = hal_options;
+  char scene[80];
+  dc_saves_entry_t *entries = calloc(DC_SAVES_ROWS, sizeof *entries);
+  ps2_player_profiles_t *profiles = malloc(sizeof *profiles);
+  const ps2_player_profile_t player = hal_player;
+  const int ready = hal_player_ready, state = hal_profiles_state, index = hal_player_index;
+  const int free_kb = hal_profile_free_kb;
+  ps2_score_summary_t *sm = calloc(1, sizeof *sm);
+  int rc = -1;
+  memset(&hal_texts, 0, sizeof hal_texts);
+  if (entries == NULL || sm == NULL || profiles == NULL)
+    goto done;
+  *profiles = hal_profiles;
+  for (int language = 0; language < PS2_LANGUAGE_COUNT; ++language) {
+    if (ps2_ui_select_language(u->language_directory, language) < 0)
+      goto done;
+    hal_player_ready = 1;
+    snprintf(hal_player.name, sizeof hal_player.name, "WILLIAM WALLACE");
+    for (int screen = DC_SCREEN_CAM_JOAN; screen <= DC_SCREEN_TUTORIAL; ++screen) {
+      static const char *const names[] = {"", "", "", "", "", ""};
+      ps2_menu_set_scenarios((dc_screen_t)screen, names, 6); /* every mission in view */
+    }
+    for (int screen = DC_SCREEN_MAIN; screen < DC_SCREEN_COUNT; ++screen) {
+      const int count = screen == DC_SCREEN_ASPECT ? 2 : ps2_menu_count((dc_screen_t)screen);
+      if (screen == DC_SCREEN_CAMPAIGN_END || screen == DC_SCREEN_CREDITS ||
+          screen == DC_SCREEN_KONAMI || screen == DC_SCREEN_ACHIEVEMENTS ||
+          screen == DC_SCREEN_PLAYER_SELECT || screen == DC_SCREEN_HISTORY)
+        continue; /* below */
+      u->screen = (dc_screen_t)screen;
+      for (int i = 0; i < count || i == 0; ++i) {
+        ps2_item_t item;
+        if (count > 0 && ps2_menu_item(u->screen, i, &item) == 0 && (item.w == 0 || item.h == 0))
+          continue;
+        u->selected = i;
+        u->status[0] = '\0';
+        snprintf(scene, sizeof scene, "screen %d item %d", screen, i);
+        hal_texts_check(u, scene, 0);
+      }
+    }
+    u->screen = DC_SCREEN_CAMPAIGNS;
+    for (int i = 0; i < 5; ++i) {
+      u->selected = i;
+      u->briefing_page = 0;
+      while (hal_briefing_turn(u) && u->briefing_page > 0) {
+        snprintf(scene, sizeof scene, "briefing %d page %d", i, u->briefing_page);
+        hal_texts_check(u, scene, 0);
+      }
+    }
+    u->selected = 0;
+    { /* the campaign that a disc without its data cannot start */
+      u->screen = DC_SCREEN_CAMPAIGNS;
+      snprintf(u->status, sizeof u->status, "%s", ps2_ui_string(1103));
+      hal_texts_check(u, "campaign error", 0);
+      u->status[0] = '\0';
+    }
+    for (int k = 0; k < 14; ++k) { /* each choice of the random map screens */
+      static const dc_screen_t screens[3] = {DC_SCREEN_GAME_SETTINGS, DC_SCREEN_SETTINGS_DIALOG,
+                                             DC_SCREEN_CIV_DIALOG};
+      u->settings.map_index = k % ps2_rms_map_count();
+      u->settings.map_size = sizes[k % 3];
+      u->settings.difficulty = k % 5;
+      u->settings.resources = k % 4;
+      u->settings.reveal_map = k % 3;
+      u->settings.starting_age = k % 6 == 0 ? 0 : k % 6 + 1;
+      u->settings.victory = victories[k % 4];
+      u->settings.victory_time = 15000 - k % 7 * 2000;
+      u->settings.victory_score = 14000;
+      u->settings.population = 200;
+      u->settings.game_mode = k % 3;
+      u->settings.player_count = 4;
+      u->settings.all_techs = k & 1;
+      u->settings.fixed_positions = k & 1;
+      for (int slot = 0; slot < 4; ++slot) {
+        *hal_slot_civ(u, slot) = (k + slot) % 14;
+        u->settings.player_team[slot] = slot + 1;
+      }
+      ps2_menu_set_dialog_victory(u->settings.victory);
+      for (int i = 0; i < 3; ++i) {
+        u->screen = screens[i];
+        snprintf(scene, sizeof scene, "settings %d of screen %d", k, (int)screens[i]);
+        hal_texts_check(u, scene, 0);
+      }
+    }
+    u->settings = settings;
+    ps2_menu_set_dialog_victory(settings.victory);
+    /* The score of a long game, with four players and with one. */
+    memset(sm, 0, sizeof *sm);
+    sm->valid = 1;
+    sm->player_count = 5;
+    sm->active_player = 1;
+    sm->elapsed_ms = 359999000u;
+    for (int p = 1; p < 5; ++p) {
+      sm->present[p] = 1;
+      sm->status[p] = p == 1 ? 1 : 2;
+      sm->color[p] = (uint8_t)(p - 1);
+      sm->team[p] = (uint8_t)(p + 1);
+      sm->civilization[p] = (uint8_t)(p * 3 - 1);
+      sm->history[p].count = 2;
+      sm->history[p].interval = 30;
+      sm->history[p].samples[0] = (ps2_score_sample_t){30, 30};
+      sm->history[p].samples[1] = (ps2_score_sample_t){30, 30};
+      snprintf(sm->name[p], sizeof sm->name[p], "%s",
+               p == 1 ? "WILLIAM WALLACE" : "Friedrich Barbarossa");
+      ps2_score_init(&sm->score[p]);
+      for (int i = 0; i < PS2_SCORE_ENTRY_COUNT; ++i) {
+        sm->score[p].entries[i].value_a = 99999.0f - (float)p;
+        sm->score[p].entries[i].points = 4000 - p;
+      }
+      sm->score[p].total = 99999 - p;
+    }
+    if (dc_decomp_set_achievements(sm) != 0)
+      goto done;
+    u->screen = DC_SCREEN_ACHIEVEMENTS;
+    for (int tab = 1; tab <= HAL_ACH_TABS; ++tab) {
+      u->ach_tab = tab;
+      snprintf(scene, sizeof scene, "score page %d", tab);
+      hal_texts_check(u, scene, 0);
+    }
+    u->ach_tab = 1;
+    /* Choosing the player, with every question and message. */
+    u->screen = DC_SCREEN_PLAYER_SELECT;
+    memset(&hal_profiles, 0, sizeof hal_profiles);
+    hal_profiles.count = 14;
+    for (unsigned i = 0; i < hal_profiles.count; ++i)
+      snprintf(hal_profiles.profiles[i].name, sizeof hal_profiles.profiles[i].name,
+               "WILLIAM WALLACE");
+    snprintf(u->player_name, sizeof u->player_name, "WILLIAM WALLACE");
+    u->player_cursor = 15;
+    u->keyboard_open = 0;
+    hal_player_index = 0;
+    for (int mode = 0; mode < 3; ++mode) {
+      u->player_from_menu = mode > 0;
+      u->player_delete = mode > 1;
+      for (int card = -1; card < 2; ++card) {
+        hal_profiles_state = card;
+        hal_profile_free_kb = 100;
+        u->player_modal = HAL_PLAYER_NONE;
+        snprintf(scene, sizeof scene, "players %d card %d", mode, card);
+        hal_texts_check(u, scene, 0);
+      }
+    }
+    for (int modal = HAL_PLAYER_NAME; modal <= HAL_PLAYER_ERROR; ++modal)
+      for (size_t i = 0; i < (modal == HAL_PLAYER_ERROR ? 3u : 1u); ++i) {
+        u->player_modal = (unsigned)modal;
+        u->player_error = player_errors[i];
+        snprintf(scene, sizeof scene, "player question %d-%d", modal, (int)i);
+        hal_texts_check(u, scene, 1);
+      }
+    u->player_modal = HAL_PLAYER_NONE;
+    /* The saved games: the longest names of campaigns, modes and maps. */
+    for (int i = 0; i < DC_SAVES_ROWS; ++i) {
+      const dc_saves_view_t view = {88, 12, 28, 20, 48, 58, {0, 0}, 0.0f, 0.0f};
+      entries[i].blocks = 200;
+      entries[i].valid = i != 12;
+      entries[i].info.campaign = i < 5 ? i : -1;
+      entries[i].info.scenario = i == 4 ? 6 : 5;
+      entries[i].info.rms.game_mode = i % 3;
+      entries[i].info.rms.map_index = (i * 3) % ps2_rms_map_count();
+      memcpy(entries[i].info.ui, &view, sizeof view);
+    }
+    {
+      dc_saves_t saves;
+      memset(&saves, 0, sizeof saves);
+      saves.entries = entries;
+      saves.count = DC_SAVES_ROWS;
+      saves.free_blocks = 200;
+      saves.need_blocks = 200;
+      snprintf(saves.place, sizeof saves.place, "A1");
+      u->screen = DC_SCREEN_MAIN_SINGLE;
+      u->saves = &saves;
+      for (int mode = DC_SAVES_SAVE; mode <= DC_SAVES_DELETE; ++mode) {
+        saves.mode = (dc_saves_mode_t)mode;
+        saves.step = DC_SAVES_LIST;
+        saves.selected = 0;
+        snprintf(scene, sizeof scene, "saves %d", mode);
+        hal_texts_check(u, scene, 0);
+        saves.free_blocks = -1;
+        hal_texts_check(u, scene, 0);
+        saves.free_blocks = 200;
+        for (int step = DC_SAVES_ASK_LOAD; step <= DC_SAVES_DELETING; ++step)
+          for (int i = 0; i < DC_SAVES_ROWS - 1; ++i) {
+            saves.step = (dc_saves_step_t)step;
+            saves.target = i;
+            saves.info = entries[i].info;
+            snprintf(scene, sizeof scene, "saves %d question %d of %d", mode, step, i);
+            hal_texts_check(u, scene, 1);
+          }
+        saves.step = DC_SAVES_MESSAGE;
+        for (size_t i = 0; i < sizeof save_messages / sizeof save_messages[0]; ++i) {
+          saves.message = save_messages[i];
+          snprintf(scene, sizeof scene, "saves %d message %u", mode, save_messages[i]);
+          hal_texts_check(u, scene, 1);
+        }
+      }
+      u->saves = NULL;
+    }
+    if (hal_verify_history(u) < 0) {
+      fprintf(stderr, "hal: the History screen failed\n");
+      goto done;
+    }
+    if (hal_verify_tree_texts(u) < 0)
+      goto done;
+  }
+  printf("hal: %d screens with their texts, %d problems\n", hal_texts.scenes, hal_texts.problems);
+  rc = hal_texts.problems == 0 ? 0 : -1;
+done:
+  if (profiles != NULL)
+    hal_profiles = *profiles;
+  hal_player = player;
+  hal_player_ready = ready;
+  hal_profiles_state = state;
+  hal_player_index = index;
+  hal_profile_free_kb = free_kb;
+  hal_options = options;
+  hal_publish_scenarios(u);
+  u->settings = settings;
+  u->screen = DC_SCREEN_MAIN;
+  u->selected = 0;
+  u->player_modal = HAL_PLAYER_NONE;
+  u->player_from_menu = u->player_delete = 0;
+  memset(&hal_ach_summary, 0, sizeof hal_ach_summary);
+  free(entries);
+  free(profiles);
+  free(sm);
+  if (ps2_ui_select_language(u->language_directory, 0) < 0)
+    rc = -1;
+  return rc;
+}
+
 typedef struct {
   uint8_t data[2][PS2_PLAYER_PROFILE_SAVE_MAX];
   size_t size[2];
@@ -5483,6 +6440,8 @@ int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path) {
   if (u != NULL && ps2_ui_select_language(u->language_directory, 0) < 0)
     rc = -1;
 #ifndef _arch_dreamcast
+  if (rc == 0 && hal_verify_texts(u) < 0)
+    rc = -1;
   if (rc == 0 && hal_verify_player_flow(u) < 0)
     rc = -1;
 #endif
@@ -5552,7 +6511,8 @@ static void present_pvr_frame(void) {
                 (float)SCREEN_H / TEX_H);
   pvr_list_finish();
   if (hal_ui != NULL && hal_ui->screen != DC_SCREEN_KONAMI &&
-      hal_ui->mouse_attached && hal_cur_ready) {
+      (hal_ui->mouse_attached || hal_ui->tree != NULL || hal_ui->history != NULL) &&
+      hal_cur_ready) {
     pvr_list_begin(PVR_LIST_TR_POLY);
     pvr_prim(&hal_cur_hdr, sizeof(hal_cur_hdr));
     {
@@ -5603,9 +6563,11 @@ static uint32_t hal_next_input(void) {
 static uint32_t hal_next_input(void) { return input_pressed(); }
 #endif
 
+static uint32_t hal_tree_tick; /* last move of the pointer over the tree */
+
 static void poll_interactive_ui(hal_ui_t *u) {
   int mdx = 0, mdy = 0, dir = -1, dirty = 0;
-  uint32_t mpress = 0;
+  uint32_t mpress = 0, mheld = 0;
   int editing = u->screen == DC_SCREEN_PLAYER_SELECT &&
                 u->player_modal == HAL_PLAYER_NAME;
   uint32_t pressed = editing ? input_controller_pressed() : hal_next_input();
@@ -5668,7 +6630,7 @@ static void poll_interactive_ui(hal_ui_t *u) {
     }
   }
 
-  if (mouse_poll(&mdx, &mdy, &mpress)) {
+  if (mouse_read(&mdx, &mdy, &mheld, &mpress)) {
     int hovered;
     u->mouse_attached = 1;
     u->cur_x += mdx;
@@ -5677,7 +6639,11 @@ static void poll_interactive_ui(hal_ui_t *u) {
     u->cur_y = u->cur_y < 0 ? 0 : u->cur_y > 479 ? 479 : u->cur_y;
     if (mpress & MOUSE_RIGHTBUTTON)
       back = 1;
-    hovered = u->screen == DC_SCREEN_ASPECT
+    hovered = u->tree != NULL ? -1
+                  : u->saves != NULL
+                  ? dc_saves_hit(u->saves, hal_cursor_logical_x(u->cur_x),
+                                 hal_cursor_logical_y(u->cur_y))
+                  : u->screen == DC_SCREEN_ASPECT
                   ? hal_aspect_hit(hal_cursor_logical_x(u->cur_x),
                                    hal_cursor_logical_y(u->cur_y))
                   : u->screen == DC_SCREEN_PLAYER_SELECT
@@ -5688,10 +6654,16 @@ static void poll_interactive_ui(hal_ui_t *u) {
                                 hal_cursor_logical_y(u->cur_y))
                   : ps2_menu_hit(u->screen, hal_cursor_logical_x(u->cur_x),
                                  hal_cursor_logical_y(u->cur_y));
-    if (hovered < 0)
+    if (hovered < 0 && u->saves == NULL && u->tree == NULL && u->history == NULL)
       hovered = hal_label_hit(u->screen, hal_cursor_logical_x(u->cur_x),
                               hal_cursor_logical_y(u->cur_y));
-    if (hovered >= 0 && hovered != u->selected &&
+    if (u->saves != NULL) {
+      if (hovered >= 0 && hovered != u->saves->selected &&
+          (mdx != 0 || mdy != 0 || (mpress & MOUSE_LEFTBUTTON))) {
+        u->saves->selected = hovered;
+        dirty = 1;
+      }
+    } else if (hovered >= 0 && hovered != u->selected &&
         (mdx != 0 || mdy != 0 || (mpress & MOUSE_LEFTBUTTON))) {
       u->selected = hovered;
       u->status[0] = '\0';
@@ -5699,14 +6671,38 @@ static void poll_interactive_ui(hal_ui_t *u) {
       if (u->screen == DC_SCREEN_LANGUAGE && hal_audio_ready)
         (void)ps2_audio_play(0x40fe, 64, 127, hal_options.sound_volume);
     }
+    if ((mpress & MOUSE_LEFTBUTTON) && hovered < 0 &&
+        hal_cursor_logical_x(u->cur_x) >= 44 && hal_cursor_logical_x(u->cur_x) < 380 &&
+        hal_cursor_logical_y(u->cur_y) >= 232 && hal_cursor_logical_y(u->cur_y) < 383)
+      dirty |= hal_briefing_turn(u);
     if ((mpress & MOUSE_LEFTBUTTON) &&
-        (hovered >= 0 || u->screen == DC_SCREEN_CAMPAIGN_END ||
+        (hovered >= 0 || u->tree != NULL || u->history != NULL ||
+         u->screen == DC_SCREEN_CAMPAIGN_END ||
          u->screen == DC_SCREEN_KONAMI ||
          u->screen == DC_SCREEN_CREDITS))
       accept = 1;
     if (u->screen == DC_SCREEN_PLAYER_SELECT && u->keyboard_open &&
         hovered >= 0 && (mdx != 0 || mdy != 0))
       dirty = 1;
+  }
+  if (u->tree != NULL || u->history != NULL) { /* the stick is the pointer */
+    const uint32_t held = input_held(), now = (uint32_t)hal_now_ms();
+    const int passed = now - hal_tree_tick > 100 ? 100 : (int)(now - hal_tree_tick);
+    int jx = 0, jy = 0;
+    hal_tree_tick = now;
+    if (input_analog(&jx, &jy)) {
+      u->cur_x += (jx > -24 && jx < 24 ? 0 : jx) * passed / 256;
+      u->cur_y += (jy > -24 && jy < 24 ? 0 : jy) * passed / 256;
+      u->cur_x = u->cur_x < 0 ? 0 : u->cur_x > 639 ? 639 : u->cur_x;
+      u->cur_y = u->cur_y < 0 ? 0 : u->cur_y > 479 ? 479 : u->cur_y;
+    }
+    if (u->history != NULL)
+      dirty |= hal_history_update(u, now, held, (mheld & MOUSE_LEFTBUTTON) != 0);
+    else /* and the cross, the right stick */
+      dirty |= dc_tech_tree_update(u->tree, now, hal_cursor_logical_x(u->cur_x),
+                                 hal_cursor_logical_y(u->cur_y),
+                                 !!(held & CONT_DPAD_RIGHT) - !!(held & CONT_DPAD_LEFT),
+                                 !!(held & CONT_DPAD_DOWN) - !!(held & CONT_DPAD_UP));
   }
   if (pressed & CONT_DPAD_UP)
     dir = MENU_UP;
@@ -5749,6 +6745,14 @@ static void poll_interactive_ui(hal_ui_t *u) {
   }
   if (hal_menu_input(u, back ? -1 : dir, accept && !back, back))
     dirty = 1;
+  else if (u->saves == NULL && (pressed & CONT_Y))
+    dirty |= hal_briefing_turn(u);
+  /* The first call after a change only notes that its message is drawn. */
+  if (u->saves != NULL &&
+      dc_saves_update(u->saves, (uint32_t)hal_now_ms())) {
+    (void)hal_saves_finish(u);
+    dirty = 1;
+  }
   if (u->screen == DC_SCREEN_KONAMI) {
     uint64_t now = hal_now_ms();
     while (now - u->logo_tick >= 20 && !hal_quit_requested) {
@@ -5912,9 +6916,9 @@ int dc_decomp_screen(const char *alldata_path, const char *elf_path,
         hal_audio_ready = 0;
         return -1;
       }
-      /* 23F1B0: conquest/trigger victory, or defeat. Religious-victory
-       * music 3002 belongs to the unported world+32 types 100/101. */
-      music = hal_ach_summary.status[p] == 1 ? 0x3001 : 0x3003;
+      /* 23F1B0: defeat, a wonder or relic victory, or any other. */
+      music = hal_ach_summary.status[p] != 1 ? 0x3003 :
+              hal_ach_summary.reason == 100 || hal_ach_summary.reason == 101 ? 0x3002 : 0x3001;
       if (ps2_audio_play(0x2008, 64, 127, hal_options.sound_volume) < 0)
         fprintf(stderr, "decomp_hal: achievements opening cue unavailable\n");
     }
@@ -5972,6 +6976,10 @@ int dc_decomp_screen(const char *alldata_path, const char *elf_path,
     goto pvr_cleanup;
   RegisterWndProc((void *)dc_wndproc);
 
+  if (hal_load_failed && u->screen != DC_SCREEN_ACHIEVEMENTS) {
+    hal_load_failed = 0;
+    (void)hal_saves_open(u, hal_saves_io(), 50126);
+  }
   show_current_ps2_screen(u);
   printf("decomp_hal: menu ready in %llu ms\n",
          (unsigned long long)(timer_ms_gettime64() - menu_started));
@@ -6293,15 +7301,9 @@ static int verify_slp_and_input(dc_decomp_stats_t *st) {
 }
 
 static void hal_release_menu_gfx(hal_ui_t *u) {
-  int i;
-  for (i = 0; i < HAL_MAX_BLOBS; ++i) {
-    free(u->blobs[i].data);
-    memset(&u->blobs[i], 0, sizeof(u->blobs[i]));
-  }
+  hal_drop_menu_cache(u);
   free(u->bg);
   u->bg = NULL;
-  free(u->keyboard_art);
-  u->keyboard_art = NULL;
   free(u->fb16);
   u->fb16 = NULL;
   free(u->slp_recs);
@@ -6321,6 +7323,7 @@ int dc_decomp_play_scenario(const char *alldata_path, const char *elf_path) {
 #else
   hal_ui_t *u = hal_menu_state;
   ps2_campaign_session_t *session;
+  dc_live_game_t game = {0};
   int rc, campaign;
   const char *play_error = NULL;
 
@@ -6346,16 +7349,64 @@ int dc_decomp_play_scenario(const char *alldata_path, const char *elf_path) {
                      session->scenario_index + 1, 0);
   u->session = NULL;
   hal_release_menu_gfx(u);
+  game.load = hal_load_data;
+  game.load_size = hal_load_size;
+  hal_load_data = NULL;
   for (;;) {
-    rc = dc_live_play_run(session, alldata_path, elf_path);
-    if (rc != 2)
-      break;
-    if (hal_restart_session(u, &session, campaign) != 0) {
+    ps2_live_save_info_t info;
+    dc_screen_t screen;
+    memset(&game.info, 0, sizeof game.info);
+    game.info.campaign = campaign < 0 ? -1 : ps2_menu_campaign_index(u->screen);
+    game.info.scenario = session->scenario_index;
+    if (campaign < 0)
+      game.info.rms = u->session_settings;
+    rc = dc_live_play_run(session, alldata_path, elf_path, &game);
+    if (rc == DC_LIVE_RESTART) {
+      if (hal_restart_session(u, &session, campaign) == 0)
+        continue;
       play_error = "scenario restart failed";
       rc = -1;
       break;
     }
+    if (rc == DC_LIVE_LOAD_FAILED) {
+      /* Back to the game that was being played, if there was one. */
+      free(game.load);
+      game.load = game.previous;
+      game.load_size = game.previous_size;
+      game.previous = NULL;
+      game.load_failed = 1;
+      if (game.load == NULL) {
+        hal_load_failed = 1;
+        rc = 0;
+        break;
+      }
+    } else if (rc != DC_LIVE_LOAD)
+      break;
+    ps2_campaign_session_release(session);
+    session = NULL;
+    while (session == NULL && game.load != NULL) {
+      if (ps2_live_save_peek(game.load, game.load_size, &info) == 0)
+        session = hal_saved_session(u, &info, &screen);
+      if (session == NULL) {
+        free(game.load);
+        game.load = game.previous;
+        game.load_size = game.previous_size;
+        game.previous = NULL;
+        game.load_failed = 1;
+      }
+    }
+    if (session == NULL) {
+      play_error = "saved game could not be prepared";
+      rc = -1;
+      break;
+    }
+    u->screen = screen;
+    campaign = info.campaign < 0 ? -1 : hal_campaign_record(u, screen);
+    hal_result_origin(campaign >= 0 ? screen : DC_SCREEN_MAIN,
+                      session->scenario_index + 1, 0);
   }
+  free(game.load);
+  free(game.previous);
   if (play_error != NULL)
     dc_live_play_show_error(play_error);
   /* 2FC780: only campaign 8 (Wallace) bypasses Achievements. */
@@ -6369,6 +7420,11 @@ int dc_decomp_play_scenario(const char *alldata_path, const char *elf_path) {
       ps2_campaign_progress_t saved_progress = {0};
       int i;
       ps2_func_342C30(&u->records[campaign]);
+      /* After a saved game of a mission further on, no mission in between may
+       * stay closed for ever. */
+      for (i = 0; i < u->records[campaign].current && i < PS2_CAMPAIGN_MAX_STATUS; ++i)
+        if (u->records[campaign].status[i] == 0)
+          u->records[campaign].status[i] = 2;
       hal_saved_unlocked[campaign] = u->records[campaign].unlocked;
       memcpy(hal_saved_status[campaign], u->records[campaign].status,
              sizeof(hal_saved_status[campaign]));

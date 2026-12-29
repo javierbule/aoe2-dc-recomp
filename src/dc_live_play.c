@@ -1,9 +1,14 @@
 #include "dc_live_play.h"
+#include "dc_labels.h"
 #include "dc_kcet_hal.h"
+#include "dc_live_help.h"
+#include "dc_saves.h"
+#include "dc_instructions.h"
 #include "drs.h"
 #include "genie_data.h"
 #include "ps2_campaign.h"
 #include "ps2_audio.h"
+#include "ps2_random.h"
 #include "ps2_ui.h"
 
 #include <limits.h>
@@ -64,7 +69,17 @@ enum {
   LP_TILE_HALF_H = PS2_SCN_SCALE_Y,
   LP_ELEV_STEP = PS2_SCN_SCALE_Y,
   LP_MAX_BLOBS = 48,
-  LP_MAX_FRAMES = 64,
+  LP_MAX_FRAMES = 256,
+  LP_FRAME_HASH = 64,
+  /* Contiguous heap the graphic caches leave to the game itself (paths,
+   * production queues, index growth, music). */
+  LP_HEAP_RESERVE = 256 * 1024,
+  LP_PLAY_RESERVE = 384 * 1024,
+  LP_ATLAS4_BANDS = 32,
+  LP_MM_MARK_BITS = 8192,
+  LP_TILE_ROWS = 32,
+  LP_TILE_MASKS = 4,
+  LP_TILE_SHAPES = 64,
   LP_MM_PANEL_X = 0x194,
   LP_MM_X = 0x19B,
   LP_MM_Y = 0x13E,
@@ -77,12 +92,6 @@ enum {
   LP_CMD_W = 190,
   LP_CMD_H = 19,
   LP_CMD_STEP = 19,
-  /* Info window 0x106C: (0xE3, 0x133) 0xAF x 0x9D; text kept inside the
-   * parchment border and above the overscan rows. */
-  LP_INFO_X = 0xE3 + 8,
-  LP_INFO_Y = 0x133 + 8,
-  LP_INFO_W = 0xAF - 16,
-  LP_INFO_H = 112,
   DC_LIVE_DIALOG_W = 336,
   DC_LIVE_DIALOG_H = 338,
   /* Menu Dialog (1D99D20) places its 336x338 background at (0xA0, 0x59). */
@@ -107,6 +116,7 @@ enum {
   LP_SLP_DLG_TIME = 56240,
   LP_SLP_DLG_CHAT = 50224,
   LP_SLP_BUTTON = 50606,
+  LP_SLP_HELP = 50212, /* dlg_woo.slp, behind the long help */
   LP_SLP_ICONS = 50705,
   LP_ICON_COUNT = 52,
   LP_ICON_CELL = 0x28,
@@ -119,6 +129,7 @@ enum {
   LP_ICON_ATLAS_W = 1024,
   LP_ICON_TRAIN = 1000,
   LP_ICON_TECH = 2000,
+  LP_ICON_ORDER = 4000, /* command sheet 0xC621 */
   LP_SLP_RESEARCH_ICONS = 0xC629,
   /* Game screen buttons (23FF80): Menu (56227, 33x33) and the six minimap
    * buttons (56260, 35x35); Menu Dialog row icons btngame2.slp (50726) and
@@ -223,7 +234,10 @@ enum {
   LP_XIMG_CONFIG_THUMB = LP_XIMG_CONFIG + 3,
   LP_XIMG_GROUP_HELP = LP_XIMG_CONFIG + 4,
   LP_XIMG_SHORTCUTS = LP_XIMG_GROUP_HELP + 1,
-  LP_XIMG_COUNT = LP_XIMG_SHORTCUTS + 48
+  LP_XIMG_TRIBUTE = LP_XIMG_SHORTCUTS + 48, /* wood, stone, food, gold; lit */
+  LP_XIMG_SCREEN_UP = LP_XIMG_TRIBUTE + 8,
+  LP_XIMG_SCREEN_DOWN,
+  LP_XIMG_COUNT
 };
 
 enum {
@@ -235,6 +249,7 @@ enum {
   LP_IMG_DLG_TIME,
   LP_IMG_DLG_CHAT,
   LP_IMG_BUTTON,
+  LP_IMG_HELP,
   LP_IMG_COUNT
 };
 
@@ -257,6 +272,7 @@ typedef struct {
   uint32_t size;
   unsigned frames;
   uint8_t missed;
+  uint32_t used; /* lp_cache_t.clock of the last lookup */
 } lp_blob_t;
 
 typedef struct {
@@ -264,8 +280,9 @@ typedef struct {
   uint16_t frame;
   uint8_t team;
   uint8_t valid;
-  int is1555;
+  int16_t next; /* slot + 1 of the next frame with the same hash */
   unsigned opaque;
+  uint32_t used;
   drs_bitmap_t bm;
 } lp_frame_t;
 
@@ -306,9 +323,35 @@ typedef struct {
   lp_minimap_diagonal_t diagonals[399];
 } lp_minimap_geometry_t;
 
+/* The opaque part of a terrain tile, the same for nearly all of them. */
+typedef struct {
+  uint32_t hash;
+  uint8_t rows, width; /* rows 0: a free slot */
+  uint8_t first[LP_TILE_ROWS], end[LP_TILE_ROWS];
+} lp_tile_mask_t;
+
+/* A sloped tile shape: which texel each of its pixels takes. */
+typedef struct {
+  uint32_t key, used, bytes;
+  int16_t x, y, width, rows; /* box, from the centre of the tile */
+  uint8_t solid;             /* no holes inside the rows */
+  uint16_t *cells; /* a start and a length for each row, then the texels */
+} lp_tile_shape_t;
+
+/* A tile drawn on the minimap: its place along the row's diagonal and its
+ * first pixel. */
+typedef struct {
+  uint8_t step, x;
+} lp_minimap_tile_t;
+
 typedef struct {
   FILE *fa;
   lp_minimap_geometry_t minimap;
+  lp_minimap_tile_t *minimap_tiles;
+  int32_t minimap_first[LP_MM_H + 1];
+  int minimap_marked;
+  uint32_t minimap_marks[4][LP_MM_MARK_BITS / 32]; /* Gaia, the others, ours, cliffs */
+  int minimap_mode;
   drs_archive_t ar0, ar1, ar2;
   int ar_ready, ar2_ready;
   lp_img_t img[LP_IMG_COUNT];
@@ -325,20 +368,33 @@ typedef struct {
   drs_bitmap_t *ter_tex[LP_MAX_TERRAINS];
   uint8_t ter_frames[LP_MAX_TERRAINS];
   uint8_t ter_tried[LP_MAX_TERRAINS];
+  uint32_t ter_used[LP_MAX_TERRAINS];
+  uint8_t ter_mask[LP_MAX_TERRAINS]; /* mask of all its tiles + 1, or 0 */
+  lp_tile_mask_t tile_masks[LP_TILE_MASKS];
+  lp_tile_shape_t tile_shapes[LP_TILE_SHAPES];
+  uint32_t clock;
+  unsigned evictions;
   lp_cursor_t cursors[LP_MAX_CURSORS];
   unsigned ncursors;
   uint8_t pal[256][3];
   int pal_ready;
-  uint8_t *atlas4;
+  /* Shared bitmap of the kind 4 graphics (resource 195), read in bands of
+   * DRS_ATLAS_BAND_ROWS rows when a frame needs them. */
+  uint8_t *atlas4[LP_ATLAS4_BANDS];
+  uint32_t atlas4_used[LP_ATLAS4_BANDS];
+  unsigned atlas4_first, atlas4_end; /* bands of the frame being decoded */
   size_t atlas4_size;
   lp_blob_t blobs[LP_MAX_BLOBS];
   unsigned nblobs;
   lp_frame_t frames[LP_MAX_FRAMES];
-  unsigned next_frame;
+  int16_t frame_hash[LP_FRAME_HASH]; /* slot + 1 of the first frame */
   lp_draw_item_t *draw_items;
   size_t draw_items_capacity;
   struct lp_graphic_item *graphic_items;
   size_t graphic_items_count, graphic_items_capacity;
+  /* What has help in the object panel, as it was last drawn (2EF440). */
+  struct { int16_t x, y, w, h; uint16_t text; } panel_help[8];
+  int panel_helps;
 } lp_cache_t;
 
 struct lp_draw_item {
@@ -372,13 +428,14 @@ typedef struct {
   /* The Y/X pad shortcut has no pointer, so its slot shows the down frame. */
   int cmd_focus_visible;
   int16_t build_master_id;
-  int warn_frames;
+  int warn_frames, warn_text;
   int drag_active;
   int drag_x0, drag_y0, drag_x1, drag_y1;
   uint64_t click_ms;
   int click_x, click_y;
   int32_t idle_ids[2];
   int show_building_counts; /* game+0x17C8 */
+  int minimap_mode;
   /* game+0x17A4: 0 wide, 2 narrow (button 0xAD toggles). */
   int panel_wide;
   int panel_pressed;
@@ -389,6 +446,20 @@ typedef struct {
     uint64_t expire_ms;
   } alert[5];
   int alert_count;
+  dc_live_help_t help;
+  ps2_live_hover_t hover; /* 2E2EF0: what the pointer is on */
+  uint64_t hover_ms, rest_ms;
+  int rest_x, rest_y;
+  float rest_cam_x, rest_cam_y;
+  int help_cursor, help_x, help_y; /* command chosen with the pad, and where */
+  int show_stats; /* world+9DB4 */
+  int stats_mode, stats_count, stats_width;
+  uint64_t stats_ms;
+  ps2_live_stat_t stats[PS2_LIVE_STAT_ROWS];
+  int review; /* 252980: first message shown + 1, or 0 */
+  uint32_t review_left;
+  int menu_lit; /* 250030, app+1748 */
+  uint64_t menu_lit_ms;
 } lp_ui_state_t;
 
 static uint16_t rgb_to_565(uint8_t r, uint8_t g, uint8_t b) {
@@ -396,18 +467,15 @@ static uint16_t rgb_to_565(uint8_t r, uint8_t g, uint8_t b) {
                     ((uint16_t)(g & 0xFCu) << 3) | ((uint16_t)b >> 3));
 }
 
-static uint16_t argb1555_to_565(uint16_t p) {
-  unsigned r = ((p >> 10) & 0x1Fu) << 3;
-  unsigned g = ((p >> 5) & 0x1Fu) << 3;
-  unsigned b = (p & 0x1Fu) << 3;
-  return rgb_to_565((uint8_t)r, (uint8_t)g, (uint8_t)b);
+static inline uint16_t argb1555_to_565(uint16_t p) {
+  return (uint16_t)(((p & 0x7FE0u) << 1) | (p & 0x1Fu));
 }
 
-static uint16_t argb4444_to_565(uint16_t p) {
-  unsigned r = ((p >> 8) & 0xFu) * 17u;
-  unsigned g = ((p >> 4) & 0xFu) * 17u;
-  unsigned b = (p & 0xFu) * 17u;
-  return rgb_to_565((uint8_t)r, (uint8_t)g, (uint8_t)b);
+/* Each nibble n stands for the byte n * 17, cut to 5, 6 and 5 bits. */
+static inline uint16_t argb4444_to_565(uint16_t p) {
+  return (uint16_t)(((p & 0xF00u) << 4) | (p & 0x800u) |
+                    ((p & 0xF0u) << 3) | ((p & 0xC0u) >> 1) |
+                    ((p & 0xFu) << 1) | ((p & 8u) >> 3));
 }
 
 static uint32_t rd_le32(const uint8_t *p) {
@@ -419,18 +487,24 @@ static uint16_t rd_le16(const uint8_t *p) {
   return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
+/* The colours of the data: blue, red, green, yellow, cyan, purple, grey, orange. */
 static uint8_t team_base_for_player(int p) {
-  static const uint8_t bases[9] = {128, 16, 32, 48, 64, 80, 96, 112, 128};
+  static const uint8_t bases[9] = {128, 16, 32, 48, 64, 96, 112, 128, 80};
   if (p < 0 || p >= 9)
     return DRS_TEAM_BLUE;
   return bases[p];
+}
+
+/* A player's colour + 1, which the menu can change; 0 is Gaia. */
+static int lp_player_color(const ps2_live_world_t *w, int p) {
+  return p > 0 && p < PS2_SCN_MAX_PLAYERS ? w->player_colors[p].id : p;
 }
 
 static uint16_t player_color_565(int p) {
   static const uint8_t cols[9][3] = {
       {180, 180, 180}, {48, 112, 240}, {224, 52, 48},
       {64, 200, 72},   {236, 208, 48}, {64, 212, 224},
-      {204, 68, 212},  {236, 132, 36}, {172, 172, 172}};
+      {204, 68, 212},  {172, 172, 172}, {236, 132, 36}};
   if (p < 0 || p >= 9)
     p = 0;
   return rgb_to_565(cols[p][0], cols[p][1], cols[p][2]);
@@ -521,7 +595,11 @@ static void lp_cache_free(lp_cache_t *c) {
   unsigned i;
   free(c->draw_items);
   free(c->graphic_items);
-  free(c->atlas4);
+  free(c->minimap_tiles);
+  for (i = 0; i < LP_TILE_SHAPES; ++i)
+    free(c->tile_shapes[i].cells);
+  for (i = 0; i < LP_ATLAS4_BANDS; ++i)
+    free(c->atlas4[i]);
   for (i = 0; i < LP_IMG_COUNT; ++i)
     free(c->img[i].px);
   for (i = 0; i < LP_ICON_COUNT; ++i)
@@ -557,11 +635,157 @@ static void lp_cache_free(lp_cache_t *c) {
   memset(c, 0, sizeof *c);
 }
 
+static size_t lp_test_limit; /* host tests only: emulated cache memory */
+
+void dc_live_play_set_cache_limit_host(size_t bytes) { lp_test_limit = bytes; }
+
+static void lp_drop_terrain(lp_cache_t *c, unsigned terrain) {
+  for (unsigned k = 0; k < c->ter_frames[terrain]; ++k)
+    drs_bitmap_free(&c->ter_tex[terrain][k]);
+  free(c->ter_tex[terrain]);
+  c->ter_tex[terrain] = NULL;
+  c->ter_frames[terrain] = 0;
+  c->ter_tried[terrain] = 0;
+}
+
+static int16_t *lp_frame_bucket(lp_cache_t *c, int32_t slp, unsigned frame,
+                                uint8_t team) {
+  return &c->frame_hash[((uint32_t)slp * 31u + frame * 7u + team) %
+                        LP_FRAME_HASH];
+}
+
+static void lp_drop_frame(lp_cache_t *c, lp_frame_t *f) {
+  int16_t slot = (int16_t)(f - c->frames + 1);
+  int16_t *link = lp_frame_bucket(c, f->slp, f->frame, f->team);
+  while (*link != slot)
+    link = &c->frames[*link - 1].next;
+  *link = f->next;
+  drs_bitmap_free(&f->bm);
+  memset(f, 0, sizeof *f);
+}
+
+/* Frees the least recently used raw SLP, decoded frame or terrain texture;
+ * all of them can be read again from the disc. `keep` is in use by the
+ * caller. Returns 0 when nothing is left to free. */
+static int lp_evict(lp_cache_t *c, const lp_blob_t *keep, int keep_terrain) {
+  lp_blob_t *blob = NULL;
+  lp_frame_t *frame = NULL;
+  lp_tile_shape_t *shape = NULL;
+  int terrain = -1, band = -1;
+  uint32_t oldest = UINT32_MAX;
+  for (unsigned i = 0; i < c->nblobs; ++i)
+    if (c->blobs[i].blob != NULL && &c->blobs[i] != keep &&
+        c->blobs[i].used < oldest) {
+      blob = &c->blobs[i];
+      oldest = blob->used;
+    }
+  for (unsigned i = 0; i < LP_MAX_FRAMES; ++i)
+    if (c->frames[i].valid && c->frames[i].used < oldest) {
+      frame = &c->frames[i];
+      oldest = frame->used;
+    }
+  for (int i = 0; i < LP_MAX_TERRAINS; ++i)
+    if (c->ter_tex[i] != NULL && i != keep_terrain && c->ter_used[i] < oldest) {
+      terrain = i;
+      oldest = c->ter_used[i];
+    }
+  for (unsigned i = 0; i < LP_ATLAS4_BANDS; ++i)
+    if (c->atlas4[i] != NULL && (i < c->atlas4_first || i >= c->atlas4_end) &&
+        c->atlas4_used[i] < oldest) {
+      band = (int)i;
+      oldest = c->atlas4_used[i];
+    }
+  for (unsigned i = 0; i < LP_TILE_SHAPES; ++i)
+    if (c->tile_shapes[i].cells != NULL && c->tile_shapes[i].used < oldest) {
+      shape = &c->tile_shapes[i];
+      oldest = shape->used;
+    }
+  if (shape != NULL) {
+    free(shape->cells);
+    memset(shape, 0, sizeof *shape);
+  } else if (band >= 0) {
+    free(c->atlas4[band]);
+    c->atlas4[band] = NULL;
+  } else if (terrain >= 0) {
+    lp_drop_terrain(c, (unsigned)terrain);
+  } else if (frame != NULL) {
+    lp_drop_frame(c, frame);
+  } else if (blob != NULL) {
+    free(blob->blob);
+    memset(blob, 0, sizeof *blob);
+    blob->slp = -1;
+  } else {
+    return 0;
+  }
+  ++c->evictions;
+  return 1;
+}
+
+#ifdef _arch_dreamcast
+static int lp_reclaim(void *context) {
+  return lp_evict(context, NULL, -1);
+}
+#endif
+
+static size_t lp_cache_bytes(const lp_cache_t *c) {
+  size_t bytes = 0;
+  for (unsigned i = 0; i < c->nblobs; ++i)
+    if (c->blobs[i].blob != NULL)
+      bytes += c->blobs[i].size;
+  for (unsigned i = 0; i < LP_MAX_FRAMES; ++i)
+    if (c->frames[i].valid)
+      bytes += (size_t)c->frames[i].bm.tex_w * c->frames[i].bm.h * 2u;
+  for (unsigned i = 0; i < LP_MAX_TERRAINS; ++i)
+    for (unsigned k = 0; k < c->ter_frames[i]; ++k)
+      bytes += (size_t)c->ter_tex[i][k].tex_w * c->ter_tex[i][k].h * 2u;
+  for (unsigned i = 0; i < LP_ATLAS4_BANDS; ++i)
+    if (c->atlas4[i] != NULL)
+      bytes += DRS_ATLAS_BAND_ROWS * 512u;
+  for (unsigned i = 0; i < LP_TILE_SHAPES; ++i)
+    bytes += c->tile_shapes[i].bytes;
+  return bytes;
+}
+
+/* The compiler may drop a malloc whose only use is a NULL test and assume that
+ * it succeeded; the volatile pointer keeps the real call. */
+static int lp_block_fits(size_t bytes) {
+  void *volatile probe = malloc(bytes);
+  const int fits = probe != NULL;
+  free(probe);
+  return fits;
+}
+
+/* Evicts until `bytes` plus the reserve fit in one block, or until plenty is
+ * free in smaller ones (a split heap must not empty the cache every time).
+ * Without anything left to evict the caller still tries its own allocation. */
+static void lp_make_room(lp_cache_t *c, size_t bytes, const lp_blob_t *keep,
+                         int keep_terrain) {
+  for (;;) {
+    int fits = lp_block_fits(bytes + LP_HEAP_RESERVE) &&
+               (lp_test_limit == 0 ||
+                lp_cache_bytes(c) + bytes <= lp_test_limit);
+    if (!fits && lp_test_limit == 0 &&
+        ps2_memory_free_bytes() >= bytes + 4u * LP_HEAP_RESERVE)
+      fits = lp_block_fits(bytes);
+    if (fits || !lp_evict(c, keep, keep_terrain))
+      return;
+  }
+}
+
+#ifdef _arch_dreamcast
+/* The simulation, routes and music also allocate while playing: return
+ * graphics that were not drawn lately before they run out of space. */
+static void lp_keep_reserve(lp_cache_t *c) {
+  while (ps2_memory_free_bytes() < LP_PLAY_RESERVE &&
+         lp_evict(c, NULL, -1))
+    ;
+}
+#endif
+
 static const lp_blob_t *lp_get_blob(lp_cache_t *c, int32_t slp, int *error) {
   unsigned i;
   uint32_t off = 0, sz = 0;
   lp_blob_t *b;
-  size_t retained = 0;
   const size_t budget = LP_MAX_BLOBS * 192u * 1024u;
   *error = 0;
   if (!c->ar_ready || !c->pal_ready || slp < 0) {
@@ -571,18 +795,26 @@ static const lp_blob_t *lp_get_blob(lp_cache_t *c, int32_t slp, int *error) {
   }
   for (i = 0; i < c->nblobs; ++i) {
     if (c->blobs[i].slp == slp) {
+      c->blobs[i].used = ++c->clock;
       *error = c->blobs[i].missed > 1 ? -1 : 0;
       return c->blobs[i].missed ? NULL : &c->blobs[i];
     }
   }
-  b = &c->blobs[c->nblobs < LP_MAX_BLOBS ? c->nblobs++
-                                         : (slp & 0x3FFFFFFFu) % LP_MAX_BLOBS];
+  if (c->nblobs < LP_MAX_BLOBS) {
+    b = &c->blobs[c->nblobs++];
+  } else {
+    b = &c->blobs[0]; /* evicted slots have used == 0 */
+    for (i = 1; i < c->nblobs; ++i)
+      if (c->blobs[i].used < b->used)
+        b = &c->blobs[i];
+  }
   if (b->blob != NULL) {
     free(b->blob);
     b->blob = NULL;
   }
   memset(b, 0, sizeof *b);
   b->slp = slp;
+  b->used = ++c->clock;
   if (drs_find(&c->ar0, "slp", slp, &off, &sz) != 0) {
     fprintf(stderr, "live play: graphic SLP %ld absent from archive\n", (long)slp);
     b->missed = 1;
@@ -595,22 +827,11 @@ static const lp_blob_t *lp_get_blob(lp_cache_t *c, int32_t slp, int *error) {
     *error = -1;
     return NULL;
   }
-  for (i = 0; i < c->nblobs; ++i)
-    if (c->blobs[i].blob != NULL)
-      retained += c->blobs[i].size;
-  /* Retain the old aggregate ceiling, without rejecting valid larger SLPs. */
-  for (i = 0; retained > budget - sz && i < c->nblobs; ++i) {
-    lp_blob_t *old = &c->blobs[i];
-    if (old->blob == NULL)
-      continue;
-    retained -= old->size;
-    free(old->blob);
-    memset(old, 0, sizeof *old);
-    old->slp = -1;
-  }
+  lp_make_room(c, sz, b, -1);
   if (drs_read_blob(c->fa, off, sz, &b->blob) != 0) {
-    lp_render_error("could not read graphic SLP %ld (%lu bytes)\n", (long)slp,
-                     (unsigned long)sz);
+    lp_render_error("could not read graphic SLP %ld (%lu bytes needed, %lu free)\n",
+                    (long)slp, (unsigned long)sz,
+                    (unsigned long)ps2_memory_free_bytes());
     b->missed = 2;
     *error = -1;
     return NULL;
@@ -645,18 +866,65 @@ static int lp_terrain_resolve(const ps2_live_world_t *w, int terrain) {
   return -1;
 }
 
+/* Screen pixels, as for the sprites: transparent ones have an odd green. */
+#define LP_PX_CLEAR 0x0020u
+
+/* Turns a decoded tile into screen pixels. Returns the slot + 1 of its mask, 0
+ * when its opaque pixels are not one run per row or no slot is left. */
+static uint8_t lp_encode_tile(lp_cache_t *c, drs_bitmap_t *bm) {
+  lp_tile_mask_t mask = {.hash = 2166136261u, .rows = (uint8_t)bm->h,
+                         .width = (uint8_t)bm->w};
+  int runs = bm->h > 0 && bm->h <= LP_TILE_ROWS && bm->w > 0 && bm->w <= 255 &&
+             bm->tex_w == bm->w;
+  for (unsigned y = 0; y < bm->h; ++y) {
+    uint16_t *row = bm->pixels + (size_t)y * bm->tex_w;
+    unsigned first = 0, end = 0, opaque = 0;
+    for (unsigned x = 0; x < bm->tex_w; ++x) {
+      if ((row[x] & 0x8000u) == 0u) {
+        row[x] = LP_PX_CLEAR;
+        continue;
+      }
+      row[x] = argb1555_to_565(row[x]);
+      if (opaque++ == 0)
+        first = x;
+      end = x + 1u;
+    }
+    if (opaque != end - first)
+      runs = 0;
+    if (runs) {
+      mask.first[y] = (uint8_t)first;
+      mask.end[y] = (uint8_t)end;
+      mask.hash = (mask.hash ^ (first << 8 | end)) * 16777619u;
+    }
+  }
+  if (!runs)
+    return 0;
+  for (unsigned i = 0; i < LP_TILE_MASKS; ++i) {
+    lp_tile_mask_t *m = &c->tile_masks[i];
+    if (m->rows == 0)
+      *m = mask;
+    if (memcmp(m, &mask, sizeof mask) == 0)
+      return (uint8_t)(i + 1u);
+  }
+  return 0;
+}
+
 static drs_bitmap_t *lp_get_terrain(lp_cache_t *c, int terrain, int32_t slp) {
   uint32_t off = 0, sz = 0;
   uint8_t *blob = NULL;
   unsigned n, k;
   if (terrain < 0 || terrain >= LP_MAX_TERRAINS)
     return NULL;
+  c->ter_used[terrain] = ++c->clock;
   if (c->ter_tried[terrain])
     return c->ter_tex[terrain];
   c->ter_tried[terrain] = 1;
   if (!c->ar2_ready || !c->pal_ready || slp < 0 ||
-      drs_find(&c->ar2, "slp", slp, &off, &sz) != 0 || sz > 192u * 1024u ||
-      drs_read_blob(c->fa, off, sz, &blob) != 0)
+      drs_find(&c->ar2, "slp", slp, &off, &sz) != 0 || sz > 192u * 1024u)
+    return NULL;
+  /* The decoded tiles take about twice the file, besides the file itself. */
+  lp_make_room(c, (size_t)sz * 3u, NULL, terrain);
+  if (drs_read_blob(c->fa, off, sz, &blob) != 0)
     return NULL;
   n = drs_frame_count(blob, sz);
   if (n == 0u || n > 25u || memcmp(blob, "4.1k", 4u) != 0) {
@@ -671,6 +939,10 @@ static drs_bitmap_t *lp_get_terrain(lp_cache_t *c, int terrain, int32_t slp) {
   for (k = 0; k < n; ++k) {
     if (drs_decode_41k(blob, sz, k, c->pal, &c->ter_tex[terrain][k]) != 0)
       break;
+    {
+      uint8_t mask = lp_encode_tile(c, &c->ter_tex[terrain][k]);
+      c->ter_mask[terrain] = k == 0 || c->ter_mask[terrain] == mask ? mask : 0;
+    }
     c->ter_frames[terrain] = (uint8_t)(k + 1u);
   }
   free(blob);
@@ -684,6 +956,94 @@ static drs_bitmap_t *lp_get_terrain(lp_cache_t *c, int terrain, int32_t slp) {
   return c->ter_tex[terrain];
 }
 
+/* Decodes a frame of the shared bitmap after reading the bands it covers. */
+static int lp_decode_k4(lp_cache_t *c, const lp_blob_t *b, unsigned frame,
+                        uint8_t team, drs_bitmap_t *out) {
+  const ps2_resource_t *res = ps2_campaign_resource(195);
+  unsigned y, h;
+  int rc = -1;
+  if (res == NULL || res->size == 0 ||
+      res->size > LP_ATLAS4_BANDS * DRS_ATLAS_BAND_ROWS * 512u ||
+      drs_k4_rows(b->blob, b->size, frame, &y, &h) != 0 ||
+      (size_t)(y + h - 1u) * 512u >= res->size) {
+    fprintf(stderr, "live play: could not load original kind4 atlas\n");
+    return -1;
+  }
+  c->atlas4_first = y / DRS_ATLAS_BAND_ROWS;
+  c->atlas4_end = (y + h - 1u) / DRS_ATLAS_BAND_ROWS + 1u;
+  for (unsigned i = c->atlas4_first; i < c->atlas4_end; ++i) {
+    const uint32_t band = DRS_ATLAS_BAND_ROWS * 512u;
+    uint32_t left = res->size - i * band;
+    c->atlas4_used[i] = ++c->clock;
+    if (c->atlas4[i] != NULL)
+      continue;
+    lp_make_room(c, band, b, -1);
+    if ((c->atlas4[i] = calloc(1, band)) == NULL)
+      goto done;
+    if (drs_read_at(c->fa, res->start_sector * 2048u + i * band, c->atlas4[i],
+                    left < band ? left : band) != 0) {
+      free(c->atlas4[i]);
+      c->atlas4[i] = NULL;
+      goto done;
+    }
+  }
+  rc = drs_decode_k4(b->blob, b->size, frame,
+                     (const uint8_t *const *)c->atlas4, res->size, c->pal, team,
+                     out);
+done:
+  if (rc == 0)
+    c->atlas4_first = c->atlas4_end = 0;
+  return rc;
+}
+
+/* Decoded sprites are kept as screen pixels. No opaque one can have a green of
+ * 1 or 3: the 5 bit sources give even greens and the 4 bit ones 0 or 4 and up.
+ * Green 1 marks transparent pixels; the first and last of each run in a row
+ * carry its length in the red and blue bits. Green 3 marks a shadow. */
+#define LP_PX_GREEN 0x07E0u
+#define LP_PX_SHADOW 0x0060u
+
+static inline uint16_t lp_px_run(unsigned n) {
+  return (uint16_t)((n >> 5) << 11 | LP_PX_CLEAR | (n & 31u));
+}
+
+static inline unsigned lp_px_run_length(uint16_t p) {
+  return (unsigned)(p >> 11) << 5 | (p & 31u);
+}
+
+/* Returns the number of opaque pixels. */
+static unsigned lp_encode_sprite(drs_bitmap_t *bm, int is_1555) {
+  unsigned opaque = 0;
+  for (unsigned y = 0; y < bm->h; ++y) {
+    uint16_t *row = bm->pixels + (size_t)y * bm->tex_w;
+    unsigned run = 0;
+    for (unsigned x = 0; x <= bm->w; ++x) {
+      if (x < bm->w) {
+        const uint16_t p = row[x];
+        const unsigned alpha = is_1555 ? (p & 0x8000u ? 15u : 0u) : p >> 12;
+        if (alpha == 0u) {
+          row[x] = lp_px_run(1);
+          if (++run < 1023u)
+            continue;
+          ++x; /* longest run that the marks can hold */
+        } else if (alpha < 12u) {
+          row[x] = LP_PX_SHADOW;
+        } else {
+          row[x] = is_1555 ? argb1555_to_565(p) : argb4444_to_565(p);
+          ++opaque;
+        }
+      }
+      if (run > 0) {
+        row[x - run] = row[x - 1u] = lp_px_run(run);
+        if (run == 1023u)
+          --x;
+        run = 0;
+      }
+    }
+  }
+  return opaque;
+}
+
 static const lp_frame_t *lp_get_frame(lp_cache_t *c, const lp_blob_t *b,
                                       unsigned frame, uint8_t team) {
   unsigned i;
@@ -691,16 +1051,22 @@ static const lp_frame_t *lp_get_frame(lp_cache_t *c, const lp_blob_t *b,
   int is_1555 = 0;
   int rc = -1;
 
-  for (i = 0; i < LP_MAX_FRAMES; ++i) {
-    f = &c->frames[i];
-    if (f->valid && f->slp == b->slp && f->frame == frame && f->team == team)
+  int16_t *bucket = lp_frame_bucket(c, b->slp, frame, team);
+  for (int16_t slot = *bucket; slot != 0; slot = f->next) {
+    f = &c->frames[slot - 1];
+    if (f->slp == b->slp && f->frame == frame && f->team == team) {
+      f->used = ++c->clock;
       return f;
+    }
   }
-  f = &c->frames[c->next_frame];
-  c->next_frame = (c->next_frame + 1u) % LP_MAX_FRAMES;
+  /* A free slot, or the one drawn longest ago. */
+  f = &c->frames[0];
+  for (i = 0; i < LP_MAX_FRAMES && f->valid; ++i)
+    if (!c->frames[i].valid || c->frames[i].used < f->used)
+      f = &c->frames[i];
   if (f->valid)
-    drs_bitmap_free(&f->bm);
-  memset(f, 0, sizeof *f);
+    lp_drop_frame(c, f);
+retry:
   if (b->size >= 8u && memcmp(b->blob, "4.1k", 4u) == 0) {
     is_1555 = 1;
     rc = drs_decode_41k(b->blob, b->size, frame, c->pal, &f->bm);
@@ -713,28 +1079,24 @@ static const lp_frame_t *lp_get_frame(lp_cache_t *c, const lp_blob_t *b,
     rc = drs_decode_k3(b->blob, b->size, frame, c->pal, team, &f->bm);
   } else if (b->size >= 8u && rd_le32(b->blob) == 0u &&
              rd_le16(b->blob + 6u) == 4u) {
-    if (c->atlas4 == NULL) {
-      const ps2_resource_t *res = ps2_campaign_resource(195);
-      if (res == NULL || res->size == 0 || res->size > 512u * 1024u ||
-          drs_read_blob(c->fa, res->start_sector * 2048u, res->size,
-                        &c->atlas4) != 0) {
-        fprintf(stderr, "live play: could not load original kind4 atlas\n");
-        return NULL;
-      }
-      c->atlas4_size = res->size;
-    }
-    rc = drs_decode_k4(b->blob, b->size, frame, c->atlas4, c->atlas4_size,
-                       c->pal, team, &f->bm);
+    rc = lp_decode_k4(c, b, frame, team, &f->bm);
   }
-  if (rc != 0 || f->bm.pixels == NULL)
+  if (rc != 0 || f->bm.pixels == NULL) {
+    /* The decoders do not tell a full heap from bad data. */
+    if (lp_evict(c, b, -1)) {
+      memset(&f->bm, 0, sizeof f->bm);
+      goto retry;
+    }
+    c->atlas4_first = c->atlas4_end = 0;
     return NULL;
+  }
+  f->used = ++c->clock;
   f->slp = b->slp;
   f->frame = (uint16_t)frame;
   f->team = team;
-  f->is1555 = is_1555;
-  for (size_t p = 0; p < (size_t)f->bm.tex_w * f->bm.h; ++p)
-    f->opaque += is_1555 ? (f->bm.pixels[p] & 0x8000u) != 0u
-                         : ((f->bm.pixels[p] >> 12) & 0xFu) >= 12u;
+  f->opaque = lp_encode_sprite(&f->bm, is_1555);
+  f->next = *bucket;
+  *bucket = (int16_t)(f - c->frames + 1);
   f->valid = 1;
   return f;
 }
@@ -749,8 +1111,11 @@ static const lp_img_t *lp_img_load(lp_cache_t *c, lp_img_t *im, int32_t slp,
   int w, h, stride, y;
 
   if (!c->ar_ready || !c->pal_ready ||
-      drs_find(&c->ar1, "slp", slp, &off, &sz) != 0 || sz < 8u ||
-      drs_read_blob(c->fa, off, sz, &blob) != 0)
+      drs_find(&c->ar1, "slp", slp, &off, &sz) != 0 || sz < 8u)
+    return NULL;
+  /* A picture that fails to load stays missing, so make sure it fits. */
+  lp_make_room(c, (size_t)sz * 2u, NULL, -1);
+  if (drs_read_blob(c->fa, off, sz, &blob) != 0)
     return NULL;
   if (frame >= rd_le16(blob + 4) || 8u + 16u * (frame + 1u) > sz)
     goto fail;
@@ -797,8 +1162,11 @@ static const lp_img_t *lp_atlas_load(lp_cache_t *c, lp_img_t *im, int32_t slp,
   unsigned flags, x0, y0, w, h, y, i;
 
   if (!c->ar_ready || !c->pal_ready || res == NULL ||
-      drs_find(&c->ar1, "slp", slp, &off, &sz) != 0 || sz < 8u ||
-      drs_read_blob(c->fa, off, sz, &blob) != 0)
+      drs_find(&c->ar1, "slp", slp, &off, &sz) != 0 || sz < 8u)
+    return NULL;
+  /* A picture that fails to load stays missing, so make sure it fits. */
+  lp_make_room(c, (size_t)sz * 2u, NULL, -1);
+  if (drs_read_blob(c->fa, off, sz, &blob) != 0)
     return NULL;
   if (rd_le16(blob + 6) != 2u || frame >= rd_le16(blob + 4) ||
       8u + 16u * (frame + 1u) > sz)
@@ -889,6 +1257,10 @@ static const lp_img_t *lp_ximg_get(lp_cache_t *c, int slot) {
   }
   if (slot == LP_XIMG_GROUP_HELP)
     return lp_img_load(c, im, 0xDBB3, 0);
+  if (slot >= LP_XIMG_SCREEN_UP)
+    return lp_atlas_load(c, im, LP_SLP_CONFIG_BUTTON, slot == LP_XIMG_SCREEN_UP ? 8 : 10, 0);
+  if (slot >= LP_XIMG_TRIBUTE)
+    return lp_img_load(c, im, 0xC62C, (unsigned)(slot - LP_XIMG_TRIBUTE));
   if (slot >= LP_XIMG_SHORTCUTS)
     return lp_img_load(c, im, LP_SLP_SHORTCUTS,
                        (unsigned)(slot - LP_XIMG_SHORTCUTS));
@@ -924,21 +1296,44 @@ static void draw_rect_outline(uint16_t *fb, int stride, int w, int h, int x,
 static void lp_blit_img(const lp_cache_t *c, const lp_img_t *im, uint16_t *fb,
                         int stride, int fb_w, int fb_h, int sx, int sy, int sw,
                         int sh, int dx, int dy) {
-  int y, x;
+  int y, x, first = dx < 0 ? -dx : 0, end = sw;
+  if (end > im->w - sx)
+    end = im->w - sx;
+  if (end > fb_w - dx)
+    end = fb_w - dx;
   for (y = 0; y < sh; ++y) {
     const uint8_t *row;
+    uint16_t *out;
     int ty = dy + y;
     if (sy + y >= im->h || ty < 0 || ty >= fb_h)
       continue;
-    row = im->px + (size_t)(sy + y) * (size_t)im->w;
-    for (x = 0; x < sw; ++x) {
-      int tx = dx + x;
-      uint8_t v;
-      if (sx + x >= im->w || tx < 0 || tx >= fb_w)
+    row = im->px + (size_t)(sy + y) * (size_t)im->w + sx;
+    out = fb + (ptrdiff_t)ty * stride + dx;
+    x = first;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    /* Four at a time: these pictures cover a third of the screen. */
+    for (; x < end && ((uintptr_t)(row + x) & 3u) != 0; ++x)
+      if (row[x] != 255u)
+        out[x] = c->lut[row[x]];
+    for (; x + 4 <= end; x += 4) {
+      uint32_t four;
+      memcpy(&four, __builtin_assume_aligned(row + x, 4), sizeof four);
+      if (((~four - 0x01010101u) & four & 0x80808080u) != 0) {
+        for (int k = 0; k < 4; ++k, four >>= 8)
+          if ((four & 255u) != 255u)
+            out[x + k] = c->lut[four & 255u];
         continue;
-      v = row[sx + x];
+      }
+      out[x] = c->lut[four & 255u];
+      out[x + 1] = c->lut[four >> 8 & 255u];
+      out[x + 2] = c->lut[four >> 16 & 255u];
+      out[x + 3] = c->lut[four >> 24];
+    }
+#endif
+    for (; x < end; ++x) {
+      uint8_t v = row[x];
       if (v != 255u)
-        fb[(size_t)ty * (size_t)stride + (size_t)tx] = c->lut[v];
+        out[x] = c->lut[v];
     }
   }
 }
@@ -1107,6 +1502,7 @@ static int object_draw_plan(const ps2_live_world_t *w, const ps2_object_t *o,
   }
   int vis = ps2_func_1378C0(active->visibility, ps2_func_123350(o->x),
                             ps2_func_123350(o->y));
+  vis = ps2_live_world_seen(w, vis);
   if (vis < 0 || ps2_object_draw_plan(o, active, (uint8_t)vis, plan) < 0)
     return -1;
   /* 1D1150's selection-only path bypasses both virtual draw bodies. */
@@ -1407,36 +1803,53 @@ static void draw_iso_diamond(uint16_t *fb, int stride, int w, int h, int cx,
   (void)h;
 }
 
+static inline uint16_t lp_dim_565(uint16_t p) {
+  return (uint16_t)((p & 0xF7DEu) >> 1);
+}
+
 /* Blits a terrain diamond at native size, centred on the tile. */
 static void draw_iso_texture(uint16_t *fb, int stride, int w, int cx, int cy,
-                             const drs_bitmap_t *bm, int dim) {
-  int sy, x0 = cx - (int)bm->w / 2, y0 = cy - (int)bm->h / 2;
-  for (sy = 0; sy < (int)bm->h; ++sy) {
-    int py = y0 + sy, sx;
-    uint16_t *row;
-    if (py < LP_CLIP_TOP || py >= LP_CLIP_BOTTOM)
-      continue;
-    row = fb + py * stride;
-    for (sx = 0; sx < (int)bm->w; ++sx) {
-      int px = x0 + sx;
-      uint16_t spx;
-      if (px < 0 || px >= w)
+                             const drs_bitmap_t *bm, const lp_tile_mask_t *mask,
+                             int dim) {
+  int x0 = cx - (int)bm->w / 2, y0 = cy - (int)bm->h / 2;
+  int left = x0 < 0 ? -x0 : 0, right = (int)bm->w < w - x0 ? (int)bm->w : w - x0;
+  int sy = y0 < LP_CLIP_TOP ? LP_CLIP_TOP - y0 : 0;
+  int last = (int)bm->h < LP_CLIP_BOTTOM - y0 ? (int)bm->h : LP_CLIP_BOTTOM - y0;
+  for (; sy < last; ++sy) {
+    uint16_t *row = fb + (ptrdiff_t)(y0 + sy) * stride + x0;
+    const uint16_t *src = bm->pixels + (size_t)sy * bm->tex_w;
+    int first = left, end = right;
+    if (mask != NULL) {
+      if (first < mask->first[sy]) first = mask->first[sy];
+      if (end > mask->end[sy]) end = mask->end[sy];
+      if (!dim) {
+        if (first < end)
+          memcpy(row + first, src + first, (size_t)(end - first) * sizeof *row);
         continue;
-      spx = bm->pixels[(unsigned)sy * bm->tex_w + (unsigned)sx];
-      if ((spx & 0x8000u) == 0u)
-        continue;
-      spx = argb1555_to_565(spx);
-      row[px] = dim ? (uint16_t)((spx & 0xF7DEu) >> 1) : spx;
+      }
     }
+    for (int sx = first; sx < end; ++sx)
+      if (src[sx] != LP_PX_CLEAR)
+        row[sx] = dim ? lp_dim_565(src[sx]) : src[sx];
   }
 }
 
 /* Height of tile corner (cx, cy) from the 1CAFB0/266D20 slope shapes. */
 static float lp_corner_height(const ps2_scn_map_t *map, int tx, int ty,
                               int cx, int cy) {
+  /* Bit cx + 2 * cy: whether that corner of the slope is raised. */
+  static uint8_t raised[17], ready;
   const ps2_scn_tile_t *t = &map->tiles[ty * map->width + tx];
-  return (float)t->elevation +
-         ps2_scn_tile_slope(t->f04, (float)cx, (float)cy).height;
+  if (!ready) {
+    for (unsigned i = 0; i < 4u * sizeof raised; ++i)
+      if (ps2_scn_tile_slope((uint8_t)(i >> 2), (float)(i & 1u),
+                             (float)(i >> 1 & 1u)).height != 0.0f)
+        raised[i >> 2] |= (uint8_t)(1u << (i & 3u));
+    ready = 1;
+  }
+  if (t->f04 >= sizeof raised)
+    return (float)t->elevation;
+  return (float)(t->elevation + (raised[t->f04] >> (cx + 2 * cy) & 1));
 }
 
 /* A map vertex is shared by up to four tiles. Generated maps can classify
@@ -1606,28 +2019,38 @@ static int lp_pick_tile(const ps2_scn_map_t *map, int tx, int ty,
   return found;
 }
 
-static uint16_t lp_sample_tile(const drs_bitmap_t *bm, float fx, float fy) {
+/* The texel for a point of a sloped tile, -1 outside the diamond. */
+static int lp_sample_tile(const drs_bitmap_t *bm, float fx, float fy) {
   /* Inverse of the flat blit: sx - w/2 = 30(fx+fy-1), sy - h/2 = 15(fy-fx). */
   float cu = (float)bm->w * 0.5f, cv = (float)bm->h * 0.5f;
   float u = cu + 30.0f * (fx + fy - 1.0f), v = cv + 15.0f * (fy - fx);
   for (int step = 0; step < 8; ++step) {
-    int iu = (int)u, iv = (int)v;
+    int iu = (int)u, iv = (int)v, texel;
     if (iu < 0) iu = 0;
     if (iv < 0) iv = 0;
     if (iu >= (int)bm->w) iu = (int)bm->w - 1;
     if (iv >= (int)bm->h) iv = (int)bm->h - 1;
-    uint16_t spx = bm->pixels[(unsigned)iv * bm->tex_w + (unsigned)iu];
-    if ((spx & 0x8000u) != 0u)
-      return spx;
+    texel = iv * bm->tex_w + iu;
+    if (bm->pixels[texel] != LP_PX_CLEAR)
+      return texel;
     /* Diamond edge: step toward the opaque centre of the texture. */
     u += (cu - u) * 0.25f;
     v += (cv - v) * 0.25f;
   }
-  return 0;
+  return -1;
 }
 
-static void lp_mesh_triangle(uint16_t *fb, int stride, int fb_w,
-                             const drs_bitmap_t *bm, uint16_t flat, int dim,
+enum { LP_MESH_FLAT, LP_MESH_TILE, LP_MESH_TEXELS };
+
+typedef struct {
+  uint16_t *fb;
+  int stride, x0, y0, x1, y1; /* inclusive clip */
+  int mode, dim;
+  uint16_t flat;
+  const drs_bitmap_t *bm;
+} lp_mesh_target_t;
+
+static void lp_mesh_triangle(const lp_mesh_target_t *out,
                              const lp_mesh_vertex_t *a,
                              const lp_mesh_vertex_t *b,
                              const lp_mesh_vertex_t *c) {
@@ -1645,49 +2068,235 @@ static void lp_mesh_triangle(uint16_t *fb, int stride, int fb_w,
   x1 = (int)ceilf(fmaxf(a->x, fmaxf(b->x, c->x))) + 1;
   y0 = (int)floorf(fminf(a->y, fminf(b->y, c->y))) - 1;
   y1 = (int)ceilf(fmaxf(a->y, fmaxf(b->y, c->y))) + 1;
-  if (x0 < 0) x0 = 0;
-  if (x1 > fb_w - 1) x1 = fb_w - 1;
-  if (y0 < LP_CLIP_TOP) y0 = LP_CLIP_TOP;
-  if (y1 > LP_CLIP_BOTTOM - 1) y1 = LP_CLIP_BOTTOM - 1;
+  if (x0 < out->x0) x0 = out->x0;
+  if (x1 > out->x1) x1 = out->x1;
+  if (y0 < out->y0) y0 = out->y0;
+  if (y1 > out->y1) y1 = out->y1;
   for (int y = y0; y <= y1; ++y) {
     float py = (float)y + 0.5f;
-    uint16_t *row = fb + y * stride;
+    const float ay = a->y - py, by = b->y - py, cy = c->y - py;
+    uint16_t *row = out->fb + (ptrdiff_t)(y - out->y0) * out->stride;
+    int inside = 0;
     for (int x = x0; x <= x1; ++x) {
       float px = (float)x + 0.5f;
-      float w0 = ((b->x - px) * (c->y - py) - (b->y - py) * (c->x - px)) / area;
-      float w1 = ((c->x - px) * (a->y - py) - (c->y - py) * (a->x - px)) / area;
+      const float cx = c->x - px;
+      float w0 = ((b->x - px) * cy - by * cx) / area;
+      float w1 = (cx * ay - cy * (a->x - px)) / area;
       float w2 = 1.0f - w0 - w1;
-      uint16_t spx;
-      if (w0 < -la || w1 < -lb || w2 < -lc)
+      uint16_t spx = out->flat;
+      if (w0 < -la || w1 < -lb || w2 < -lc) {
+        if (inside)
+          break; /* a row meets the triangle in a single run */
         continue;
-      if (bm != NULL) {
-        spx = lp_sample_tile(bm, w0 * a->fx + w1 * b->fx + w2 * c->fx,
-                             w0 * a->fy + w1 * b->fy + w2 * c->fy);
-        if ((spx & 0x8000u) == 0u)
-          continue;
-        spx = argb1555_to_565(spx);
-      } else {
-        spx = flat;
       }
-      row[x] = dim ? (uint16_t)((spx & 0xF7DEu) >> 1) : spx;
+      inside = 1;
+      if (out->mode != LP_MESH_FLAT) {
+        int texel = lp_sample_tile(out->bm, w0 * a->fx + w1 * b->fx + w2 * c->fx,
+                                   w0 * a->fy + w1 * b->fy + w2 * c->fy);
+        if (texel < 0)
+          continue;
+        spx = out->mode == LP_MESH_TEXELS ? (uint16_t)texel : out->bm->pixels[texel];
+      }
+      row[x - out->x0] = out->dim ? lp_dim_565(spx) : spx;
     }
   }
 }
 
-/* Draws a tile whose corners are not all at its own elevation as two
- * triangles split on the slope crease used by ps2_scn_tile_slope. */
-static void lp_draw_tile_mesh(uint16_t *fb, int stride, int fb_w,
-                              const ps2_scn_tile_t *t, const float h[4],
-                              int sx, int sy, const drs_bitmap_t *bm,
-                              uint16_t flat, int dim) {
+/* Two triangles split on the slope crease used by ps2_scn_tile_slope. */
+static void lp_mesh_tile(const lp_mesh_target_t *out, const ps2_scn_tile_t *t,
+                         const float h[4], int sx, int sy) {
   lp_mesh_vertex_t v[4];
   const uint8_t *triangles = lp_tile_triangles(t->f04);
   /* Corners hang off the same pixel-snapped centre as the flat blit. */
   lp_tile_vertices(t, h, sx, sy, v);
   for (int i = 0; i < 6; i += 3)
-    lp_mesh_triangle(fb, stride, fb_w, bm, flat, dim,
-                      &v[triangles[i]], &v[triangles[i + 1]],
-                      &v[triangles[i + 2]]);
+    lp_mesh_triangle(out, &v[triangles[i]], &v[triangles[i + 1]],
+                     &v[triangles[i + 2]]);
+}
+
+/* The corners are whole steps apart and the pixels are at .5, so every
+ * coordinate difference and product in lp_mesh_triangle is exact: a tile
+ * shape takes the same texels wherever it is drawn. Returns NULL when the
+ * shape cannot be kept; the caller then works it out on the screen. */
+static const lp_tile_shape_t *lp_tile_shape(lp_cache_t *c, const ps2_scn_tile_t *t,
+                                            const float h[4], uint8_t mask,
+                                            const drs_bitmap_t *bm, int terrain) {
+  uint32_t key = 0x80000000u | (uint32_t)mask << 17;
+  int low = 0, high = 0, width, rows, start;
+  lp_tile_shape_t *s = NULL;
+  uint16_t *box;
+  size_t size;
+  if (mask == 0)
+    return NULL;
+  for (int i = 0; i < 4; ++i) {
+    int rise = (int)(h[i] - (float)t->elevation);
+    if (rise < -4 || rise > 4 || (float)rise != h[i] - (float)t->elevation)
+      return NULL;
+    key |= (uint32_t)(rise + 4) << (4 * i);
+    if (rise < low) low = rise;
+    if (rise > high) high = rise;
+  }
+  if (lp_tile_triangles(t->f04)[2] == 2)
+    key |= 1u << 16;
+  for (unsigned i = 0; i < LP_TILE_SHAPES; ++i) {
+    lp_tile_shape_t *slot = &c->tile_shapes[((key * 2654435761u >> 26) + i) &
+                                            (LP_TILE_SHAPES - 1)];
+    if (slot->key == key) {
+      slot->used = ++c->clock;
+      return slot;
+    }
+    if (s == NULL || (s->cells != NULL &&
+                      (slot->cells == NULL || slot->used < s->used)))
+      s = slot;
+  }
+  width = 2 * LP_TILE_HALF_W + 5;
+  rows = 2 * LP_TILE_HALF_H + 5 + (high - low) * LP_ELEV_STEP;
+  size = (size_t)width * (size_t)rows * sizeof *box;
+  lp_make_room(c, size * 2u, NULL, terrain);
+  if ((box = malloc(size)) == NULL)
+    return NULL;
+  memset(box, 0xFF, size);
+  {
+    const lp_mesh_target_t target = {
+        .fb = box, .stride = width, .mode = LP_MESH_TEXELS, .bm = bm,
+        .x0 = -(width / 2), .x1 = width - 1 - width / 2,
+        .y0 = -LP_TILE_HALF_H - 2 - high * LP_ELEV_STEP,
+        .y1 = -LP_TILE_HALF_H - 3 - high * LP_ELEV_STEP + rows};
+    lp_tile_shape_t made = {.key = key, .x = (int16_t)target.x0,
+                            .y = (int16_t)target.y0, .width = (int16_t)width,
+                            .rows = (int16_t)rows, .solid = 1};
+    size_t count = (size_t)rows * 2u;
+    lp_mesh_tile(&target, t, h, 0, 0);
+    for (int pass = 0; pass < 2; ++pass) {
+      size_t at = (size_t)rows * 2u;
+      for (int y = 0; y < rows; ++y) {
+        const uint16_t *row = box + (size_t)y * (size_t)width;
+        int end = width;
+        for (start = 0; start < width && row[start] == 0xFFFFu; ++start)
+          ;
+        while (end > start && row[end - 1] == 0xFFFFu)
+          --end;
+        if (pass == 0) {
+          count += (size_t)(end - start);
+          continue;
+        }
+        made.cells[y * 2] = (uint16_t)start;
+        made.cells[y * 2 + 1] = (uint16_t)(end - start);
+        for (int x = start; x < end; ++x) {
+          made.solid &= row[x] != 0xFFFFu;
+          made.cells[at++] = row[x];
+        }
+      }
+      if (pass == 0) {
+        made.bytes = (uint32_t)(count * sizeof *made.cells);
+        if ((made.cells = malloc(made.bytes)) == NULL) {
+          free(box);
+          return NULL;
+        }
+      }
+    }
+    free(box);
+    free(s->cells);
+    *s = made;
+  }
+  s->used = ++c->clock;
+  return s;
+}
+
+static void lp_draw_tile_shape(uint16_t *fb, int stride, int fb_w,
+                               const lp_tile_shape_t *s, int sx, int sy,
+                               const uint16_t *pixels, int dim) {
+  const uint16_t *texels = s->cells + (size_t)s->rows * 2u;
+  for (int y = 0; y < s->rows; ++y) {
+    const int count = s->cells[y * 2 + 1], py = sy + s->y + y;
+    int x = sx + s->x + s->cells[y * 2], first = 0, end = count;
+    const uint16_t *from = texels, *stop;
+    uint16_t *dst;
+    texels += count;
+    if (py < LP_CLIP_TOP || py >= LP_CLIP_BOTTOM)
+      continue;
+    if (x < 0) first = -x;
+    if (end > fb_w - x) end = fb_w - x;
+    if (first >= end)
+      continue;
+    dst = fb + (ptrdiff_t)py * stride + x + first;
+    stop = from + end;
+    from += first;
+    if (s->solid && !dim) {
+      do
+        *dst++ = pixels[*from++];
+      while (from < stop);
+    } else {
+      for (; from < stop; ++from, ++dst)
+        if (*from != 0xFFFFu)
+          *dst = dim ? lp_dim_565(pixels[*from]) : pixels[*from];
+    }
+  }
+}
+
+/* Draws a tile whose corners are not all at its own elevation. */
+static void lp_draw_tile_mesh(lp_cache_t *cache, uint16_t *fb, int stride,
+                              int fb_w, const ps2_scn_tile_t *t, const float h[4],
+                              int sx, int sy, const drs_bitmap_t *bm,
+                              int terrain, uint16_t flat, int dim) {
+  const lp_mesh_target_t target = {
+      .fb = fb + LP_CLIP_TOP * stride, .stride = stride, .x1 = fb_w - 1,
+      .y0 = LP_CLIP_TOP, .y1 = LP_CLIP_BOTTOM - 1, .bm = bm, .flat = flat,
+      .dim = dim, .mode = bm != NULL ? LP_MESH_TILE : LP_MESH_FLAT};
+  const lp_tile_shape_t *shape =
+      bm != NULL ? lp_tile_shape(cache, t, h, cache->ter_mask[terrain], bm, terrain)
+                 : NULL;
+  if (shape != NULL)
+    lp_draw_tile_shape(fb, stride, fb_w, shape, sx, sy, bm->pixels, dim);
+  else
+    lp_mesh_tile(&target, t, h, sx, sy);
+}
+
+/* A flat tile whose neighbours are flat at its elevation has four corners at
+ * that elevation, without working out every slope around it. */
+static int lp_tile_level(const ps2_scn_map_t *map, int tx, int ty) {
+  const uint8_t elevation = map->tiles[ty * map->width + tx].elevation;
+  int x0 = tx > 0 ? tx - 1 : 0, x1 = tx + 1 < map->width ? tx + 1 : tx;
+  int y0 = ty > 0 ? ty - 1 : 0, y1 = ty + 1 < map->height ? ty + 1 : ty;
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x <= x1; ++x) {
+      const ps2_scn_tile_t *t = &map->tiles[y * map->width + x];
+      if (t->f04 != 0 || t->elevation != elevation)
+        return 0;
+    }
+  return 1;
+}
+
+/* 1378C0 and ps2_live_world_seen for many tiles inside the map: whether the
+ * player has a valid view does not depend on the tile. */
+typedef struct {
+  const uint32_t *tiles; /* NULL: `value` everywhere */
+  uint32_t visible, explored;
+  int32_t width, value, fogged;
+} lp_sight_t;
+
+static lp_sight_t lp_sight(const ps2_live_world_t *w) {
+  const ps2_visibility_t *vis = w->visibility[w->active_player];
+  lp_sight_t s = {.value = 0x0F, .fogged = ps2_live_world_seen(w, 0x80)};
+  if (vis == NULL)
+    return s;
+  if (ps2_func_1378C0(vis, 0, 0) < 0) {
+    s.value = -1;
+    return s;
+  }
+  s.tiles = vis->registry->visibility_tiles;
+  s.width = vis->width;
+  s.visible = vis->owner->fog_visible_mask;
+  s.explored = vis->owner->fog_explored_mask;
+  return s;
+}
+
+static inline int32_t lp_sight_tile(const lp_sight_t *s, int x, int y) {
+  uint32_t flags;
+  if (s->tiles == NULL)
+    return s->value;
+  flags = s->tiles[y * s->width + x];
+  return (flags & s->visible) != 0 ? 0x0F : (flags & s->explored) != 0 ? s->fogged : 0;
 }
 
 static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
@@ -1695,13 +2304,14 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                                  float cam_y, uint16_t *fb, int stride,
                                  int fb_w, int fb_h) {
   const ps2_scn_map_t *map = &w->map_copy;
-  const ps2_visibility_t *vis = w->visibility[w->active_player];
+  const lp_sight_t sight = lp_sight(w);
   int cx_i = (int)cam_x, cy_i = (int)cam_y;
   int min_x = cx_i - 18, max_x = cx_i + 18;
   int min_y = cy_i - 18, max_y = cy_i + 18;
   int sum;
 
-  fill_rect_565(fb, stride, fb_w, fb_h, 0, 0, fb_w, fb_h, 0);
+  for (int y = 0; y < fb_h; ++y)
+    memset(fb + (ptrdiff_t)y * stride, 0, (size_t)fb_w * sizeof *fb);
 
   if (min_x < 0)
     min_x = 0;
@@ -1714,16 +2324,15 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
 
   /* Back to front along screen y, i.e. increasing (y - x). */
   for (sum = min_y - max_x; sum <= max_y - min_x; ++sum) {
-    int tx;
-    for (tx = min_x; tx <= max_x; ++tx) {
+    int tx = min_x > min_y - sum ? min_x : min_y - sum;
+    int tx_end = max_x < max_y - sum ? max_x : max_y - sum;
+    for (; tx <= tx_end; ++tx) {
       int ty = sum + tx;
       int sx, sy;
       int32_t v;
       const ps2_scn_tile_t *t;
       uint16_t col;
-      if (ty < min_y || ty > max_y)
-        continue;
-      v = vis != NULL ? ps2_func_1378C0(vis, tx, ty) : 0x0F;
+      v = lp_sight_tile(&sight, tx, ty);
       if (v <= 0)
         continue;
       t = &map->tiles[ty * map->width + tx];
@@ -1740,7 +2349,9 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
         int rt = lp_terrain_resolve(w, t->terrain);
         if (cache != NULL && rt >= 0)
           tex = lp_get_terrain(cache, rt, w->terrain_slp[rt]);
-        for (int i = 0; i < 4; ++i) {
+        if (lp_tile_level(map, tx, ty)) {
+          h[0] = h[1] = h[2] = h[3] = (float)t->elevation;
+        } else for (int i = 0; i < 4; ++i) {
           h[i] = lp_vertex_height(map, tx + (i & 1), ty + (i >> 1));
           sloped |= h[i] != (float)t->elevation;
         }
@@ -1750,17 +2361,21 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                           : n >= 4u ? 2u : 1u;
           unsigned fr = ((unsigned)tx % side) + ((unsigned)ty % side) * side;
           if (sloped)
-            lp_draw_tile_mesh(fb, stride, fb_w, t, h, sx, sy, &tex[fr % n], 0,
-                              v == 0x80);
+            lp_draw_tile_mesh(cache, fb, stride, fb_w, t, h, sx, sy,
+                              &tex[fr % n], rt, 0, v == 0x80);
           else
             draw_iso_texture(fb, stride, fb_w, sx, sy, &tex[fr % n],
+                             cache->ter_mask[rt] != 0
+                                 ? &cache->tile_masks[cache->ter_mask[rt] - 1]
+                                 : NULL,
                              v == 0x80);
           continue;
         }
         col = terrain_color_565(t->terrain, t->elevation, (uint8_t)v,
                                 (tx + ty) & 1);
         if (sloped) {
-          lp_draw_tile_mesh(fb, stride, fb_w, t, h, sx, sy, NULL, col, 0);
+          lp_draw_tile_mesh(cache, fb, stride, fb_w, t, h, sx, sy, NULL, -1, col,
+                            0);
           continue;
         }
       }
@@ -1770,40 +2385,42 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
 }
 
 static void blit_lp_bitmap(uint16_t *fb, int stride, int fb_w, int ox, int oy,
-                           const drs_bitmap_t *bm, int is_1555, int dim,
-                           int flip) {
-  int x0 = flip ? ox - ((int)bm->w - 1 - bm->hx) : ox - bm->hx;
+                           const drs_bitmap_t *bm, int dim, int flip) {
+  const int w = (int)bm->w, step = flip ? -1 : 1;
+  int x0 = flip ? ox - (w - 1 - bm->hx) : ox - bm->hx;
   int y0 = oy - bm->hy;
-  int sy, sx;
-  for (sy = 0; sy < (int)bm->h; ++sy) {
-    int dy = y0 + sy;
-    uint16_t *dst_row;
-    if (dy < LP_CLIP_TOP || dy >= LP_CLIP_BOTTOM)
-      continue;
-    dst_row = fb + dy * stride;
-    for (sx = 0; sx < (int)bm->w; ++sx) {
-      int dx = x0 + (flip ? (int)bm->w - 1 - sx : sx);
-      uint16_t spx, c565;
-      if (dx < 0 || dx >= fb_w)
-        continue;
-      spx = bm->pixels[(unsigned)sy * bm->tex_w + (unsigned)sx];
-      if (is_1555) {
-        if ((spx & 0x8000u) == 0u)
-          continue;
-        c565 = argb1555_to_565(spx);
+  int first = x0 < 0 ? -x0 : 0, end = w < fb_w - x0 ? w : fb_w - x0;
+  int sy = y0 < LP_CLIP_TOP ? LP_CLIP_TOP - y0 : 0;
+  int last = (int)bm->h < LP_CLIP_BOTTOM - y0 ? (int)bm->h : LP_CLIP_BOTTOM - y0;
+  if (first >= end)
+    return;
+  for (; sy < last; ++sy) {
+    int marks = first == 0;
+    const uint16_t *src = bm->pixels + (size_t)sy * bm->tex_w +
+                          (flip ? w - 1 - first : first);
+    uint16_t *dst = fb + (ptrdiff_t)(y0 + sy) * stride + x0 + first;
+    uint16_t *const stop = dst + (end - first);
+    while (dst < stop) {
+      uint16_t p = *src;
+      /* Both marks have green bit 0 set and bits 2 and up clear. */
+      if ((p & (LP_PX_GREEN & ~0x0040u)) != LP_PX_CLEAR) {
+        marks = 1;
+        do {
+          *dst++ = dim ? lp_dim_565(p) : p;
+          src += step;
+        } while (dst < stop &&
+                 ((p = *src) & (LP_PX_GREEN & ~0x0040u)) != LP_PX_CLEAR);
+      } else if ((p & LP_PX_GREEN) == LP_PX_CLEAR) {
+        /* A clipped row may start inside a run, whose marks do not apply. */
+        const int n = marks ? (int)lp_px_run_length(p) : 1;
+        src += flip ? -n : n;
+        dst += n;
       } else {
-        unsigned a4 = (unsigned)(spx >> 12) & 0xFu;
-        if (a4 == 0u)
-          continue;
-        if (a4 < 12u) {
-          dst_row[dx] = (uint16_t)((dst_row[dx] & 0xF7DEu) >> 1);
-          continue;
-        }
-        c565 = argb4444_to_565(spx);
+        marks = 1;
+        *dst = lp_dim_565(*dst);
+        ++dst;
+        src += step;
       }
-      if (dim)
-        c565 = (uint16_t)((c565 & 0xF7DEu) >> 1);
-      dst_row[dx] = c565;
     }
   }
 }
@@ -1840,17 +2457,16 @@ static int graphic_frame(lp_cache_t *cache, const ps2_graphic_t *g,
                      (long)g->slp_id, (long)heading, (long)frame);
     return -1;
   }
-  if (mapped.index < 0 || (uint32_t)mapped.index >= b->frames) {
-    lp_render_error("graphic %ld frame %ld outside SLP (%u frames)\n",
-            (long)g->slp_id, (long)mapped.index, (unsigned)b->frames);
-    return -1;
-  }
+  /* 25E640/25EB10 draw nothing for a frame the bitmap does not have; some
+   * graphics declare more frames than they ship. */
+  if (mapped.index < 0 || (uint32_t)mapped.index >= b->frames)
+    return 0;
   idx = (unsigned)mapped.index;
   *flip = mapped.mirror != 0;
   f = lp_get_frame(cache, b, idx, team);
   if (f == NULL) {
-    lp_render_error("could not decode graphic SLP %ld frame %u\n",
-            (long)g->slp_id, idx);
+    lp_render_error("could not decode graphic SLP %ld frame %u (%lu bytes free)\n",
+            (long)g->slp_id, idx, (unsigned long)ps2_memory_free_bytes());
     return -1;
   }
   *out = f;
@@ -1868,8 +2484,7 @@ static int draw_graphic_frame(lp_cache_t *cache, const ps2_graphic_t *g,
   if (found <= 0)
     return found;
   if (paint)
-    blit_lp_bitmap(fb, stride, fb_w, sx, sy, &f->bm, f->is1555, vis == 0x80,
-                   flip);
+    blit_lp_bitmap(fb, stride, fb_w, sx, sy, &f->bm, vis == 0x80, flip);
   return (int)f->opaque;
 }
 
@@ -2064,17 +2679,18 @@ static int submit_terrain_effects(const ps2_live_world_t *w, lp_cache_t *cache,
   /* 31F934 restores tile elevation before adding 261340's local offsets.
    * Fog's queue mask is explicitly cleared for effects at 31F908. */
   for (int depth = min_y - max_x; depth <= max_y - min_x; ++depth)
-    for (int x = min_x; x <= max_x; ++x) {
+    for (int x = min_x > min_y - depth ? min_x : min_y - depth,
+             end = max_x < max_y - depth ? max_x : max_y - depth;
+         x <= end; ++x) {
       int y = depth + x, vis;
       size_t index;
       const ps2_scn_tile_t *tile;
-      if (y < min_y || y > max_y)
-        continue;
       index = (size_t)y * (size_t)map->width + (size_t)x;
       if (world->tile_heads[index] == NULL)
         continue;
       tile = &map->tiles[index];
       vis = visibility != NULL ? ps2_func_1378C0(visibility, x, y) : 0x0F;
+      vis = ps2_live_world_seen(w, vis);
       if (vis < 0 ||
           ps2_func_261040(&w->effect_manager, world->tile_heads[index],
                            origin_x + tile->screen_x,
@@ -2085,6 +2701,46 @@ static int submit_terrain_effects(const ps2_live_world_t *w, lp_cache_t *cache,
       }
     }
   return 0;
+}
+
+enum { LP_MM_CLIFFS = 3 };
+
+/* 309500: farms and the places of the resources, only in the economy view. */
+static int lp_minimap_economy(int id) {
+  return id == 0x32 || id == 0x3B || id == 0x30 || id == 0x41 || id == 0x7E;
+}
+
+/* When 307B80 draws an object: 0 Gaia, 1 the others, 2 ours, LP_MM_CLIFFS, or
+ * -1. No look at the state, as 309500: a gold mine spends it in 3. */
+static int lp_minimap_turn(const ps2_live_world_t *w, const ps2_object_t *o) {
+  int p;
+  if (o == NULL || o->master == NULL || o->f1C != NULL || o->state >= 7)
+    return -1;
+  if (o->master->f76 == 4)
+    return LP_MM_CLIFFS;
+  if (o->master->f76 == 0 && !lp_minimap_economy(o->master->id))
+    return -1;
+  p = o->owner != NULL ? o->owner->number : 0;
+  return p == 0 ? 0 : p == w->active_player ? 2 : 1;
+}
+
+/* Objects are far apart in memory: the visit that makes the draw list also
+ * marks those of the minimap, which then need not look for them. */
+static inline void lp_minimap_mark_object(const ps2_live_world_t *w, lp_cache_t *cache,
+                                          int32_t i, const ps2_object_t *o) {
+  const int turn = i < LP_MM_MARK_BITS ? lp_minimap_turn(w, o) : -1;
+  if (turn >= 0)
+    cache->minimap_marks[turn][i / 32] |= UINT32_C(1) << (i % 32);
+}
+
+static void lp_minimap_clear_marks(lp_cache_t *cache) {
+  memset(cache->minimap_marks, 0, sizeof cache->minimap_marks);
+}
+
+static void lp_minimap_mark(const ps2_live_world_t *w, lp_cache_t *cache) {
+  lp_minimap_clear_marks(cache);
+  for (int32_t i = 0; i < w->registry.capacity && i < LP_MM_MARK_BITS; ++i)
+    lp_minimap_mark_object(w, cache, i, w->registry.objects[i]);
 }
 
 static int collect_object_graphics(const ps2_live_world_t *w, lp_cache_t *cache,
@@ -2116,13 +2772,21 @@ static int collect_object_graphics(const ps2_live_world_t *w, lp_cache_t *cache,
   if (!picking && submit_terrain_effects(w, cache, cam_x, cam_y, fb_w, fb_h) < 0)
     return -1;
 
+  if (!picking) {
+    lp_minimap_clear_marks(cache);
+    cache->minimap_marked = 1;
+  }
   for (i = 0; i < w->registry.capacity; ++i) {
     const ps2_object_t *o = w->registry.objects[i];
     ps2_object_screen_anchors_t screen;
     ps2_object_draw_plan_t plan;
     int sx, sy;
-    if (o == NULL || o->master == NULL)
+    /* The original draws through the map tiles; whoever is inside a building
+     * or a ship is on none. */
+    if (o == NULL || o->master == NULL || o->f1C != NULL)
       continue;
+    if (!picking)
+      lp_minimap_mark_object(w, cache, i, o);
     if (fabsf(o->x - cam_x) > 18.0f || fabsf(o->y - cam_y) > 18.0f)
       continue;
     if (object_to_screen(o, &w->map_copy, cam_x, cam_y, fb_w, fb_h, &screen) < 0) {
@@ -2137,7 +2801,7 @@ static int collect_object_graphics(const ps2_live_world_t *w, lp_cache_t *cache,
       continue;
     sx = screen.sprite_x;
     sy = screen.sprite_y;
-    if (o->master->type != GENIE_UNIT_BUILDING &&
+    if (ps2_live_world_is_mobile(o) &&
         !object_anchor_in_draw_view(sx, sy, fb_w) &&
         !object_anchor_in_draw_view(screen.ground_x, screen.ground_y, fb_w))
       continue;
@@ -2236,7 +2900,8 @@ static int lp_pick_object(const ps2_live_world_t *w, lp_cache_t *cache,
     if (flip)
       sx = (int)f->bm.w - 1 - sx;
     uint16_t pixel = f->bm.pixels[(size_t)sy * f->bm.tex_w + (size_t)sx];
-    if (f->is1555 ? (pixel & 0x8000u) != 0 : (pixel >> 12) >= 12u) {
+    if ((pixel & LP_PX_GREEN) != LP_PX_CLEAR &&
+        (pixel & LP_PX_GREEN) != LP_PX_SHADOW) {
       *out = ps2_func_1DBE50(w->registry.objects[object->id]);
       return *out != NULL;
     }
@@ -2352,6 +3017,46 @@ static int lp_minimap_geometry_build(lp_minimap_geometry_t *g,
       d->forward = p->forward;
       d->bias = p->bias;
       d->pixel_width = p->pixel_width;
+    }
+  }
+  return 0;
+}
+
+/* The tiles that a map whose rows are one pixel high shows, row by row. */
+static int lp_minimap_tiles_build(lp_cache_t *cache) {
+  const lp_minimap_geometry_t *g = &cache->minimap;
+  int32_t count = 0;
+  free(cache->minimap_tiles);
+  cache->minimap_tiles = NULL;
+  if (g->pixel_height != 1)
+    return 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    count = 0;
+    for (int row = 0; row < LP_MM_H; ++row) {
+      const lp_minimap_diagonal_t *d = &g->diagonals[g->rows[row].diagonal];
+      const float scale = d->forward < 1.0f ? d->forward : d->inverse;
+      cache->minimap_first[row] = count;
+      if (d->row != row)
+        continue; /* the same diagonal belongs to a later row */
+      for (int n = 0; d->x0 + n < g->width && d->y0 + n < g->height; ++n) {
+        if (d->forward < 1.0f) {
+          float mapped = d->forward * (float)n;
+          if (mapped - (float)ps2_func_123350(mapped) >= d->forward)
+            continue;
+        }
+        if (pass == 1)
+          cache->minimap_tiles[count] = (lp_minimap_tile_t){
+              (uint8_t)n, (uint8_t)(g->rows[row].left +
+                                    ps2_func_123350(scale * (float)n))};
+        ++count;
+      }
+    }
+    cache->minimap_first[LP_MM_H] = count;
+    if (pass == 0 &&
+        (cache->minimap_tiles =
+             malloc((size_t)count * sizeof *cache->minimap_tiles)) == NULL) {
+      lp_render_error("could not allocate the minimap tiles\n");
+      return -1;
     }
   }
   return 0;
@@ -2510,6 +3215,129 @@ static int lp_draw_minimap_events(const ps2_live_world_t *w,
   return 0;
 }
 
+/* 308A70: two crossed lines of 2 * radius + 1. */
+static void lp_minimap_cross(uint16_t *fb, int stride, int fb_w, int fb_h,
+                            const lp_minimap_geometry_t *g, int tx, int ty,
+                            int radius, uint16_t color) {
+  const int right = fb_w < LP_MM_X + LP_MM_W ? fb_w : LP_MM_X + LP_MM_W;
+  const int bottom = fb_h < LP_MM_Y + LP_MM_H ? fb_h : LP_MM_Y + LP_MM_H;
+  int px, py;
+  lp_native_minimap_project(g, tx, ty, &px, &py);
+  for (int k = -radius; k <= radius; ++k) {
+    const int y = py + k;
+    if (y < LP_MM_Y || y >= bottom)
+      continue;
+    if (px + k >= LP_MM_X && px + k < right)
+      fb[y * stride + px + k] = color;
+    if (px - k >= LP_MM_X && px - k < right)
+      fb[y * stride + px - k] = color;
+  }
+}
+
+/* The byte +0x18 of each colour of the data (0 is Gaia), and what the combat
+ * view 489A70 puts in its place while the unit attacks. */
+static const uint8_t lp_minimap_color[9] = {0xFF, 0xF2, 0x24, 0xF1, 0xF3,
+                                            0xFB, 0xFC, 0x85, 0x54};
+static const uint8_t lp_minimap_combat[9] = {0xFF, 0x11, 0x22, 0x33, 0x40,
+                                             0x61, 0x71, 0x80, 0x50};
+
+/* 307B80 and 309500: how the minimap shows an object. Colour, or -1 when it
+ * does not; its radius goes to *radius. */
+static int lp_minimap_object(const ps2_live_world_t *w, const ps2_object_t *o,
+                             int mode, int flash, int *radius) {
+  const ps2_object_master_t *m = o->master;
+  const int p = o->owner != NULL ? o->owner->number : 0;
+  const int own = p == w->active_player;
+  int color, kind = m->f76;
+  if (p == 0) {
+    static const uint8_t resources[] = {5, 0x1F, 0x21}, animals[] = {7, 9, 0x3A, 10};
+    color = -1;
+    if (m->unit_class == 0x20)
+      color = 0x43; /* gold */
+    else if (m->unit_class == 0x2A)
+      color = 0xFF; /* relics */
+    else if (m->unit_class == 8)
+      color = 0x83; /* stone */
+    for (unsigned k = 0; k < sizeof resources; ++k)
+      if (m->unit_class == resources[k])
+        color = 0xA9;
+    for (unsigned k = 0; k < sizeof animals; ++k)
+      if (m->unit_class == animals[k] && (animals[k] != 10 || mode == 0))
+        color = 0xA9;
+    if (mode == DC_LIVE_MINIMAP_COMBAT || (color < 0 && mode != 0))
+      return -1;
+    if (color < 0)
+      color = 0xFF;
+  } else {
+    const int id = lp_player_color(w, p);
+    color = lp_minimap_color[id >= 0 && id < 9 ? id : 0];
+    if (m->id == 0x112 && !own)
+      return -1;
+    if (mode == DC_LIVE_MINIMAP_ECONOMY) {
+      if (m->id == 0x32) {
+        color = 0x4E;
+      } else if (m->id != 0x54 && m->id != 0x2D) {
+        const int c = m->unit_class;
+        if (!own || (m->id != 0x80 && m->id != 0xCC && c != 4 && c != 0x15 && c != 2) ||
+            !flash || !ps2_live_world_unit_idle(o))
+          return -1;
+      }
+    } else if (mode == DC_LIVE_MINIMAP_COMBAT) {
+      const int ally = own || w->players[w->active_player].relations[p] == 1;
+      const int war = m->f77 == 4;
+      if (m->id == 0xFA || m->id == 0x215 || (ally && m->id == 0x7D) ||
+          (own && (war || m->unit_class == 0x14 ||
+                   (m->type == GENIE_UNIT_BUILDING && (m->f1A8 & 1) != 0 &&
+                    ps2_live_world_troops_inside(o) > 0)))) {
+        if (flash && ps2_live_world_unit_fighting(o))
+          color = lp_minimap_combat[id >= 0 && id < 9 ? id : 0];
+      } else if (!own && war) {
+        uint8_t state = 0;
+        if (ally && ps2_func_13AF70(o, &state) >= 0 && state == 0xC)
+          color = (color + 3) & 0xFF;
+      } else {
+        return -1;
+      }
+    }
+  }
+  if (kind == 0 && mode == DC_LIVE_MINIMAP_ECONOMY && lp_minimap_economy(m->id))
+    kind = 2;
+  if (kind < 1 || kind > 3)
+    return -1;
+  *radius = kind == 1 ? 1 : 2;
+  return color;
+}
+
+/* 1A3C60: the ground around a cliff has the colour of the cliff. */
+static int lp_minimap_cliff(const ps2_live_world_t *w, const lp_minimap_geometry_t *g,
+                            const ps2_object_t *o, uint16_t color, uint16_t *mini,
+                            int stride, int clip_w, int clip_h) {
+  const ps2_visibility_t *vis = w->visibility[w->active_player];
+  const int x = ps2_func_123350(o->x), y = ps2_func_123350(o->y);
+  for (int ty = y - 1; ty <= y + 1; ++ty)
+    for (int tx = x - 1; tx <= x + 1; ++tx) {
+      const lp_minimap_diagonal_t *d;
+      float mapped;
+      int px, py, v;
+      if (tx < 0 || ty < 0 || tx >= g->width || ty >= g->height)
+        continue;
+      d = &g->diagonals[ty + g->width - 1 - tx];
+      mapped = d->forward * (float)(tx < ty ? tx : ty);
+      if (!d->selected || (d->forward < 1.0f &&
+                           mapped - (float)ps2_func_123350(mapped) >= d->forward))
+        continue;
+      v = ps2_live_world_seen(w, vis != NULL ? ps2_func_1378C0(vis, tx, ty) : 0x0F);
+      if (v < 0)
+        return -1;
+      if (v == 0)
+        continue;
+      lp_native_minimap_project(g, tx, ty, &px, &py);
+      fill_rect_565(mini, stride, clip_w, clip_h, px - LP_MM_X, py - LP_MM_Y,
+                    d->pixel_width, g->pixel_height, color);
+    }
+  return 0;
+}
+
 int dc_live_play_draw_minimap_events(const ps2_live_world_t *w,
                                       const uint16_t *palette, uint16_t *fb,
                                       int stride, int fb_w, int fb_h) {
@@ -2527,7 +3355,7 @@ static int render_minimap(const ps2_live_world_t *w, lp_cache_t *cache,
                            float cam_x, float cam_y,
                            uint16_t *fb, int stride, int fb_w, int fb_h) {
   const ps2_scn_map_t *map = &w->map_copy;
-  const ps2_visibility_t *vis = w->visibility[w->active_player];
+  const lp_sight_t sight = lp_sight(w);
   const ps2_object_player_t *active = &w->players[w->active_player];
   lp_minimap_geometry_t *g = &cache->minimap;
   int mw = map->width, mh = map->height;
@@ -2538,14 +3366,21 @@ static int render_minimap(const ps2_live_world_t *w, lp_cache_t *cache,
   static const int corner_y[4] = {LP_CLIP_TOP, LP_CLIP_TOP, LP_CLIP_BOTTOM,
                                   LP_CLIP_BOTTOM};
 
+  const int mode = cache->minimap_mode;
+  const int flash = w->panel_time_ms / 0x14C % 2 != 0;
   uint16_t *mini;
   if (clip_w <= 0 || clip_h <= 0) {
     lp_render_error("framebuffer missing minimap window\n");
     return -1;
   }
-  if ((g->width != mw || g->height != mh || mw <= 0 || mh <= 0) &&
-      lp_minimap_geometry_build(g, map) < 0)
-    return -1;
+  if (g->width != mw || g->height != mh || mw <= 0 || mh <= 0) {
+    if (lp_minimap_geometry_build(g, map) < 0)
+      return -1;
+    if (lp_minimap_tiles_build(cache) < 0) {
+      memset(g, 0, sizeof *g);
+      return -1;
+    }
+  }
   if (map->tiles == NULL) {
     lp_render_error("missing minimap terrain tiles\n");
     return -1;
@@ -2556,7 +3391,40 @@ static int render_minimap(const ps2_live_world_t *w, lp_cache_t *cache,
   for (int row = 0; row < LP_MM_H; ++row)
     fill_rect_565(mini, stride, clip_w, clip_h, g->rows[row].left,
                     row, g->rows[row].width, 1, 0);
-  for (int ty = 0; ty < mh; ++ty) {
+  /* Only one diagonal of tiles is drawn per row. When rows are one pixel high
+   * they never overlap, so each diagonal can be walked on its own. */
+  for (int row = 0; g->pixel_height == 1 && row < clip_h; ++row) {
+    const lp_minimap_diagonal_t *d = &g->diagonals[g->rows[row].diagonal];
+    const lp_minimap_tile_t *m = cache->minimap_tiles + cache->minimap_first[row];
+    const lp_minimap_tile_t *end = cache->minimap_tiles + cache->minimap_first[row + 1];
+    uint16_t *line = mini + (ptrdiff_t)row * stride;
+    int same = -1;
+    uint16_t color = 0;
+    for (; m < end; ++m) {
+      const ps2_scn_tile_t *t;
+      const int32_t v = lp_sight_tile(&sight, d->x0 + m->step, d->y0 + m->step);
+      int kind, x = m->x, stop = m->x + d->pixel_width;
+      if (v < 0) {
+        lp_render_error("invalid minimap visibility tile\n");
+        return -1;
+      }
+      if (v == 0)
+        continue;
+      t = &map->tiles[(d->y0 + m->step) * mw + d->x0 + m->step];
+      kind = t->terrain | t->elevation << 8 | v << 16;
+      if (kind != same) {
+        same = kind;
+        color = terrain_color_565(t->terrain, t->elevation, (uint8_t)v, 0);
+      }
+      if (stop > clip_w)
+        stop = clip_w;
+      do {
+        if (x < stop)
+          line[x] = color;
+      } while (++x < stop);
+    }
+  }
+  for (int ty = 0; g->pixel_height != 1 && ty < mh; ++ty) {
     for (int tx = 0; tx < mw; ++tx) {
       const lp_minimap_diagonal_t *d = &g->diagonals[ty + mw - 1 - tx];
       int minimum = tx < ty ? tx : ty, px, py;
@@ -2568,7 +3436,7 @@ static int render_minimap(const ps2_live_world_t *w, lp_cache_t *cache,
       if (d->forward < 1.0f &&
           mapped - (float)ps2_func_123350(mapped) >= d->forward)
         continue;
-      v = vis != NULL ? ps2_func_1378C0(vis, tx, ty) : 0x0F;
+      v = lp_sight_tile(&sight, tx, ty);
       if (v < 0) {
         lp_render_error("invalid minimap visibility tile\n");
         return -1;
@@ -2583,30 +3451,72 @@ static int render_minimap(const ps2_live_world_t *w, lp_cache_t *cache,
     }
   }
 
-  for (int pass = 0; pass < 2; ++pass) {
+  if (!cache->minimap_marked)
+    lp_minimap_mark(w, cache);
+  cache->minimap_marked = 0;
+  /* The order of 307B80: cliffs, Gaia, events, the others, ours. */
+  for (int pass = -1; pass < 3; ++pass) {
+    const uint32_t *marks = cache->minimap_marks[pass < 0 ? LP_MM_CLIFFS : pass];
     if (pass == 1 &&
         lp_draw_minimap_events(w, g, cache->lut, fb, stride, fb_w, fb_h) < 0)
       return -1;
     for (i = 0; i < w->registry.capacity; ++i) {
-      const ps2_object_t *o = w->registry.objects[i];
-      int px, py, p, sz, tx, ty;
-      if (o == NULL || o->master == NULL || o->state > 2 ||
-          o->master->type < GENIE_UNIT_BIRD)
+      const ps2_object_t *o;
+      int p, v, color, radius, tx, ty;
+      if (i < LP_MM_MARK_BITS) {
+        if (marks[i / 32] == 0) {
+          i |= 31;
+          continue;
+        }
+        if ((marks[i / 32] & (UINT32_C(1) << (i % 32))) == 0)
+          continue;
+      }
+      o = w->registry.objects[i];
+      p = lp_minimap_turn(w, o);
+      if (p != (pass < 0 ? LP_MM_CLIFFS : pass))
         continue;
-      p = o->owner != NULL ? o->owner->number : 0;
-      if ((p == 0) != (pass == 0))
+      if (pass < 0) {
+        if (lp_minimap_cliff(w, g, o, cache->lut[o->master->f78], mini, stride,
+                             clip_w, clip_h) < 0)
+          return -1;
         continue;
-      if (ps2_func_197F40(o, active) <= 0)
+      }
+      /* 309500: under the fog only what stays drawn on the map. */
+      v = ps2_live_world_seen(w, ps2_func_197F40(o, active));
+      if (v != 0x0F && (v <= 0 || o->master->f57 == 0))
         continue;
       tx = ps2_func_123350(o->x);
       ty = ps2_func_123350(o->y);
       if (tx < 0 || ty < 0 || tx >= mw || ty >= mh)
         continue;
-      lp_native_minimap_project(g, tx, ty, &px, &py);
-      sz = o->master->type == GENIE_UNIT_BUILDING ? 3 : 2;
-      fill_rect_565(mini, stride, clip_w, clip_h,
-                    px - LP_MM_X - sz / 2, py - LP_MM_Y - sz / 2, sz, sz,
-                    player_color_565(p));
+      color = lp_minimap_object(w, o, mode, flash, &radius);
+      /* 307B80 leaves our units that fight in the colour of their master. */
+      if (color >= 0 && pass == 2 && mode != DC_LIVE_MINIMAP_ECONOMY &&
+          ps2_func_26AD20(o, 0x10))
+        color = o->master->f78;
+      if (color >= 0)
+        lp_minimap_cross(fb, stride, fb_w, fb_h, g, tx, ty, radius, cache->lut[color]);
+      /* 307B80 ends with the own flares, blinking. */
+      if (pass == 2 && o->master->id == 0x112)
+        lp_minimap_cross(fb, stride, fb_w, fb_h, g, tx, ty, 4,
+                        cache->lut[flash ? 0xFF : 0x45]);
+    }
+  }
+  for (i = 0; i < w->selected_count; ++i) {
+    const ps2_object_t *o = ps2_func_332E60(&w->registry, w->selected_ids[i]);
+    int tx, ty;
+    if (o == NULL || o->master == NULL || o->f1C != NULL)
+      continue;
+    tx = ps2_func_123350(o->x);
+    ty = ps2_func_123350(o->y);
+    if (o->master->f76 != 0 && !(o->owner == active && ps2_func_26AD20(o, 0x10)) && tx >= 0 && ty >= 0 && tx < mw && ty < mh)
+      lp_minimap_cross(fb, stride, fb_w, fb_h, g, tx, ty, o->master->f76 == 1 ? 1 : 2,
+                      cache->lut[0xFF]);
+    if ((o->master->f77 == 2 || o->master->f77 == 10) && o->f15B != 0) {
+      tx = ps2_func_123350(o->f15C);
+      ty = ps2_func_123350(o->f160);
+      if (tx >= 0 && ty >= 0 && tx < mw && ty < mh)
+        lp_minimap_cross(fb, stride, fb_w, fb_h, g, tx, ty, 2, cache->lut[0xFF]);
     }
   }
 
@@ -2652,6 +3562,10 @@ static void lp_dlg_button_rect(int dialog, int row, int *x, int *y, int *w,
   if (dialog == DC_LIVE_DIALOG_OBJECTIVES) {
     *x = (DC_LIVE_SCREEN_W - DC_LIVE_DIALOG_BTN_W) / 2;
     *y = LP_OBJ_BTN_Y;
+  } else if (dialog == DC_LIVE_DIALOG_ERROR) {
+    /* Centred under the notice, below its 110..330 text box. */
+    *x = (DC_LIVE_SCREEN_W - DC_LIVE_DIALOG_BTN_W) / 2;
+    *y = 340;
   } else if (dialog == DC_LIVE_DIALOG_TIME) {
     *x = (DC_LIVE_SCREEN_W - 348) / 2 + 16 + 108;
     *y = (DC_LIVE_SCREEN_H - 236) / 2 + 171;
@@ -2683,27 +3597,65 @@ static void lp_dlg_button_rect(int dialog, int row, int *x, int *y, int *w,
       *h = 24;
     }
     return;
+  } else if (dialog == DC_LIVE_DIALOG_SCREEN) {
+    static const int places[7][4] = { /* 1D9EEC0 */
+        {0x104, 0x7C, 0x78, 24}, {0x130, 0xA0, 32, 32}, {0x130, 0x100, 32, 32},
+        {0x100, 0xD0, 32, 32}, {0x160, 0xD0, 32, 32}, {0xB4, 0x130, 0x78, 24},
+        {0x154, 0x130, 0x78, 24}};
+    *x = places[row][0];
+    *y = places[row][1];
+    *w = places[row][2];
+    *h = places[row][3];
+    if (row == 0) { /* wider for a label that needs it */
+      const int need = ps2_ui_text_width(2, ps2_ui_string(0x260E)) + 16;
+      if (need > *w) {
+        *x -= (need - *w) / 2;
+        *w = need;
+      }
+    }
+    return;
   } else if (dialog == DC_LIVE_DIALOG_DIPLOMACY) {
-    *x = 422;
-    *y = 394;
-    *w = 148;
-    *h = 24;
+    static const int buttons[4][4] = { /* as 1DA9510 places them */
+        {0x1D4, 0x16B, 0x19, 0x19}, {0x40, 0x18A, 0x94, 24},
+        {0xF6, 0x18A, 0x94, 24}, {0x1A6, 0x18A, 0x94, 24}};
+    if (row < DC_LIVE_DIPLOMACY_ALLIED) {
+      *x = row % 5 == 0 ? 0x176 : 0x1A2 + (row % 5 - 1) * 0x30;
+      *y = 0x66 + row / 5 * 0x1E;
+      *w = row % 5 == 0 ? 0x1E : 0x2E;
+      *h = 0x18;
+    } else if (row < DC_LIVE_DIPLOMACY_LIST) {
+      *x = buttons[row - DC_LIVE_DIPLOMACY_ALLIED][0];
+      *y = buttons[row - DC_LIVE_DIPLOMACY_ALLIED][1];
+      *w = buttons[row - DC_LIVE_DIPLOMACY_ALLIED][2];
+      *h = buttons[row - DC_LIVE_DIPLOMACY_ALLIED][3];
+    } else { /* below the header; the open row moves it down */
+      *x = 0x114 + 4 + (row - DC_LIVE_DIPLOMACY_LIST) * 0x20;
+      *y = 100 + 4;
+      *w = 0x1A;
+      *h = 0x14;
+    }
     return;
   } else if (dialog == DC_LIVE_DIALOG_GROUPING) {
     const int left = 162, top = 106;
     if (row == 14) {
       *x = left + 180; *y = top + 180;
       *w = 120; *h = 24;
-    } else if (row == 0) {
+    } else if (row == 0) { /* wider for a label that needs it */
+      const int need = ps2_ui_text_width(2, ps2_ui_string(0xC387)) + 8;
       *x = left + 164; *y = top + 140;
-      *w = 90; *h = 30;
+      *w = need > 90 ? need : 90; *h = 30;
     } else if (row <= 9) {
       *x = left + 164 + ((row - 1) % 3) * 30;
       *y = top + 110 - ((row - 1) / 3) * 30;
       *w = *h = 30;
     } else {
-      *x = left + 74; *y = top + 50 + (row - 10) * 30;
       *w = 90; *h = 30;
+      for (unsigned id = 0xC383; id <= 0xC386; ++id) {
+        const int need = ps2_ui_text_width(2, ps2_ui_string(id)) + 8;
+        if (need > *w)
+          *w = need;
+      }
+      *x = left + 164 - *w; *y = top + 50 + (row - 10) * 30;
     }
     return;
   } else if (dialog == DC_LIVE_DIALOG_SHORTCUTS) {
@@ -2736,15 +3688,43 @@ static int lp_dlg_item_count(int dialog) {
     return 2;
   case DC_LIVE_DIALOG_OPTIONS:
     return 12;
+  case DC_LIVE_DIALOG_SCREEN:
+    return 7;
   case DC_LIVE_DIALOG_MEMORY:
     return 4;
   case DC_LIVE_DIALOG_GROUPING:
     return 15;
   case DC_LIVE_DIALOG_SHORTCUTS:
     return 24;
+  case DC_LIVE_DIALOG_DIPLOMACY:
+    return DC_LIVE_DIPLOMACY_ITEMS;
   default:
     return 1;
   }
+}
+
+/* Whether an item of the diplomacy panel is there and can be used. */
+static int lp_diplomacy_item(const dc_live_menu_t *menu, int item) {
+  const int row = item / 5, column = item % 5 - 1;
+  if (menu->diplomacy.popup >= 0)
+    return item >= DC_LIVE_DIPLOMACY_LIST && item < DC_LIVE_DIPLOMACY_ITEMS;
+  if (item >= DC_LIVE_DIPLOMACY_ALLIED)
+    return item > DC_LIVE_DIPLOMACY_ALLIED ? item < DC_LIVE_DIPLOMACY_LIST
+                                           : !menu->diplomacy.locked;
+  if (item < 0 || row >= menu->player_count || menu->diplomacy.self[row])
+    return 0;
+  if (column < 0)
+    return !menu->diplomacy.locked;
+  /* 1DAD410 and its three sisters */
+  return menu->diplomacy.market && menu->diplomacy.playing[row] &&
+         menu->diplomacy.have[column] - menu->diplomacy.spent[column] > 0.0f;
+}
+
+static void lp_diplomacy_rect(const dc_live_menu_t *menu, int item, int *x, int *y,
+                              int *w, int *h) {
+  lp_dlg_button_rect(DC_LIVE_DIALOG_DIPLOMACY, item, x, y, w, h);
+  if (item >= DC_LIVE_DIPLOMACY_LIST && menu->diplomacy.popup > 0)
+    *y += menu->diplomacy.popup * 0x1E;
 }
 
 int dc_live_menu_hit(const dc_live_menu_t *menu, int x, int y) {
@@ -2752,6 +3732,11 @@ int dc_live_menu_hit(const dc_live_menu_t *menu, int x, int y) {
   for (i = 0; i < lp_dlg_item_count(menu->dialog); ++i) {
     int bx, by, bw, bh;
     lp_dlg_button_rect(menu->dialog, i, &bx, &by, &bw, &bh);
+    if (menu->dialog == DC_LIVE_DIALOG_DIPLOMACY) {
+      if (!lp_diplomacy_item(menu, i))
+        continue;
+      lp_diplomacy_rect(menu, i, &bx, &by, &bw, &bh);
+    }
     if (x >= bx && x < bx + bw && y >= by && y < by + bh)
       return i;
   }
@@ -2776,7 +3761,7 @@ static int lp_prepare_dialog_art(lp_cache_t *cache, int dialog) {
            dialog == DC_LIVE_DIALOG_GROUPING)
     slot = LP_IMG_DLG_TIME, slp = LP_SLP_DLG_TIME;
   else if (dialog == DC_LIVE_DIALOG_MESSAGES || dialog == DC_LIVE_DIALOG_OPTIONS ||
-           dialog == DC_LIVE_DIALOG_DIPLOMACY)
+           dialog == DC_LIVE_DIALOG_DIPLOMACY || dialog == DC_LIVE_DIALOG_SCREEN)
     slot = LP_IMG_DLG_CHAT, slp = LP_SLP_DLG_CHAT;
   else
     slot = LP_IMG_DLG_MENU, slp = LP_SLP_DLG_MENU;
@@ -2807,10 +3792,14 @@ static int lp_prepare_dialog_art(lp_cache_t *cache, int dialog) {
       return -1;
     }
   }
-  if (dialog == DC_LIVE_DIALOG_DIPLOMACY)
+  if (dialog == DC_LIVE_DIALOG_DIPLOMACY) {
     for (i = LP_XIMG_DIPLOMACY; i < LP_XIMG_CONFIG; ++i)
       if (lp_ximg_get(cache, i) == NULL)
         goto missing;
+    for (i = LP_XIMG_TRIBUTE; i < LP_XIMG_SCREEN_UP; ++i)
+      if (lp_ximg_get(cache, i) == NULL)
+        goto missing;
+  }
   if (dialog == DC_LIVE_DIALOG_OPTIONS) {
     for (i = LP_XIMG_CONFIG; i < LP_XIMG_GROUP_HELP; ++i)
       if (lp_ximg_get(cache, i) == NULL)
@@ -2818,6 +3807,13 @@ static int lp_prepare_dialog_art(lp_cache_t *cache, int dialog) {
     if (lp_ximg_get(cache, LP_XIMG_MENU_HELP) == NULL)
       goto missing;
   }
+  if (dialog == DC_LIVE_DIALOG_SCREEN)
+    for (i = 0; i < 5; ++i) {
+      static const int images[5] = {LP_XIMG_CONFIG, LP_XIMG_CONFIG_LEFT, LP_XIMG_CONFIG_RIGHT,
+                                    LP_XIMG_SCREEN_UP, LP_XIMG_SCREEN_DOWN};
+      if (lp_ximg_get(cache, images[i]) == NULL)
+        goto missing;
+    }
   if (dialog == DC_LIVE_DIALOG_GROUPING &&
       lp_ximg_get(cache, LP_XIMG_GROUP_HELP) == NULL)
     goto missing;
@@ -2858,7 +3854,7 @@ static void render_menu_dialog(const lp_cache_t *cache, uint16_t *fb,
       draw_rect_outline(fb, stride, fb_w, fb_h, bx, by, bw, bh,
                         cache->lut[0x81]);
   }
-  if (help->px != NULL)
+  if (DC_LABEL_PS2_HELP && help->px != NULL)
     lp_blit_img(cache, help, fb, stride, fb_w, fb_h, 0, 0, help->w, help->h,
                 DC_LIVE_DIALOG_X + LP_MENU_HELP_X, DC_LIVE_DIALOG_Y + LP_MENU_HELP_Y);
 }
@@ -2904,8 +3900,10 @@ static void render_message_log(const lp_cache_t *cache,
   const lp_img_t *bg = &cache->img[LP_IMG_DLG_CHAT];
   /* 1D9DE40 hides the multiplayer recipients and expands the log to y=54.
    * Draw newest entries at the bottom, as 1D9D1D0's scroll-to-end does. */
-  const int left = 109, top = 54, width = 422, bottom = 352;
+  const int left = 109, width = 422, bottom = 352;
   const int line_h = ps2_ui_font_height(3);
+  /* Only whole lines: the first one was cut across the middle. */
+  const int top = line_h > 0 ? bottom - (352 - 54) / line_h * line_h : 54;
   int y = bottom;
   int index = (int)w->message_count - 1 - scroll;
   uint16_t *pixels;
@@ -2997,7 +3995,7 @@ static int lp_option_slider(int row) {
 }
 
 static int lp_option_editable(int row) {
-  return lp_option_slider(row) || row == 6;
+  return lp_option_slider(row) || row == 0 || row == 2 || row == 6 || row == 7;
 }
 
 static int *lp_option_setting(dc_live_menu_t *menu, int row) {
@@ -3082,6 +4080,9 @@ static void render_config_dialog(const lp_cache_t *cache,
     } else if (i == 6)
       snprintf(value, sizeof value, "%s",
                ps2_ui_string(menu->options.stereo ? 9522 : 9521));
+    else if (i == 7) /* 24D8: slow, normal, fast */
+      snprintf(value, sizeof value, "%s",
+               ps2_ui_string((unsigned)(0x24D9 + menu->options.game_speed)));
     ps2_ui_draw_text(&surf, 2, 417, y, value, color, rgb_to_565(0, 0, 0));
   }
   for (i = 10; i < 12; ++i) {
@@ -3094,9 +4095,44 @@ static void render_config_dialog(const lp_cache_t *cache,
   }
   {
     const lp_img_t *help = &cache->ximg[LP_XIMG_MENU_HELP];
-    if (help->px != NULL)
+    if (DC_LABEL_PS2_HELP && help->px != NULL)
       lp_blit_img(cache, help, fb, stride, fb_w, fb_h, 0, 0, help->w, help->h,
                    34, 383);
+  }
+}
+
+/* 1D9EEC0 Adjust Screen, with the guide lines of 1D9FA80. */
+static void render_screen_dialog(const lp_cache_t *cache, const dc_live_menu_t *menu,
+                                 uint16_t *fb, int stride, int fb_w, int fb_h) {
+  static const int images[4] = {LP_XIMG_SCREEN_UP, LP_XIMG_SCREEN_DOWN, LP_XIMG_CONFIG_LEFT,
+                                LP_XIMG_CONFIG_RIGHT};
+  static const unsigned labels[3] = {0x260E, 4001, 4002};
+  static const int lines[6] = {0x13F, 0xF, 0x26F, 0xDF, 0xF, 0x1AF};
+  const lp_img_t *bg = &cache->img[LP_IMG_DLG_CHAT];
+  if (bg->px != NULL)
+    lp_blit_img(cache, bg, fb, stride, fb_w, fb_h, 0, 0, bg->w, bg->h, 0, 0);
+  for (int i = 0; i < 6; ++i) {
+    const uint16_t color = cache->lut[i % 3 == 0 ? 0xFF : 0x24];
+    if (i < 3)
+      fill_rect_565(fb, stride, fb_w, fb_h, lines[i], 0, 2, fb_h, color);
+    else
+      fill_rect_565(fb, stride, fb_w, fb_h, 0, lines[i], fb_w, 2, color);
+  }
+  lp_draw_text_centered(fb, stride, fb_w, fb_h, 2, 320, 0x40, ps2_ui_string(56000), 0);
+  for (int i = 0; i < 7; ++i) {
+    int x, y, w, h;
+    lp_dlg_button_rect(DC_LIVE_DIALOG_SCREEN, i, &x, &y, &w, &h);
+    lp_draw_button_image(cache, &cache->ximg[LP_XIMG_CONFIG], fb, stride, fb_w, fb_h, x, y, w, h,
+                         i > 0 && i < 5 ? "" : ps2_ui_string(labels[i == 0 ? 0 : i - 4]),
+                         i == menu->selected);
+    if (i > 0 && i < 5) {
+      const lp_img_t *image = &cache->ximg[images[i - 1]];
+      if (image->px != NULL)
+        lp_blit_img(cache, image, fb, stride, fb_w, fb_h, 0, 0, image->w, image->h,
+                    x + (w - image->w) / 2, y + (h - image->h) / 2);
+      if (i == menu->selected)
+        draw_rect_outline(fb, stride, fb_w, fb_h, x + 3, y + 3, w - 6, h - 6, cache->lut[0x81]);
+    }
   }
 }
 
@@ -3115,24 +4151,8 @@ static void render_memory_dialog(const lp_cache_t *cache,
     int bx, by, width, height;
     lp_dlg_button_rect(DC_LIVE_DIALOG_MEMORY, i, &bx, &by, &width, &height);
     lp_draw_button(cache, fb, stride, fb_w, fb_h, bx, by, width, height,
-                   ps2_ui_string(labels[i]), i < 3 ? -1 : i == menu->selected);
+                   ps2_ui_string(labels[i]), i == menu->selected);
   }
-}
-
-static void lp_player_name(const ps2_live_world_t *world, int player,
-                           char *out, size_t size) {
-  const ps2_scn_player_t *p = &world->session->world->player[player];
-  const ps2_scenario_t *scenario = &world->session->world->scenario;
-  const int32_t name_id = scenario->player_name_id[player - 1];
-  const char *name = name_id >= 0 ? ps2_ui_string((unsigned)name_id) : "";
-  if (name[0] == '\0')
-    name = scenario->player_name[player - 1];
-  if (name[0] == '\0')
-    name = p->name;
-  if (name == NULL || name[0] == '\0')
-    snprintf(out, size, ps2_ui_string(9652), player);
-  else
-    snprintf(out, size, "%s", name);
 }
 
 static ps2_score_summary_t lp_last_summary;
@@ -3144,7 +4164,7 @@ void dc_live_play_capture_summary(const ps2_live_world_t *w,
     return;
   for (int p = 1; p < out->player_count && p < PS2_SCORE_MAX_PLAYERS; ++p)
     if (out->present[p])
-      lp_player_name(w, p, out->name[p], sizeof out->name[p]);
+      ps2_live_world_player_name(w, p, out->name[p], sizeof out->name[p]);
 }
 
 const ps2_score_summary_t *dc_live_play_summary(void) {
@@ -3164,49 +4184,111 @@ static void render_diplomacy_dialog(const lp_cache_t *cache,
   const uint16_t fg = rgb_to_565(255, 255, 255), shade = rgb_to_565(0, 0, 0);
   static const struct { int id, x, width; } headers[] = {
       {9862, 32, 140}, {9852, 170, 108},
-      {9865, 278, 72}, {9864, 372, 72}};
+      {9865, 278, 84}, {9864, 366, 78}};
   int i;
   if (bg->px != NULL)
     lp_blit_img(cache, bg, fb, stride, fb_w, fb_h, 0, 0, bg->w, bg->h, 0, 0);
   lp_draw_text_centered(fb, stride, fb_w, fb_h, 2, 320, 24,
                         ps2_ui_string(9851), 0);
-  for (i = 0; i < 4; ++i)
-    ps2_ui_draw_text_box(&surf, 1, headers[i].x, 56, headers[i].width, 50,
-                         ps2_ui_string(headers[i].id), PS2_ALIGN_LEFT, 0, 1,
-                         fg, shade);
+  for (i = 0; i < 4; ++i) {
+    char header[96]; /* "diplomatica" in Spanish is wider than its column */
+    ps2_ui_hyphenate(1, headers[i].width, ps2_ui_string(headers[i].id), header, sizeof header);
+    ps2_ui_draw_text_box(&surf, 1, headers[i].x, 53, headers[i].width,
+                         ps2_ui_text_lines(1, headers[i].width, header) * ps2_ui_font_height(1),
+                         header, PS2_ALIGN_LEFT, 0, 1, fg, shade);
+  }
   for (i = 0; i < menu->player_count; ++i) {
     const int player = menu->players[i], y = 104 + i * 30;
     const ps2_object_civ_t *civ = world->session->player_civ[player];
     char name[PS2_SCORE_NAME_SIZE];
-    int direction;
-    lp_player_name(world, player, name, sizeof name);
+    ps2_live_world_player_name(world, player, name, sizeof name);
     ps2_ui_draw_text_box(&surf, 1, 32, y, 140, 30, name,
-                         PS2_ALIGN_LEFT, 0, 0, player_color_565(player), shade);
+                         PS2_ALIGN_LEFT, 0, 0,
+                         player_color_565(lp_player_color(world, player)), shade);
     if (civ != NULL)
       ps2_ui_draw_text_box(&surf, 1, 174, y, 120, 20, civ->info.name,
                            PS2_ALIGN_LEFT, 0, 0, fg, shade);
     if (player == world->active_player)
       continue;
-    for (direction = 0; direction < 2; ++direction) {
-      const unsigned relation = direction == 0
-          ? world->diplomacy[player][world->active_player]
-          : world->diplomacy[world->active_player][player];
-      const lp_img_t *icon = &cache->ximg[(direction == 0
-                                           ? LP_XIMG_DIPLOMACY_RECIPROCAL
-                                           : LP_XIMG_DIPLOMACY) +
-                                           (relation == 0 ? 0
-                                            : relation == 1 ? 1 : 2)];
-      if (icon->px != NULL)
-        lp_blit_img(cache, icon, fb, stride, fb_w, fb_h, 0, 0, icon->w, icon->h,
-                     direction == 0 ? 308 : 376, y);
+    {
+      const unsigned relation = world->diplomacy[player][world->active_player];
+      const lp_img_t *icon = &cache->ximg[LP_XIMG_DIPLOMACY_RECIPROCAL +
+                                          (relation == 0 ? 0 : relation == 1 ? 1 : 2)];
+      lp_blit_img(cache, icon, fb, stride, fb_w, fb_h, 0, 0, icon->w, icon->h, 308, y);
+    }
+    for (int column = 0; column < 5; ++column) {
+      static const int resource[4] = {0, 2, 3, 1}; /* frames of 0xC62C */
+      const int item = i * 5 + column, usable = lp_diplomacy_item(menu, item);
+      const float amount = column > 0 ? menu->diplomacy.tribute[i][column - 1] : 0.0f;
+      const lp_img_t *icon;
+      int bx, by, bw, bh;
+      if (column > 0 && (!menu->diplomacy.market || !menu->diplomacy.playing[i]))
+        break;
+      lp_diplomacy_rect(menu, item, &bx, &by, &bw, &bh);
+      lp_draw_button(cache, fb, stride, fb_w, fb_h, bx, by, bw, bh, "",
+                     item == menu->selected);
+      icon = &cache->ximg[column == 0 ? LP_XIMG_DIPLOMACY +
+                          (menu->diplomacy.stance[i] == 0 ? 0 :
+                           menu->diplomacy.stance[i] == 1 ? 1 : 2)
+                          : LP_XIMG_TRIBUTE + resource[column - 1] + (amount > 0.0f ? 4 : 0)];
+      lp_blit_img(cache, icon, fb, stride, fb_w, fb_h, 0, 0, icon->w, icon->h,
+                  column == 0 ? bx + (bw - icon->w) / 2 : bx + 2, by + (bh - icon->h) / 2);
+      if (amount > 0.0f) {
+        snprintf(name, sizeof name, "%d", (int)ps2_func_123350(amount));
+        ps2_ui_draw_text_box(&surf, 1, bx, by + 5, bw - 3, 16, name, PS2_ALIGN_RIGHT,
+                             0, 0, fg, shade);
+      }
+      if (item == menu->selected)
+        draw_rect_outline(fb, stride, fb_w, fb_h, bx, by, bw, bh,
+                          rgb_to_565(255, 255, 0));
+      if (!usable && column == 0) /* the teams are locked */
+        draw_rect_outline(fb, stride, fb_w, fb_h, bx, by, bw, bh, shade);
     }
   }
-  lp_draw_button(cache, fb, stride, fb_w, fb_h, 64, 394, 148, 24,
-                 ps2_ui_string(4001), -1);
-  lp_draw_button(cache, fb, stride, fb_w, fb_h, 246, 394, 148, 24,
-                 ps2_ui_string(9859), -1);
-  lp_draw_button(cache, fb, stride, fb_w, fb_h, 422, 394, 148, 24,
-                 ps2_ui_string(4002), 1);
+  if (menu->diplomacy.market) {
+    char text[64];
+    snprintf(text, sizeof text, ps2_ui_string(9856),
+             (int)ps2_func_123350(menu->diplomacy.rate * 100.0f));
+    if (menu->diplomacy.rate > 0.0f)
+      ps2_ui_draw_text_box(&surf, 1, 0x1B6, 0x40, 0xB4, 0x20, text, PS2_ALIGN_LEFT, 0, 1,
+                           fg, shade);
+    for (i = 0; i < menu->player_count; ++i)
+      for (int k = 0; menu->diplomacy.self[i] && k < 4; ++k) {
+        const float left = menu->diplomacy.have[k] - menu->diplomacy.spent[k];
+        snprintf(text, sizeof text, "%d", (int)ps2_func_123350(left < 0.0f ? 0.0f : left));
+        ps2_ui_draw_text_box(&surf, 1, 0x1A0 + k * 0x30, 0x6E + i * 0x1E, 0x30, 16, text,
+                             PS2_ALIGN_LEFT, 0, 0, fg, shade);
+      }
+  } else
+    ps2_ui_draw_text_box(&surf, 1, 0x1A4, 0x69, 200, 0x32, ps2_ui_string(9863),
+                         PS2_ALIGN_LEFT, 0, 1, fg, shade);
+  for (i = DC_LIVE_DIPLOMACY_ALLIED; i <= DC_LIVE_DIPLOMACY_CANCEL; ++i) {
+    static const uint16_t labels[4] = {0, 4001, 9859, 4002};
+    int bx, by, bw, bh;
+    lp_diplomacy_rect(menu, i, &bx, &by, &bw, &bh);
+    lp_draw_button(cache, fb, stride, fb_w, fb_h, bx, by, bw, bh,
+                   labels[i - DC_LIVE_DIPLOMACY_ALLIED] != 0
+                       ? ps2_ui_string(labels[i - DC_LIVE_DIPLOMACY_ALLIED])
+                       : menu->diplomacy.allied ? "X" : "",
+                   i == menu->selected);
+  }
+  ps2_ui_draw_text_box(&surf, 1, 0x1EC, 0x164, 0x6C, 0x28, ps2_ui_string(0x2681),
+                       PS2_ALIGN_LEFT, 0, 1, fg, shade);
+  if (menu->diplomacy.popup >= 0) {
+    static const int stances[3] = {2, 1, 0};
+    const int y = 100 + menu->diplomacy.popup * 0x1E;
+    fill_rect_565(fb, stride, fb_w, fb_h, 0x114, y, 0x62, 0x1C, shade);
+    for (i = 0; i < 3; ++i) {
+      const lp_img_t *icon = &cache->ximg[LP_XIMG_DIPLOMACY + stances[i]];
+      int bx, by, bw, bh;
+      lp_diplomacy_rect(menu, DC_LIVE_DIPLOMACY_LIST + i, &bx, &by, &bw, &bh);
+      lp_blit_img(cache, icon, fb, stride, fb_w, fb_h, 0, 0, icon->w, icon->h,
+                  bx + (bw - icon->w) / 2, by + (bh - icon->h) / 2);
+      if (menu->selected == DC_LIVE_DIPLOMACY_LIST + i)
+        draw_rect_outline(fb, stride, fb_w, fb_h, bx - 1, by - 1, bw + 2, bh + 2,
+                          rgb_to_565(255, 255, 0));
+    }
+  }
 }
 
 /* SMENU 1D98D10: keypad, four mutually exclusive actions and grp_help.slp. */
@@ -3220,8 +4302,9 @@ static void render_grouping_dialog(const lp_cache_t *cache,
   lp_blit_img(cache, bg, fb, stride, fb_w, fb_h, 0, 0, bg->w, bg->h, 162, 106);
   lp_draw_text_centered(fb, stride, fb_w, fb_h, 2, 162 + 332 / 2, 120,
                         ps2_ui_string(0xC382), 0);
-  lp_blit_img(cache, help, fb, stride, fb_w, fb_h, 0, 0, help->w, help->h,
-              194, 286);
+  if (DC_LABEL_PS2_HELP)
+    lp_blit_img(cache, help, fb, stride, fb_w, fb_h, 0, 0, help->w, help->h,
+                194, 286);
   for (row = 0; row < 15; ++row) {
     char number[2] = {(char)('0' + row), '\0'};
     const char *label = row == 0 ? ps2_ui_string(0xC387)
@@ -3285,10 +4368,14 @@ static void render_shortcut_dialog(const lp_cache_t *cache,
     ps2_ui_draw_text_box(&surf, 2, 176, 325, 284, 46, text, PS2_ALIGN_LEFT,
                          0, 1, 0xFFFFu, 0);
   }
-  draw_rect_outline(fb, stride, fb_w, fb_h, 254, 285, 44, 37, 0);
-  draw_rect_outline(fb, stride, fb_w, fb_h, 255, 286, 42, 35,
+  draw_rect_outline(fb, stride, fb_w, fb_h, 254 + 40 * menu->minimap_mode, 285, 44, 37, 0);
+  draw_rect_outline(fb, stride, fb_w, fb_h, 255 + 40 * menu->minimap_mode, 286, 42, 35,
                      cache->lut[0xF1]);
 }
+
+/* 2432C0: the texts over the map belong to the view of the world, so they are
+ * placed from its top (0x29) and never on the resource bar. */
+enum { LP_TEXT_X = 0x18, LP_CHAT_W = 0x1B0, LP_CHAT_STEP = 0x14 };
 
 /* Scenario instructions on the original Objectives parchment (dlg_obj_). */
 static void render_objectives(const lp_cache_t *cache,
@@ -3312,16 +4399,73 @@ static void render_objectives(const lp_cache_t *cache,
   }
 }
 
-static void render_instruction_slots(const ps2_live_world_t *w, uint16_t *fb,
-                                     int stride, int fb_w, int fb_h) {
+/* Returns the first free line below them. */
+static int render_instruction_slots(const ps2_live_world_t *w, uint16_t *fb,
+                                     int stride, int fb_w, int fb_h, int width) {
   ps2_surface_t surf = {fb, stride, fb_w, fb_h};
+  const int fh = ps2_ui_font_height(1);
+  int free_y = 0;
+  if (width > 0x1A4)
+    width = 0x1A4;
+  /* 1180: (0x18, 0x14 + 0x50 * slot), 0x1A4 wide. The original gives each 100
+   * lines 80 apart, so a text of six lines or more ran over the next slot or
+   * lost its end; here it pushes the next one down. */
   for (int slot = 0; slot < 3; ++slot) {
     const char *text = slot == 0 ? w->instruction_text
                                  : w->instruction_extra[slot - 1];
-    if (text[0] != '\0')
-      ps2_ui_draw_text_box(&surf, 1, 24, 20 + slot * 80, 420, 100, text,
-                           PS2_ALIGN_LEFT, 0, 1, 0xffff, 0);
+    int y = LP_CLIP_TOP + 0x14 + slot * 0x50, height;
+    if (text[0] == '\0' || w->instruction_left_ms[slot] < 0)
+      continue;
+    if (y < free_y)
+      y = free_y;
+    height = ps2_ui_text_lines(1, width, text) * fh;
+    if (height > LP_CLIP_BOTTOM - y)
+      height = LP_CLIP_BOTTOM - y;
+    ps2_ui_draw_text_box(&surf, 1, LP_TEXT_X, y, width, height, text,
+                         PS2_ALIGN_LEFT, 0, 1, 0xffff, 0);
+    free_y = y + height;
   }
+  return free_y;
+}
+
+/* 245C70: the messages, 0x14 apart from 0x14 (0x50 lower in a mission, whose
+ * instructions go first), the newest at the bottom, one line in each row.
+ * With review the old ones from review - 1 on, from the top (252980). Returns
+ * the first free line below. */
+static int render_chat(const ps2_live_world_t *w, uint16_t *fb, int stride,
+                       int fb_w, int fb_h, int free_y, int width, int review) {
+  ps2_surface_t surf = {fb, stride, fb_w, fb_h};
+  int top = LP_CLIP_TOP + 0x14 + (w->session->campaign_resource != 0 ? 0x50 : 0);
+  int rows = (LP_CLIP_BOTTOM - 0x5C + 0x14 - top) / LP_CHAT_STEP, row;
+  if (rows > PS2_LIVE_CHAT_LINES)
+    rows = PS2_LIVE_CHAT_LINES;
+  if (free_y > top) { /* long instructions push them down, over the help */
+    top = free_y;
+    if (rows > (LP_CLIP_BOTTOM - LP_CHAT_STEP - top) / LP_CHAT_STEP)
+      rows = (LP_CLIP_BOTTOM - LP_CHAT_STEP - top) / LP_CHAT_STEP;
+  }
+  if (review > 0) {
+    row = 0;
+    for (unsigned i = (unsigned)review - 1u; i < w->message_count && row < rows; ++i) {
+      const char *text = ps2_live_world_message(w, i);
+      const int lines = text != NULL ? ps2_ui_text_lines(1, width, text) : 0;
+      for (int line = 0; line < lines && row < rows; ++line)
+        ps2_ui_draw_text_line(&surf, 1, LP_TEXT_X, top + row++ * LP_CHAT_STEP, width,
+                              text, line, 0xffff, 0);
+    }
+    return row > 0 ? top + row * LP_CHAT_STEP : free_y;
+  }
+  row = rows;
+  for (int i = 0; i < PS2_LIVE_CHAT_LINES && row > 0; ++i) {
+    const char *text = w->message_count > (unsigned)i
+        ? ps2_live_world_message(w, w->message_count - 1u - (unsigned)i) : NULL;
+    if (text == NULL || w->chat_left_ms[i] == 0)
+      break;
+    for (int line = ps2_ui_text_lines(1, width, text); line > 0 && row > 0;)
+      ps2_ui_draw_text_line(&surf, 1, LP_TEXT_X, top + --row * LP_CHAT_STEP, width,
+                            text, --line, 0xffff, 0);
+  }
+  return row < rows ? top + rows * LP_CHAT_STEP : free_y;
 }
 
 static void render_cursor(const lp_cache_t *cache, const lp_ui_state_t *ui,
@@ -3376,6 +4520,8 @@ static int lp_command_icon(const ps2_live_world_t *w, const ps2_live_cmd_t *c) {
     return LP_ICON_TRAIN + c->icon;
   if (c->kind == PS2_LIVE_CMD_TECH)
     return LP_ICON_TECH + c->icon;
+  if (c->kind >= PS2_LIVE_CMD_GARRISON)
+    return LP_ICON_ORDER + c->icon;
   return -1;
 }
 
@@ -3424,9 +4570,33 @@ int dc_live_commands_list(const ps2_live_world_t *w, dc_live_commands_t *view,
   }
   selected = w->selected_count > 0 ? w->selected_ids[0] : -1;
   if (view->selected_id != selected || view->player != w->active_player) {
-    view->page = view->cursor = 0;
+    view->page = view->cursor = view->confirm = 0;
     view->selected_id = selected;
     view->player = w->active_player;
+  }
+  if (view->confirm) { /* 250940: destroy it, yes or no */
+    memset(out, 0, 2 * sizeof *out);
+    out[0].kind = PS2_LIVE_CMD_KILL_YES;
+    out[0].icon = 0x3B;
+    ps2_live_button_label(out[0].label, sizeof out[0].label, 4930);
+    out[1].kind = PS2_LIVE_CMD_KILL_NO;
+    ps2_live_button_label(out[1].label, sizeof out[1].label, 4911);
+    view->page = 0;
+    if (view->cursor < 0 || view->cursor > 1)
+      view->cursor = 1;
+    return view->total = 2;
+  }
+  if (view->gather) {
+    memset(out, 0, 2 * sizeof *out);
+    out[0].kind = PS2_LIVE_CMD_GATHER_OFF;
+    out[0].icon = 0x2E;
+    ps2_live_button_label(out[0].label, sizeof out[0].label, 4949);
+    out[1].kind = PS2_LIVE_CMD_GATHER_CANCEL;
+    ps2_live_button_label(out[1].label, sizeof out[1].label, 4911);
+    view->page = 0;
+    if (view->cursor < 0 || view->cursor > 1)
+      view->cursor = 1;
+    return view->total = 2;
   }
   if (view->page < 0)
     view->page = 0;
@@ -3504,6 +4674,84 @@ int dc_live_commands_hit(const dc_live_commands_t *view, int icons, int x, int y
   return -1;
 }
 
+int dc_live_play_order_target(ps2_live_world_t *w, int mode, ps2_object_t *target,
+                              float x, float y) {
+  int result;
+  if (mode == DC_LIVE_TARGET_GARRISON)
+    result = target != NULL ? ps2_live_world_garrison(w, target) : 0;
+  else if (mode == DC_LIVE_TARGET_UNLOAD)
+    result = ps2_live_world_unload_selected(w, x, y);
+  else if (mode == DC_LIVE_TARGET_PATROL)
+    result = ps2_live_world_patrol_selected(w, x, y);
+  else if (mode == DC_LIVE_TARGET_GROUND)
+    result = ps2_live_world_attack_ground(w, x, y);
+  else if (mode == DC_LIVE_TARGET_GUARD)
+    result = ps2_live_world_guard_selected(w, target);
+  else if (mode == DC_LIVE_TARGET_FOLLOW)
+    result = ps2_live_world_follow_selected(w, target);
+  else if (mode == DC_LIVE_TARGET_HEAL)
+    result = ps2_live_world_heal_selected(w, target);
+  else if (mode == DC_LIVE_TARGET_CONVERT)
+    result = ps2_live_world_convert_selected(w, target);
+  else if (mode == DC_LIVE_TARGET_GATHER)
+    result = ps2_live_world_gather_selected(w, target, x, y);
+  else if (mode == DC_LIVE_TARGET_SIGNAL)
+    result = ps2_live_world_send_signal(w, x, y);
+  else {
+    fprintf(stderr, "live play: invalid order target mode %d\n", mode);
+    return -1;
+  }
+  return result < 0 ? -1 : result > 0;
+}
+
+int dc_live_play_target_prompt(int mode) {
+  switch (mode) {
+  case DC_LIVE_TARGET_GARRISON: return 3092;
+  case DC_LIVE_TARGET_PATROL: return 0xC01;
+  case DC_LIVE_TARGET_GROUND: return 0xBE5;
+  case DC_LIVE_TARGET_GUARD: return 0xBFF;
+  case DC_LIVE_TARGET_FOLLOW: return 0xC00;
+  case DC_LIVE_TARGET_HEAL: return 0xBE3;
+  case DC_LIVE_TARGET_CONVERT: return 0xBE4;
+  case DC_LIVE_TARGET_GATHER: return 0xC0C;
+  case DC_LIVE_TARGET_SIGNAL: return 0xC19;
+  default: return 3053;
+  }
+}
+
+int dc_live_play_target_minimap(ps2_live_world_t *w, int mode, int x, int y) {
+  float wx, wy;
+  int inside;
+  if (mode != DC_LIVE_TARGET_GATHER && mode != DC_LIVE_TARGET_SIGNAL)
+    return 0;
+  if (w == NULL) {
+    fprintf(stderr, "live play: missing minimap target world\n");
+    return -1;
+  }
+  inside = dc_live_play_pick_minimap(&w->map_copy, x, y, &wx, &wy);
+  if (inside <= 0)
+    return inside;
+  if (mode == DC_LIVE_TARGET_GATHER) { /* the corner of the tile */
+    wx = floorf(wx);
+    wy = floorf(wy);
+  }
+  return dc_live_play_order_target(w, mode, NULL, wx, wy) < 0 ? -1 : 1;
+}
+
+int dc_live_commands_queue(ps2_live_world_t *w, dc_live_commands_t *view,
+                           int hit, int quantity) {
+  ps2_live_cmd_t commands[LP_MAX_CMDS];
+  int count = dc_live_commands_list(w, view, commands);
+  if (count < 0)
+    return -1;
+  view->notice = 0;
+  if (hit < 0 || hit >= count || commands[hit].kind != PS2_LIVE_CMD_TRAIN)
+    return 0;
+  view->cursor = hit;
+  return ps2_live_world_train_units(w, ps2_func_332E60(&w->registry, w->selected_ids[0]),
+                                    commands[hit].master_id, quantity, &view->notice);
+}
+
 int dc_live_commands_activate(ps2_live_world_t *w, dc_live_commands_t *view,
                               int hit, int16_t *build_master_id) {
   ps2_live_cmd_t commands[LP_MAX_CMDS];
@@ -3531,9 +4779,108 @@ int dc_live_commands_activate(ps2_live_world_t *w, dc_live_commands_t *view,
     *build_master_id = commands[hit].master_id;
     return 1;
   }
+  if (commands[hit].kind == PS2_LIVE_CMD_GARRISON ||
+      commands[hit].kind == PS2_LIVE_CMD_UNLOAD_SHIP ||
+      commands[hit].kind == PS2_LIVE_CMD_PATROL ||
+      commands[hit].kind == PS2_LIVE_CMD_GUARD ||
+      commands[hit].kind == PS2_LIVE_CMD_FOLLOW ||
+      commands[hit].kind == PS2_LIVE_CMD_HEAL ||
+      commands[hit].kind == PS2_LIVE_CMD_CONVERT ||
+      commands[hit].kind == PS2_LIVE_CMD_GATHER ||
+      commands[hit].kind == PS2_LIVE_CMD_ATTACK_GROUND) {
+    if (build_master_id == NULL) {
+      fprintf(stderr, "live play: missing order target output\n");
+      return -1;
+    }
+    *build_master_id =
+        commands[hit].kind == PS2_LIVE_CMD_GARRISON ? DC_LIVE_TARGET_GARRISON
+        : commands[hit].kind == PS2_LIVE_CMD_PATROL ? DC_LIVE_TARGET_PATROL
+        : commands[hit].kind == PS2_LIVE_CMD_GUARD ? DC_LIVE_TARGET_GUARD
+        : commands[hit].kind == PS2_LIVE_CMD_FOLLOW ? DC_LIVE_TARGET_FOLLOW
+        : commands[hit].kind == PS2_LIVE_CMD_HEAL ? DC_LIVE_TARGET_HEAL
+        : commands[hit].kind == PS2_LIVE_CMD_CONVERT ? DC_LIVE_TARGET_CONVERT
+        : commands[hit].kind == PS2_LIVE_CMD_GATHER ? DC_LIVE_TARGET_GATHER
+        : commands[hit].kind == PS2_LIVE_CMD_ATTACK_GROUND ? DC_LIVE_TARGET_GROUND
+                                                           : DC_LIVE_TARGET_UNLOAD;
+    if (commands[hit].kind == PS2_LIVE_CMD_GATHER) {
+      view->gather = view->cursor = 1; /* on "Cancel" */
+      view->page = 0;
+    }
+    return 1;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_GATHER_OFF ||
+      commands[hit].kind == PS2_LIVE_CMD_GATHER_CANCEL) {
+    if (build_master_id == NULL) {
+      fprintf(stderr, "live play: missing order target output\n");
+      return -1;
+    }
+    *build_master_id = -1;
+    view->gather = view->cursor = 0;
+    result = commands[hit].kind == PS2_LIVE_CMD_GATHER_OFF ? ps2_live_world_gather_off(w) : 1;
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_DROP_RELIC) {
+    result = ps2_live_world_drop_relic(w);
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_KILL || commands[hit].kind == PS2_LIVE_CMD_KILL_NO) {
+    view->confirm = commands[hit].kind == PS2_LIVE_CMD_KILL;
+    view->page = 0;
+    view->cursor = view->confirm; /* on "Cancel" */
+    return 1;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_KILL_YES) {
+    view->confirm = view->cursor = 0;
+    result = ps2_live_world_kill_selected(w);
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_MARKET) {
+    const int buy = commands[hit].master_id >= 4;
+    result = ps2_live_world_market_trade(w, w->active_player, commands[hit].master_id & 3, buy);
+#ifdef _arch_dreamcast
+    (void)ps2_audio_play(result > 0 ? (buy ? 0x401E : 0x40C1) : 0x4028, 64, 127,
+                         dc_options_get()->sound_volume); /* 20BA60 */
+#endif
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_STANCE || commands[hit].kind == PS2_LIVE_CMD_STOP ||
+      commands[hit].kind == PS2_LIVE_CMD_FORMATION || commands[hit].kind == PS2_LIVE_CMD_PACK ||
+      commands[hit].kind == PS2_LIVE_CMD_UNPACK) {
+    result = commands[hit].kind == PS2_LIVE_CMD_STOP
+                 ? ps2_live_world_stop_selected(w)
+             : commands[hit].kind == PS2_LIVE_CMD_PACK || commands[hit].kind == PS2_LIVE_CMD_UNPACK
+                 ? ps2_live_world_pack_selected(w, commands[hit].kind == PS2_LIVE_CMD_PACK)
+             : commands[hit].kind == PS2_LIVE_CMD_FORMATION
+                 ? ps2_live_world_formation_selected(w, commands[hit].master_id)
+                 : ps2_live_world_stance_selected(w, commands[hit].master_id);
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_UNLOAD) {
+    result = ps2_live_world_unload_selected(w, -1.0f, -1.0f);
+    return result < 0 ? -1 : result > 0;
+  }
   building = ps2_func_332E60(&w->registry, w->selected_ids[0]);
+  if (commands[hit].kind == PS2_LIVE_CMD_GATE) {
+    result = ps2_live_world_toggle_gate(w, building);
+#ifdef _arch_dreamcast
+    if (result > 0) /* 2D0160 */
+      (void)ps2_audio_play(result == 2 ? 0x4070 : 0x4072, 64, 127,
+                           dc_options_get()->sound_volume);
+#endif
+    return result < 0 ? -1 : result > 0;
+  }
+  if (commands[hit].kind == PS2_LIVE_CMD_BELL) {
+    int audible;
+    result = ps2_live_world_ring_bell(w, &audible);
+#ifdef _arch_dreamcast
+    if (result > 0 && audible) /* 2E4640 and 2E4A90 */
+      (void)ps2_audio_play(result == 2 ? 0x40e0 : 0x40e1, 64, 127,
+                           dc_options_get()->sound_volume);
+#endif
+    return result < 0 ? -1 : result > 0;
+  }
   if (commands[hit].kind == PS2_LIVE_CMD_TRAIN)
-    result = ps2_live_world_train_unit(w, building, commands[hit].master_id);
+    result = dc_live_commands_queue(w, view, hit, 1);
   else if (commands[hit].kind == PS2_LIVE_CMD_TECH)
     result = ps2_live_world_research_tech(w, building, commands[hit].master_id);
   else {
@@ -3549,7 +4896,7 @@ int dc_live_commands_activate(ps2_live_world_t *w, dc_live_commands_t *view,
 static const char *lp_command_name(const ps2_live_world_t *w,
                                    const ps2_live_cmd_t *c) {
   const ps2_object_master_t *m = NULL;
-  if (c->kind == PS2_LIVE_CMD_TECH)
+  if (c->kind == PS2_LIVE_CMD_TECH || c->kind >= PS2_LIVE_CMD_GARRISON)
     return c->label;
   if (c->master_id >= 0 && c->master_id < PS2_OBJECT_MASTER_LIMIT)
     m = w->players[w->active_player].master[c->master_id];
@@ -3613,12 +4960,58 @@ typedef struct {
   int pressed_cell;
 } lp_panel_t;
 
+static void lp_panel_note(const lp_panel_t *p, int x, int y, int w, int h,
+                          int text) {
+  lp_cache_t *c = p->cache;
+  if (text <= 0 ||
+      c->panel_helps >= (int)(sizeof c->panel_help / sizeof c->panel_help[0]))
+    return;
+  c->panel_help[c->panel_helps].x = (int16_t)(p->px + x);
+  c->panel_help[c->panel_helps].y = (int16_t)(p->py + y);
+  c->panel_help[c->panel_helps].w = (int16_t)w;
+  c->panel_help[c->panel_helps].h = (int16_t)h;
+  c->panel_help[c->panel_helps++].text = (uint16_t)text;
+}
+
 static void lp_panel_text(const lp_panel_t *p, int font, int x, int y, int w,
                           int h, const char *text, int align, uint32_t color) {
   ps2_surface_t surf = {p->fb, p->stride, p->fb_w, p->fb_h};
   ps2_ui_draw_native_text_box(&surf, font, x, y, w,
                               h > 0 ? h : ps2_ui_font_height(font), text,
                               align, color);
+}
+
+/* The name of what is chosen. The original leaves it 0x100, past the end of the
+ * narrow panel and onto the minimap; a long one takes two lines of the small
+ * font over the portrait instead. */
+static void lp_panel_name(const lp_panel_t *p, int w, const char *name) {
+  char first[96];
+  size_t n = 0, next;
+  if (ps2_ui_text_width(1, name) <= w) {
+    lp_panel_text(p, 1, p->px + 8, p->py + 4, w, 0, name, PS2_ALIGN_LEFT, 0);
+    return;
+  }
+  for (;;) { /* the words that fit in the first line */
+    next = n + strspn(name + n, " ");
+    next += strcspn(name + next, " ");
+    if (next == n || next >= sizeof first - 1)
+      break;
+    memcpy(first, name, next);
+    first[next] = '\0';
+    if (ps2_ui_text_width(5, first) > w)
+      break;
+    n = next;
+  }
+  if (ps2_ui_text_width(5, name + n + strspn(name + n, " ")) > w)
+    n = ps2_ui_split_text(5, w, name); /* the rest is too long: split a word */
+  if (n > sizeof first - 2)
+    n = sizeof first - 2;
+  memcpy(first, name, n);
+  first[n] = n > 0 && first[n - 1] != ' ' && name[n] != ' ' && name[n] != '\0' ? '-' : '\0';
+  first[n + 1] = '\0';
+  lp_panel_text(p, 5, p->px + 8, p->py + 1, w, 0, first, PS2_ALIGN_LEFT, 0);
+  lp_panel_text(p, 5, p->px + 8, p->py + 13, w, 0, name + n + strspn(name + n, " "),
+                PS2_ALIGN_LEFT, 0);
 }
 
 /* 2EEDE0 cell: 0xC63F frame 0x24 at -(0x2B-size) clipped to the cell, again
@@ -3811,11 +5204,41 @@ static void lp_fmt_plus(char *out, size_t size, int a, int b) {
 
 /* vt+0x104 stat row: 0xC62B icon at (+0xB, +0x3F + 0x14 row), black font 5
  * text at (+0x32, +0x40 + 0x14 row); only three rows fit. */
+/* Which help each picture of the rows has (2EF440); the resources are those
+ * a villager carries, a ship or a cart brings, or a mine still holds. */
+static int lp_panel_row_help(const lp_panel_t *p, int icon) {
+  static const uint8_t held[4] = {33, 35, 32, 34}, in_place[4] = {37, 39, 36, 38};
+  const ps2_object_t *o = ps2_func_332E60(&p->w->registry, p->w->selected_ids[0]);
+  int kind;
+  if (o == NULL || o->master == NULL)
+    return 0;
+  kind = o->master->f77;
+  switch (icon) {
+  case 4: return 42028;
+  case 6: return 42026;
+  case 7: return ps2_live_world_is_mobile(o) ? 42024 : 42041;
+  case 8: return 42025;
+  case 9: return 42027;
+  default: break;
+  }
+  if (icon < 0 || icon > 3)
+    return 0;
+  if (kind == 9)
+    return 42029;
+  if (kind == 5)
+    return 42030;
+  if (!ps2_live_world_is_mobile(o) &&
+      (o->master->id == 0x2D || o->master->id == 0x54))
+    return 42040;
+  return 42000 + (kind == 3 || kind == 4 ? held[icon] : in_place[icon]);
+}
+
 static void lp_panel_row(const lp_panel_t *p, int row, int icon, int fmt,
                          int a, int b, int c, int d) {
   char text[64], tail[24];
   if (row < 0 || row >= 3 || icon < 0)
     return;
+  lp_panel_note(p, 8, 0x3F + row * 0x14, 0x64, 0x12, lp_panel_row_help(p, icon));
   lp_blit_clipped(p->cache, lp_aimg_get(p->cache, LP_SLP_STAT_ICONS, icon, 0),
                   p->fb, p->stride, p->fb_w, p->fb_h, p->px + 0xB,
                   p->py + 0x3F + row * 0x14, 0, 0, p->fb_w - 1, p->fb_h - 1);
@@ -3899,6 +5322,7 @@ static void lp_panel_queue_narrow(const lp_panel_t *p, const ps2_object_t *o,
   char text[32];
   if (lp_queue_slot(o, 0) == -1)
     return;
+  lp_panel_note(p, 0x82, 0x19, 0x2B, 0x37, 42138);
   if (qm != NULL)
     lp_panel_picture(p, 0x89, 0x19,
                      lp_aimg_get(p->cache, LP_SLP_UNIT_ICONS, qm->f44, team));
@@ -3937,6 +5361,7 @@ static void lp_panel_queue_wide(const lp_panel_t *p, const ps2_object_t *o,
   int crowded, blocked = o->f154 == 4 || o->f154 == 0x20;
   char label[96], name[96] = "", text[160];
   snprintf(label, sizeof label, "%s", ps2_ui_string(0x507C));
+  lp_panel_note(p, 0x89, 0x28, p->pw - 0x89, 0x58, 42138);
   if (slots + 1 <= (int)o->f158)
     spacing = (float)(slots - 1) * 41.0f / (float)((int)o->f158 - 2);
   crowded = spacing < 16.4f;
@@ -3994,6 +5419,8 @@ static void lp_panel_construction(const lp_panel_t *p, const ps2_object_t *o,
   const lp_img_t *icon = lp_aimg_get(p->cache, LP_SLP_COMMAND_ICONS,
                                      m->f77 == 2 ? 0x1E : 0x1F, 0);
   char text[160];
+  lp_panel_note(p, 0x82, p->narrow ? 0x19 : 0x28, p->narrow ? 0x2B : p->pw - 0x82,
+                0x30, 42139);
   if (p->narrow) {
     if (icon != NULL)
       lp_panel_picture(p, 0x89, 0x19, icon);
@@ -4083,7 +5510,7 @@ static void lp_panel_selection_grid(const lp_panel_t *p) {
     if (o == NULL || o->master == NULL)
       continue;
     icon = lp_object_icon(p->cache, o->master,
-                          team_base_for_player(lp_owner_index(w, o)), &d);
+                          team_base_for_player(lp_player_color(w, lp_owner_index(w, o))), &d);
     lp_panel_cell(p, x, y, 0x28, 0x28,
                   icon, d, k);
     lp_panel_hp_line(p, x, y, o);
@@ -4142,7 +5569,7 @@ static int lp_panel_garrison_grid(const lp_panel_t *p, const ps2_object_t *o,
     x = (int)((float)col * spacing + 137.0f);
     y = row * 0x2A + 4;
     icon = lp_object_icon(p->cache, c->master,
-                          team_base_for_player(lp_owner_index(w, c)), &d);
+                          team_base_for_player(lp_player_color(w, lp_owner_index(w, c))), &d);
     lp_panel_cell(p, x, y, 0x28, 0x28, icon, d, drawn);
     lp_panel_hp_line(p, x, y, c);
     if (col == 0) {
@@ -4165,7 +5592,7 @@ static void lp_panel_owner(const lp_panel_t *p, const ps2_object_t *o) {
   lp_panel_text(p, 1, p->px + 0xC1, p->py + 0x22, p->pw - 0xC1, 0,
                 ps2_ui_string(0x27F6u + (unsigned)lp_player_civ_of(w, owner)),
                 PS2_ALIGN_LEFT, 0);
-  lp_player_name(w, owner, text, sizeof text);
+  ps2_live_world_player_name(w, owner, text, sizeof text);
   lp_panel_text(p, 1, p->px + 0xC1, p->py + 0x36, p->pw - 0xC1, 0, text,
                 PS2_ALIGN_LEFT, 0);
   if (o->owner == me)
@@ -4255,7 +5682,7 @@ static void lp_panel_building_rows(const lp_panel_t *p, const ps2_object_t *o,
   const genie_unit_t *gd = m->genie_def;
   int own = o->owner == &w->players[w->active_player];
   int row = 0, id = m->id;
-  if (m->type == GENIE_UNIT_BUILDING) {
+  if (!ps2_live_world_is_mobile(o)) {
     if (own && !producing && o->state == 0)
       lp_panel_construction(
           p, o,
@@ -4322,18 +5749,19 @@ static int lp_draw_object_panel(const ps2_live_world_t *w, lp_cache_t *cache,
   const ps2_object_master_t *m = o->master;
   const ps2_object_player_t *me = &w->players[w->active_player];
   const int px = p.px, py = p.py;
-  uint8_t team = team_base_for_player(lp_owner_index(w, o));
+  uint8_t team = team_base_for_player(lp_player_color(w, lp_owner_index(w, o)));
   const lp_img_t *frame;
   int hp = (int)o->hitpoints, max = m->hitpoints;
   int producing = 0, pct = 0, garrison = 0, unbuilt, researching = 0;
   int16_t tech = -1;
   char text[32];
 
+  cache->panel_helps = 0;
   if (w->selected_count > 1) {
     lp_panel_selection_grid(&p);
     return 0;
   }
-  if (m->type == GENIE_UNIT_BUILDING && o->owner == me) {
+  if (!ps2_live_world_is_mobile(o) && o->owner == me) {
     if (o->f12C != NULL) {
       researching = ps2_live_world_research_progress(w, o, &tech, &pct);
       if (researching < 0) {
@@ -4359,6 +5787,8 @@ static int lp_draw_object_panel(const ps2_live_world_t *w, lp_cache_t *cache,
                        tech, command.icon);
       return -1;
     }
+    lp_panel_note(&p, 0x82, wide ? 0x28 : 0x19, wide ? p.pw - 0x82 : 0x2B, 0x30,
+                  42140);
     if (wide) {
       char label[128];
       lp_panel_cell(&p, 0x89, 0x2E, 0x28, 0x28, icon, 1, -1);
@@ -4394,6 +5824,7 @@ static int lp_draw_object_panel(const ps2_live_world_t *w, lp_cache_t *cache,
     lp_draw_cell(cache, im, fb, stride, fb_w, fb_h, px + 0xB + k,
                  py + 0x19 + k, 0x24, 0x24, 1);
   }
+  lp_panel_note(&p, 0xB, 0x17, 0x28, 0x28, 42020);
   frame = lp_aimg_get(cache, LP_SLP_PORTRAIT_FRAME, 0, 0);
   lp_blit_clipped(cache, frame, fb, stride, fb_w, fb_h, px + 9, py + 0x17, 0,
                   0, fb_w - 1, fb_h - 1);
@@ -4406,15 +5837,16 @@ static int lp_draw_object_panel(const ps2_live_world_t *w, lp_cache_t *cache,
                     2 + hp * 40 / max, 4, cache->lut[0xF1]);
   }
   if (garrison && wide)
-    lp_panel_text(&p, 1, px + 8, py + 4, 0x88 - (px + 8), 0x14,
-                  lp_unit_name(m->genie_def), PS2_ALIGN_LEFT, 0);
+    lp_panel_note(&p, 0x89, 4, p.pw - 0x89, producing ? 0x28 : 0x7C, 42028);
+  if (garrison && wide)
+    lp_panel_name(&p, 0x88 - (px + 8), lp_unit_name(m->genie_def));
   else
-    lp_panel_text(&p, 1, px + 8, py + 4, 0x100, 0, lp_unit_name(m->genie_def),
-                  PS2_ALIGN_LEFT, 0);
+    lp_panel_name(&p, p.pw - 16, lp_unit_name(m->genie_def));
   if (wide && o->owner != NULL && o->owner->number != 0 && !garrison &&
       !(o->owner == me && (producing || unbuilt)))
     lp_panel_owner(&p, o);
   if (hp > 0) {
+    lp_panel_note(&p, 0x36, 0x21, 0x37, 0x17, 42021);
     snprintf(text, sizeof text, "%d/%d", hp, (int)m->hitpoints);
     lp_panel_text(&p, 3, px + 0x32, py + 0x2A, 0x80, 0, text, PS2_ALIGN_LEFT,
                   0);
@@ -4462,26 +5894,52 @@ static void lp_alert_expire(lp_ui_state_t *ui, uint64_t now_ms) {
 #endif
 
 /* 2F5E10 at window (0x1B3, 0x0C): 0x1D square cells every 0x1E pixels.
- * Only the 252D40 attack picture (0xDBA6, the 2F57F0 slot +0x12C) has a
- * producer in the port; it is drawn with the tint player's colour. */
-static void render_alert_window(lp_cache_t *cache, const lp_ui_state_t *ui,
+ * The picture is a sheet, or -1 for the one of the notices (0xDBA6). */
+static void render_alert_window(const ps2_live_world_t *w, lp_cache_t *cache, const lp_ui_state_t *ui,
                                 uint16_t *fb, int stride, int fb_w, int fb_h) {
   int i;
   if (ui == NULL || ui->alert_count == 0)
     return;
   for (i = 0; i < 5; ++i) {
     const lp_img_t *im;
-    if (!ui->alert[i].used || ui->alert[i].picture != -1)
+    const int sheet = ui->alert[i].picture;
+    if (!ui->alert[i].used)
       continue;
-    im = lp_aimg_get(cache, LP_SLP_ALERTS, ui->alert[i].frame,
-                     ui->alert[i].player >= 0
-                         ? team_base_for_player(ui->alert[i].player)
+    im = lp_aimg_get(cache, sheet == -1 ? LP_SLP_ALERTS : sheet, ui->alert[i].frame,
+                     sheet == LP_SLP_RESEARCH_ICONS ? 0
+                     : ui->alert[i].player >= 0 || sheet == LP_SLP_BUILDING_ICONS
+                         ? team_base_for_player(lp_player_color(
+                               w, ui->alert[i].player >= 0 ? ui->alert[i].player
+                                                           : w->active_player))
                          : DRS_TEAM_BLUE);
     if (im != NULL)
       lp_blit_img(cache, im, fb, stride, fb_w, fb_h, 0, 0,
                   im->w < 0x1D ? im->w : 0x1D, im->h < 0x1D ? im->h : 0x1D,
                   LP_ALERT_X + i * 0x1E, LP_ALERT_Y);
   }
+}
+
+/* The picture of this button says L2; its letters get the grey of the button. */
+static void lp_cover_switch_letters(uint16_t *fb, int stride, int fb_w, int fb_h, int x, int y) {
+  for (int row = 11; row < 29; ++row)
+    for (int col = 4; col < 31; ++col) {
+      const int grey = 46 - (row + col - 15) / 2;
+      if ((row - 17) * (row - 17) + (col - 17) * (col - 17) <= 190)
+        fill_rect_565(fb, stride, fb_w, fb_h, x + col, y + row, 1, 1,
+                      rgb_to_565((uint8_t)grey, (uint8_t)grey, (uint8_t)grey));
+    }
+}
+
+/* 23FEA0: the colour of a player's texts; white for nobody's. */
+static uint16_t lp_player_text_color(const ps2_live_world_t *w, int player) {
+  static const uint8_t colors[8][3] = {
+      {0x6E, 0xA6, 0xEB}, {0xFF, 0x64, 0x64}, {0x83, 0xF5, 0x78}, {0xFF, 0xFF, 0x00},
+      {0x26, 0xE9, 0xAA}, {0xFF, 0x00, 0xFF}, {0xDF, 0xDF, 0xDF}, {0xFF, 0xB4, 0x15}};
+  const ps2_object_color_t *c = player > 0 && player < PS2_SCN_MAX_PLAYERS
+                                    ? w->players[player].color : NULL;
+  if (c == NULL || c->id < 1 || c->id > 8)
+    return 0xFFFFu;
+  return rgb_to_565(colors[c->id - 1][0], colors[c->id - 1][1], colors[c->id - 1][2]);
 }
 
 static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
@@ -4495,8 +5953,10 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
   const lp_img_t *top, *bottom, *panel;
   const int wide = ui != NULL && ui->panel_wide;
   dc_live_commands_t navigation = {0};
-  if (ui != NULL)
+  if (ui != NULL) {
     navigation = ui->commands;
+    navigation.gather = ui->build_master_id == DC_LIVE_TARGET_GATHER;
+  }
   /* Wide state: the command grid at -0xD3 + 0x17 is off screen. */
   int ncmds = wide ? 0 : dc_live_commands_list(w, &navigation, cmds);
   if (ncmds < 0) {
@@ -4534,19 +5994,24 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
   if (panel != NULL)
     lp_blit_img(cache, panel, fb, stride, fb_w, fb_h, 0, 0, panel->w, panel->h,
                 LP_MM_PANEL_X, LP_CLIP_BOTTOM);
+  cache->minimap_mode = ui != NULL ? ui->minimap_mode : 0;
   if (render_minimap(w, cache, cam_x, cam_y, fb, stride, fb_w, fb_h) < 0) {
     lp_render_error("minimap rendering failed\n");
     return -1;
   }
-  render_alert_window(cache, ui, fb, stride, fb_w, fb_h);
+  render_alert_window(w, cache, ui, fb, stride, fb_w, fb_h);
   for (i = 0; i < LP_HUD_BTN_COUNT; ++i) {
     const lp_img_t *b =
-        lp_hud_btn[i].id == LP_HB_SWITCH_PANEL
+        lp_hud_btn[i].id == LP_HB_MENU && ui != NULL && ui->menu_lit
+            ? lp_aimg_get(cache, LP_SLP_HUD_MENU_BTN, 2, 0)
+        : lp_hud_btn[i].id == LP_HB_SWITCH_PANEL
             ? lp_aimg_get(cache, LP_SLP_HUD_MM_BTNS, wide ? 0 : 2, 0)
             : lp_ximg_get(cache, LP_XIMG_HUD + i);
     if (b != NULL)
       lp_blit_img(cache, b, fb, stride, fb_w, fb_h, 0, 0, b->w, b->h,
                   lp_hud_btn[i].x, lp_hud_btn[i].y);
+    if (b != NULL && !DC_LABEL_PS2_L2 && lp_hud_btn[i].id == LP_HB_SWITCH_PANEL)
+      lp_cover_switch_letters(fb, stride, fb_w, fb_h, lp_hud_btn[i].x, lp_hud_btn[i].y);
   }
 
   for (i = 0; i < 5; ++i) {
@@ -4579,13 +6044,29 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                      shade);
   }
   /* 248740: current age (resource 6) as string 0x1069..0x106C in the label
-   * 0x113C at (0x1BC, 0x12) 0x80 x 0x14, colour 0xFFFFFF (2486xx). */
-  {
+   * 0x113C at (0x1BC, 0x12) 0x80 x 0x14, colour 0xFFFFFF (2486xx). The alert
+   * pictures take the same place: 252D40 hides it until 2441A0 sees them go. */
+  if (ui == NULL || ui->alert_count == 0) {
     int age = (int)pl->resources[6];
     if (age >= 0 && age <= 3)
       ps2_ui_draw_text_box(&surf, 1, 0x1BC, 0x12 + (0x14 - fh) / 2, 0x80, fh,
                            ps2_ui_string(0x1069u + (unsigned)age),
                            PS2_ALIGN_CENTER, 0, 0, fg, shade);
+  }
+
+  { /* 2F0360: years left, right-aligned 20 lines apart below the bar. */
+    ps2_live_clock_t clocks[PS2_LIVE_CLOCKS];
+    int count = ps2_live_world_clocks(w, clocks);
+    for (i = 0; i < count; ++i) {
+      snprintf(text, sizeof text,
+               ps2_ui_string(clocks[i].kind == PS2_LIVE_CLOCK_WONDER   ? 11301
+                             : clocks[i].kind == PS2_LIVE_CLOCK_RELICS ? 11302
+                                                                       : 11300),
+               clocks[i].years);
+      ps2_ui_draw_text_box(&surf, 1, 417, LP_CLIP_TOP + 1 + i * 20, 198, fh, text,
+                           PS2_ALIGN_RIGHT, 0, 0,
+                           lp_player_text_color(w, clocks[i].player), shade);
+    }
   }
 
   if (w->selected_count > 0)
@@ -4606,8 +6087,10 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                                        LP_CMD_BUTTON_FRAME + pressed, 0);
       const lp_img_t *ic = c->kind == PS2_LIVE_CMD_TECH
           ? lp_aimg_get(cache, LP_SLP_RESEARCH_ICONS, c->icon, 0)
+          : c->kind >= PS2_LIVE_CMD_GARRISON
+          ? lp_aimg_get(cache, LP_SLP_COMMAND_ICONS, c->icon, 0)
           : lp_icon_get(cache, lp_command_icon(w, c),
-                         team_base_for_player(w->active_player));
+                         team_base_for_player(lp_player_color(w, w->active_player)));
       if (bg == NULL || ic == NULL) {
         lp_render_error("native command artwork unavailable\n");
         return -1;
@@ -4619,6 +6102,11 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                       y + 0x25);
       lp_blit_clipped(cache, ic, fb, stride, fb_w, fb_h, x + d, y + d, x + d,
                       y + d, x + 0x25, y + (pressed ? 0x24 : 0x25));
+      if (c->kind == PS2_LIVE_CMD_MARKET) { /* gold: + got, - paid */
+        snprintf(name, sizeof name, "%c%d", c->master_id >= 4 ? '-' : '+', c->gold);
+        ps2_ui_draw_text_box(&surf, 1, x, y + ch - fh - 1, cw - 3, fh, name,
+                             PS2_ALIGN_RIGHT, 0, 0, fg, shade);
+      }
       continue;
     }
     snprintf(name, sizeof name, "%s", lp_command_name(w, c));
@@ -4664,17 +6152,22 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                          label_w, fh, text, PS2_ALIGN_CENTER, 0, 0, fg, shade);
   }
 
+  /* 1100: warnings (colour 0x25) and what a button waits for (0xF3), centred
+   * on the first line of the view. */
   if (ui != NULL && ui->warn_frames > 0) {
-    ps2_ui_draw_text_box(&surf, 1, LP_INFO_X, LP_INFO_Y, LP_INFO_W, LP_INFO_H,
-                         ps2_ui_string(3094), PS2_ALIGN_LEFT, 0, 1, fg, shade);
-  } else if (selected != NULL && selected->master != NULL &&
+    ps2_ui_draw_text_box(&surf, 1, 8, LP_CLIP_TOP + 1, fb_w - 16, fh,
+                         ps2_ui_string((unsigned)ui->warn_text), PS2_ALIGN_CENTER, 0, 0,
+                         cache->lut[0x25], shade);
+  } else if (ui != NULL && ui->build_master_id < -1) {
+    ps2_ui_draw_text_box(&surf, 1, 8, LP_CLIP_TOP + 1, fb_w - 16, fh,
+                         ps2_ui_string((unsigned)dc_live_play_target_prompt(ui->build_master_id)),
+                         PS2_ALIGN_CENTER, 0, 0, cache->lut[0xF3], shade);
+  }
+  if (selected != NULL && selected->master != NULL &&
              selected->master->genie_def != NULL) {
     if (lp_draw_object_panel(w, cache, selected, fb, stride, fb_w, fb_h, wide,
                              ui != NULL ? ui->panel_pressed : -1) < 0)
       return -1;
-  } else if (w->chat_text[0] != '\0') {
-    ps2_ui_draw_text_box(&surf, 1, LP_INFO_X, LP_INFO_Y, LP_INFO_W, LP_INFO_H,
-                         w->chat_text, PS2_ALIGN_LEFT, 0, 1, fg, shade);
   }
 
   if (ui != NULL && ui->drag_active) {
@@ -4688,7 +6181,9 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
 
   if (ui != NULL && ui->show_building_counts) {
     /* 207DB0/207DE0/207E40, formatted by the game update at 2444E0.
-     * 253A40 + 219040: single-player rect (24,0,250,24), font 0, top/left. */
+     * 253A40 + 219040: single-player rect (24,0,250,24) of the view of the
+     * world, font 0, top/left. 250 cuts it in every language but one digit
+     * short, so it gets the room there is. */
     int total = ps2_func_207DB0(pl);
     int towns = pl->counts_a.by_id[109], gates = pl->counts_a.by_class[39];
     const char *format = ps2_ui_string(0xDAC3);
@@ -4704,10 +6199,11 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
       lp_render_error("original building count label exceeds its buffer\n");
       return -1;
     }
-    if (fb_w > 24) {
-      ps2_surface_t label = {fb + 24, stride,
-          fb_w - 24 < 250 ? fb_w - 24 : 250, fb_h < 24 ? fb_h : 24};
-      ps2_ui_draw_native_text_box(&label, 0, 0, 0, 250, 24, counts,
+    if (fb_w > 24 && fb_h > LP_CLIP_TOP) {
+      ps2_surface_t label = {fb + LP_CLIP_TOP * stride + 24, stride,
+          fb_w - 24 < 400 ? fb_w - 24 : 400,
+          fb_h - LP_CLIP_TOP < 24 ? fb_h - LP_CLIP_TOP : 24};
+      ps2_ui_draw_native_text_box(&label, 0, 0, 0, 400, 24, counts,
                                   PS2_ALIGN_LEFT, 0xFFFFFFu);
     }
   }
@@ -4732,6 +6228,8 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
                         ui->menu.message_scroll);
   } else if (ui != NULL && ui->menu.dialog == DC_LIVE_DIALOG_OPTIONS) {
     render_config_dialog(cache, &ui->menu, fb, stride, fb_w, fb_h);
+  } else if (ui != NULL && ui->menu.dialog == DC_LIVE_DIALOG_SCREEN) {
+    render_screen_dialog(cache, &ui->menu, fb, stride, fb_w, fb_h);
   } else if (ui != NULL && ui->menu.dialog == DC_LIVE_DIALOG_MEMORY) {
     render_memory_dialog(cache, &ui->menu, fb, stride, fb_w, fb_h);
   } else if (ui != NULL && ui->menu.dialog == DC_LIVE_DIALOG_DIPLOMACY) {
@@ -4746,6 +6244,111 @@ static int render_hud_layer(const ps2_live_world_t *w, lp_cache_t *cache,
     render_objectives(cache, w, fb, stride, fb_w, fb_h);
   }
   return 0;
+}
+
+static int lp_hud_button_hit(int x, int y) {
+  int i;
+  for (i = 0; i < LP_HUD_BTN_COUNT; ++i) {
+    if (x >= lp_hud_btn[i].x && x < lp_hud_btn[i].x + lp_hud_btn[i].w &&
+        y >= lp_hud_btn[i].y && y < lp_hud_btn[i].y + lp_hud_btn[i].h)
+      return lp_hud_btn[i].id;
+  }
+  return -1;
+}
+
+static dc_live_help_item_t lp_help_text(unsigned brief, unsigned whole) {
+  dc_live_help_item_t item = {0};
+  item.key = brief != 0 ? 1u << 24 | brief : 0;
+  item.brief = brief;
+  item.whole = whole;
+  return item;
+}
+
+static dc_live_help_item_t lp_help_command(const ps2_live_cmd_t *command) {
+  dc_live_help_item_t item = {0};
+  item.key = 2u << 24 | (uint32_t)command->kind << 16 | (uint16_t)command->master_id;
+  item.command = *command;
+  return item;
+}
+
+/* 24B800: what is under the pointer that has help. */
+static dc_live_help_item_t lp_help_item(const ps2_live_world_t *w, const lp_cache_t *cache,
+                                        const lp_ui_state_t *ui,
+                                        const ps2_live_cmd_t *commands, int count) {
+  static const struct { int16_t x; uint16_t text; } stock[5] = { /* 2E8EE0 */
+      {12, 42202}, {92, 42201}, {172, 42203}, {252, 42204}, {326, 42205}};
+  const int x = ui->cur_x, y = ui->cur_y;
+  const int hud = lp_hud_button_hit(x, y);
+  float wx, wy;
+  int i;
+  if (ui->cmd_focus_visible && ui->commands.cursor < count &&
+      abs(x - ui->help_x) < 4 && abs(y - ui->help_y) < 4)
+    return lp_help_command(&commands[ui->commands.cursor]);
+  if (hud >= 0) {
+    for (i = 0; lp_hud_btn[i].id != hud; ++i)
+      ;
+    return lp_help_text((unsigned)lp_hud_btn[i].text,
+                        (unsigned)lp_hud_btn[i].text + (hud == LP_HB_MENU ? 800 : 1000));
+  }
+  if (y >= LP_CLIP_TOP && y < LP_CLIP_BOTTOM && ui->hover.text != 0)
+    return lp_help_text(ui->hover.text, 0);
+  if (y < LP_CLIP_TOP)
+    for (i = 0; i < 5; ++i)
+      if (x >= stock[i].x && x < stock[i].x + 74)
+        return lp_help_text(stock[i].text, stock[i].text + 1000u);
+  if (y >= LP_CLIP_BOTTOM) {
+    i = ui->panel_wide || count <= 0 ? -1
+        : dc_live_commands_hit(&ui->commands, lp_commands_use_icons(w, commands, count), x, y);
+    if (i >= 0 && i < count)
+      return lp_help_command(&commands[i]);
+    if (w->selected_count > 1 && (i = lp_panel_index_hit(w, ui->panel_wide, x, y)) >= 0) {
+      const ps2_object_t *o = ps2_func_332E60(&w->registry, w->selected_ids[i]);
+      dc_live_help_item_t item = lp_help_text(42122, 43122);
+      if (o != NULL && o->master != NULL && o->master->genie_def != NULL) {
+        item.key = 3u << 24 | (uint16_t)o->id;
+        item.name = lp_unit_name(o->master->genie_def);
+        return item;
+      }
+    }
+    for (i = 0; w->selected_count == 1 && i < cache->panel_helps; ++i)
+      if (x >= cache->panel_help[i].x && x < cache->panel_help[i].x + cache->panel_help[i].w &&
+          y >= cache->panel_help[i].y && y < cache->panel_help[i].y + cache->panel_help[i].h)
+        return lp_help_text(cache->panel_help[i].text, cache->panel_help[i].text + 1000u);
+    if (dc_live_play_pick_minimap(&w->map_copy, x, y, &wx, &wy) > 0)
+      return lp_help_text(42000, 43000);
+  }
+  if (ui->cmd_focus_visible && ui->commands.cursor < count)
+    return lp_help_command(&commands[ui->commands.cursor]);
+  return lp_help_text(0, 0);
+}
+
+/* The original pointer mode of what the next click is for. */
+static int lp_pointer_mode(int build_master_id) {
+  switch (build_master_id) {
+  case -1: return PS2_LIVE_POINTER_NORMAL;
+  case DC_LIVE_TARGET_GARRISON: return PS2_LIVE_POINTER_GARRISON;
+  case DC_LIVE_TARGET_UNLOAD: return PS2_LIVE_POINTER_UNLOAD;
+  case DC_LIVE_TARGET_PATROL: return PS2_LIVE_POINTER_PATROL;
+  case DC_LIVE_TARGET_GROUND: return PS2_LIVE_POINTER_GROUND;
+  case DC_LIVE_TARGET_GUARD: return PS2_LIVE_POINTER_GUARD;
+  case DC_LIVE_TARGET_FOLLOW: return PS2_LIVE_POINTER_FOLLOW;
+  case DC_LIVE_TARGET_HEAL: return PS2_LIVE_POINTER_HEAL;
+  case DC_LIVE_TARGET_CONVERT: return PS2_LIVE_POINTER_CONVERT;
+  case DC_LIVE_TARGET_GATHER: return PS2_LIVE_POINTER_GATHER;
+  case DC_LIVE_TARGET_SIGNAL: return PS2_LIVE_POINTER_SIGNAL;
+  default: return PS2_LIVE_POINTER_BUILD;
+  }
+}
+
+/* The counts change slowly: they are taken again each second. */
+static void lp_update_stats(const ps2_live_world_t *w, lp_ui_state_t *ui, uint64_t now_ms) {
+  if (!ui->show_stats ||
+      (ui->stats_ms != 0 && ui->stats_mode == ui->minimap_mode && now_ms - ui->stats_ms < 1000))
+    return;
+  ui->stats_ms = now_ms;
+  ui->stats_mode = ui->minimap_mode;
+  ui->stats_count = ps2_live_help_stats(w, ui->stats_mode, ui->stats);
+  ui->stats_width = dc_live_stats_width(ui->stats, ui->stats_count, ui->stats_mode);
 }
 
 static int compose_frame(const ps2_live_world_t *w, lp_cache_t *cache,
@@ -4788,8 +6391,33 @@ static int compose_frame(const ps2_live_world_t *w, lp_cache_t *cache,
     lp_render_error("HUD rendering failed\n");
     return -1;
   }
-  if (w->outcome == 0 && (ui == NULL || ui->menu.dialog == DC_LIVE_DIALOG_NONE))
-    render_instruction_slots(w, fb, stride, fb_w, fb_h);
+  if (w->outcome == 0 && (ui == NULL || ui->menu.dialog == DC_LIVE_DIALOG_NONE)) {
+    ps2_live_clock_t clocks[PS2_LIVE_CLOCKS];
+    ps2_surface_t surf = {fb, stride, fb_w, fb_h};
+    dc_live_help_view_t view = {0, LP_CLIP_TOP, fb_w, LP_CLIP_BOTTOM, 0};
+    const int stats = ui != NULL && ui->show_stats ? ui->stats_count : 0;
+    int width = LP_CHAT_W;
+    if (stats > 0) { /* the messages leave them their place */
+      uint16_t color[PS2_SCN_MAX_PLAYERS];
+      if (width > fb_w - 0x18 - ui->stats_width - 12 - LP_TEXT_X)
+        width = fb_w - 0x18 - ui->stats_width - 12 - LP_TEXT_X;
+      for (int p = 0; p < PS2_SCN_MAX_PLAYERS; ++p)
+        color[p] = lp_player_text_color(w, p);
+      view.top += ps2_live_world_clocks(w, clocks) * 20;
+      dc_live_stats_draw(ui->stats, stats, ui->stats_mode, &surf, &view, color);
+      view.top = LP_CLIP_TOP;
+    }
+    view.free_y = render_chat(w, fb, stride, fb_w, fb_h,
+                              render_instruction_slots(w, fb, stride, fb_w, fb_h, width),
+                              width, ui != NULL ? ui->review : 0);
+    if (ui != NULL && ui->help.shown) {
+      const lp_img_t *paper = ui->help.held
+          ? lp_img_get(cache, LP_IMG_HELP, LP_SLP_HELP, 0) : NULL;
+      dc_live_help_draw(&ui->help, w, &surf, &view, paper != NULL ? paper->px : NULL,
+                        paper != NULL ? paper->w : 1, paper != NULL ? paper->h : 1,
+                        cache->lut, stats > 0 ? ui->stats_width : 0);
+    }
+  }
   render_cursor(cache, ui, fb, stride, fb_w, fb_h);
   return 0;
 }
@@ -4830,6 +6458,7 @@ static int lp_render_host(const ps2_live_world_t *w, const char *data_path,
   if (menu != NULL) {
     ui.menu = *menu;
     ui.show_building_counts = menu->show_building_counts;
+    ui.minimap_mode = menu->minimap_mode;
   }
   for (int i = 0; i < alert_count && i < 5; ++i) {
     ui.alert[i].used = 1;
@@ -4839,6 +6468,14 @@ static int lp_render_host(const ps2_live_world_t *w, const char *data_path,
     ++ui.alert_count;
   }
   lp_cache_init(cache, data_path);
+  if (commands != NULL) {
+    ps2_live_cmd_t list[LP_MAX_CMDS];
+    const int count = dc_live_commands_list(w, &ui.commands, list);
+    if (ui.commands.cursor < count) {
+      ui.help.item = lp_help_command(&list[ui.commands.cursor]);
+      ui.help.shown = 1;
+    }
+  }
   if (compose_frame(w, cache, cam_x, cam_y, fb16, stride, fb_w, fb_h, &ui) < 0) {
     lp_cache_free(cache);
     free(cache);
@@ -4847,6 +6484,52 @@ static int lp_render_host(const ps2_live_world_t *w, const char *data_path,
   lp_cache_free(cache);
   free(cache);
   return 0;
+}
+
+int dc_live_play_render_view_host(const ps2_live_world_t *w, const char *data_path,
+                                  float cam_x, float cam_y, uint16_t *fb16, int fb_w,
+                                  int fb_h, int stride, const dc_live_view_host_t *view) {
+  ps2_live_cmd_t commands[LP_MAX_CMDS];
+  dc_live_help_item_t item;
+  lp_cache_t *cache;
+  lp_ui_state_t ui;
+  int count, rc = -1;
+  if (w == NULL || view == NULL || fb16 == NULL || fb_w <= 0 || fb_h <= 0 || stride < fb_w ||
+      (cache = calloc(1, sizeof *cache)) == NULL)
+    return -1;
+  memset(&ui, 0, sizeof ui);
+  ui.cmd_pressed = ui.panel_pressed = -1;
+  ui.cur_x = view->cursor_x;
+  ui.cur_y = view->cursor_y;
+  ui.build_master_id = (int16_t)(view->order != 0 ? view->order : -1);
+  ui.panel_wide = view->wide;
+  ui.minimap_mode = view->minimap_mode;
+  ui.show_stats = view->stats;
+  ui.review = view->review;
+  ui.menu_lit = view->menu_lit;
+  if (view->commands != NULL) {
+    ui.commands = *view->commands;
+    ui.cmd_focus_visible = 1;
+    ui.help_x = ui.cur_x;
+    ui.help_y = ui.cur_y;
+  }
+  ui.commands.gather = ui.build_master_id == DC_LIVE_TARGET_GATHER;
+  lp_cache_init(cache, data_path);
+  count = view->wide ? 0 : dc_live_commands_list(w, &ui.commands, commands);
+  lp_update_stats(w, &ui, 1);
+  /* The first time finds out what the panel shows. */
+  if (count >= 0 &&
+      ps2_live_help_hover(w, view->target, lp_pointer_mode(ui.build_master_id), &ui.hover) == 0 &&
+      compose_frame(w, cache, cam_x, cam_y, fb16, stride, fb_w, fb_h, &ui) == 0) {
+    ui.cur_kind = ui.hover.cursor;
+    item = lp_help_item(w, cache, &ui, commands, count);
+    dc_live_help_update(&ui.help, &item, ui.cur_x, ui.cur_y, view->whole, 1);
+    dc_live_help_update(&ui.help, &item, ui.cur_x, ui.cur_y, view->whole, 1000);
+    rc = compose_frame(w, cache, cam_x, cam_y, fb16, stride, fb_w, fb_h, &ui);
+  }
+  lp_cache_free(cache);
+  free(cache);
+  return rc;
 }
 
 int dc_live_play_render_menu_host(const ps2_live_world_t *w,
@@ -4903,6 +6586,65 @@ static void lp_slider_release(dc_live_menu_t *menu) {
   menu->slider_repeat = 0;
 }
 
+static const int8_t lp_tribute_resource[4] = {1, 0, 3, 2};
+
+static void lp_diplomacy_open(dc_live_menu_t *menu, const ps2_live_world_t *world) {
+  const int me = world->active_player;
+  const ps2_object_player_t *mine = &world->players[me];
+  memset(&menu->diplomacy, 0, sizeof menu->diplomacy);
+  menu->diplomacy.popup = -1;
+  menu->diplomacy.market = ps2_live_world_has_market(world, me);
+  menu->diplomacy.locked = world->session->lock_teams != 0;
+  menu->diplomacy.allied = world->session->world->player[me].fC58 != 0;
+  if (mine->resources != NULL && mine->resource_count > 46) {
+    menu->diplomacy.rate = mine->resources[46];
+    for (int k = 0; k < 4; ++k)
+      menu->diplomacy.have[k] = mine->resources[lp_tribute_resource[k]];
+  }
+  for (int i = 0; i < menu->player_count; ++i) {
+    const int player = menu->players[i];
+    menu->diplomacy.stance[i] = world->diplomacy[me][player];
+    menu->diplomacy.self[i] = player == me;
+    menu->diplomacy.playing[i] = world->players[player].fBA6 == 0;
+  }
+}
+
+/* 1DAC350: 100 more, or what is left after the fee. */
+static void lp_diplomacy_add(dc_live_menu_t *menu, int row, int column) {
+  const float rate = menu->diplomacy.rate > 0.0f ? menu->diplomacy.rate : 0.0f;
+  const float left = menu->diplomacy.have[column] - menu->diplomacy.spent[column];
+  float amount = 100.0f, cost = rate * 100.0f + 100.0f;
+  if (left < cost) {
+    amount = left / (rate + 1.0f);
+    cost = amount + amount * rate;
+  }
+  menu->diplomacy.tribute[row][column] += amount;
+  menu->diplomacy.spent[column] += cost;
+}
+
+int dc_live_menu_apply_diplomacy(const dc_live_menu_t *menu, ps2_live_world_t *world) {
+  static const int8_t order[4] = {2, 0, 1, 3}; /* gold, wood, food, stone */
+  const int me = world->active_player;
+  if (!menu->diplomacy.locked &&
+      ps2_live_world_set_allied_victory(world, me, menu->diplomacy.allied) < 0)
+    return -1;
+  for (int i = 0; i < menu->player_count; ++i) {
+    const int player = menu->players[i];
+    if (player == me)
+      continue;
+    if (!menu->diplomacy.locked &&
+        ps2_live_world_set_stance(world, me, player, menu->diplomacy.stance[i]) < 0)
+      return -1;
+    for (int k = 0; k < 4; ++k)
+      if (menu->diplomacy.tribute[i][order[k]] > 0.0f &&
+          ps2_live_world_tribute(world, me, player, lp_tribute_resource[order[k]],
+                                 menu->diplomacy.tribute[i][order[k]],
+                                 menu->diplomacy.rate) < 0)
+        return -1;
+  }
+  return 1;
+}
+
 void dc_live_menu_open(dc_live_menu_t *menu, const ps2_live_world_t *world,
                        const dc_options_t *options) {
   int player;
@@ -4914,6 +6656,7 @@ void dc_live_menu_open(dc_live_menu_t *menu, const ps2_live_world_t *world,
                    menu->player_count < 4; ++player)
     if (world->session->player_civ[player] != NULL)
       menu->players[menu->player_count++] = player;
+  lp_diplomacy_open(menu, world);
 }
 
 void dc_live_menu_open_grouping(dc_live_menu_t *menu,
@@ -4964,6 +6707,31 @@ void dc_live_menu_move(dc_live_menu_t *menu, int dx, int dy) {
       int start = (row / 5) * 5, n = row < 20 ? 5 : 3;
       menu->selected = start + (row - start + n + (dx > 0 ? 1 : -1)) % n;
     }
+  } else if (menu->dialog == DC_LIVE_DIALOG_SCREEN) {
+    static const int8_t next[7][4] = { /* up, down, left, right */
+        {5, 1, 0, 0}, {0, 3, 3, 4}, {3, 5, 3, 4}, {1, 2, 4, 4}, {1, 2, 3, 3}, {2, 0, 6, 6},
+        {2, 0, 5, 5}};
+    if (dx != 0 || dy != 0)
+      menu->selected = next[row][dy < 0 ? 0 : dy > 0 ? 1 : dx < 0 ? 2 : 3];
+  } else if (menu->dialog == DC_LIVE_DIALOG_DIPLOMACY) {
+    /* The nearest usable item that way, as the pad moves in the original. */
+    int x, y, w, h, best = -1, found = 0;
+    lp_diplomacy_rect(menu, row, &x, &y, &w, &h);
+    x += w / 2;
+    y += h / 2;
+    for (int i = 0; i < count; ++i) {
+      int bx, by, bw, bh, along, across, score;
+      if (i == row || !lp_diplomacy_item(menu, i))
+        continue;
+      lp_diplomacy_rect(menu, i, &bx, &by, &bw, &bh);
+      along = dx != 0 ? (bx + bw / 2 - x) * dx : (by + bh / 2 - y) * dy;
+      across = abs(dx != 0 ? by + bh / 2 - y : bx + bw / 2 - x);
+      score = along + across * (dx != 0 ? 20 : 1);
+      if (along > 0 && (dx == 0 || across < 13) && (best < 0 || score < best))
+        best = score, found = i;
+    }
+    if (best >= 0)
+      menu->selected = found;
   } else if (dy != 0 && count > 1)
     menu->selected = (row + count + (dy > 0 ? 1 : -1)) % count;
 }
@@ -4978,10 +6746,11 @@ void dc_live_menu_open_shortcuts(dc_live_menu_t *menu,
     menu->shortcut_enabled[row] =
         ps2_live_world_find_building(world, lp_shortcut_master[row], NULL) != NULL;
   menu->shortcut_enabled[14] = world->selected_count > 0;
-  menu->shortcut_enabled[18] = 1;
-  fprintf(stderr, "live play: shortcut handlers 15..17 and 19..22 remain unavailable "
-                  "(message review, statistics, signal, "
-                  "minimap modes)\n");
+  for (int row = 15; row < 19; ++row)
+    menu->shortcut_enabled[row] = 1;
+  menu->shortcut_enabled[19] = world->active_player > 0;
+  for (int row = 20; row < 23; ++row)
+    menu->shortcut_enabled[row] = 1;
 }
 
 int dc_live_menu_apply_shortcut(const dc_live_menu_t *menu,
@@ -5010,10 +6779,33 @@ static void lp_slider_step(dc_live_menu_t *menu, int row, int delta) {
   *value = next;
 }
 
+/* 331270: the time of the world is the real one by 1.5, 2 or 3 (+BCC). The
+ * port has always taken its normal speed as 1, so DC_LIVE_SPEED_NORMAL is 1
+ * and not 2, and slow and fast keep their proportion to it. */
+uint32_t dc_live_play_step_ms(uint32_t dt_ms, int speed, uint32_t *rest) {
+  static const uint32_t quarters[3] = {3, 4, 6};
+  const uint32_t total =
+      dt_ms * DC_LIVE_SPEED_NORMAL * quarters[speed - DC_GAME_SPEED_SLOW] + *rest;
+  *rest = total % 4;
+  return total / 4;
+}
+
+int dc_live_play_tap(int *waiting, int held, int pressed, int released, int used,
+                      int now) {
+  const int was = *waiting || pressed;
+  *waiting = was && held && !used && !now;
+  return was && !used && (now || released);
+}
+
 void dc_live_menu_adjust(dc_live_menu_t *menu, int delta) {
   if (menu->dialog != DC_LIVE_DIALOG_OPTIONS ||
       !lp_option_editable(menu->selected))
     return;
+  if (menu->selected == 7) { /* its list goes round, as the one of the sound */
+    if (delta != 0)
+      menu->options.game_speed = (menu->options.game_speed + 1 + (delta > 0 ? 1 : 2)) % 3 - 1;
+    return;
+  }
   if (menu->selected == 6) {
     if (delta != 0)
       menu->options.stereo = !menu->options.stereo;
@@ -5022,6 +6814,26 @@ void dc_live_menu_adjust(dc_live_menu_t *menu, int delta) {
   if (delta != 0)
     lp_slider_step(menu, menu->selected,
                    delta > 0 ? DC_OPTIONS_SLIDER_LINE : -DC_OPTIONS_SLIDER_LINE);
+}
+
+/* 1D9F860: one step of the picture for each press on an arrow. */
+static void lp_screen_step(dc_live_menu_t *menu) {
+  const int row = menu->selected, step = row == 1 || row == 3 ? -1 : 1;
+  int *value = row < 3 ? &menu->options.screen_y : &menu->options.screen_x;
+  if (row >= 1 && row <= 4 && abs(*value + step) <= DC_OPTIONS_SCREEN_LIMIT)
+    *value += step;
+}
+
+/* 1D9F6F0: and another one each 250 ms while it is held. */
+void dc_live_menu_hold(dc_live_menu_t *menu, int held, uint32_t now_ms) {
+  if (menu->dialog != DC_LIVE_DIALOG_SCREEN || !held)
+    menu->screen_hold_ms = 0;
+  else if (menu->screen_hold_ms == 0)
+    menu->screen_hold_ms = now_ms != 0 ? now_ms : 1;
+  else if (now_ms - menu->screen_hold_ms >= 250u) {
+    menu->screen_hold_ms = now_ms;
+    lp_screen_step(menu);
+  }
 }
 
 /* 1F6660 point tests against the 213B90/215E60 parts of a slider row. */
@@ -5170,7 +6982,20 @@ void dc_live_menu_back(dc_live_menu_t *menu) {
   case DC_LIVE_DIALOG_MESSAGES: row = LP_MENU_MESSAGE_LOG; break;
   case DC_LIVE_DIALOG_RESTART: row = LP_MENU_RESTART; break;
   case DC_LIVE_DIALOG_MEMORY: row = LP_MENU_MEMORY_CARD; break;
-  case DC_LIVE_DIALOG_DIPLOMACY: row = LP_MENU_DIPLOMACY; break;
+  case DC_LIVE_DIALOG_DIPLOMACY:
+    if (menu->diplomacy.popup >= 0) { /* only the list of stances */
+      menu->selected = menu->diplomacy.popup * 5;
+      menu->diplomacy.popup = -1;
+      return;
+    }
+    row = LP_MENU_DIPLOMACY;
+    break;
+  case DC_LIVE_DIALOG_SCREEN: /* 1D9F860 builds the options again */
+    menu->options.screen_x = menu->screen_x;
+    menu->options.screen_y = menu->screen_y;
+    menu->dialog = DC_LIVE_DIALOG_OPTIONS;
+    menu->selected = 2;
+    return;
   case DC_LIVE_DIALOG_OPTIONS:
     menu->options = menu->original_options;
     row = LP_MENU_OPTIONS;
@@ -5200,6 +7025,10 @@ int dc_live_menu_activate(dc_live_menu_t *menu) {
       menu->show_building_counts = !menu->show_building_counts;
       menu->dialog = DC_LIVE_DIALOG_NONE;
       return DC_LIVE_MENU_BUILDING_COUNTS;
+    }
+    else if (menu->selected >= 20 && menu->selected < 23) {
+      menu->minimap_mode = menu->selected - 20;
+      menu->dialog = DC_LIVE_DIALOG_NONE;
     }
     else if (!menu->shortcut_enabled[menu->selected])
       fprintf(stderr, "live play: shortcut %d is unavailable\n", menu->selected);
@@ -5232,15 +7061,13 @@ int dc_live_menu_activate(dc_live_menu_t *menu) {
     case 5: menu->dialog = DC_LIVE_DIALOG_OPTIONS; break;
     case 15:
       menu->dialog = DC_LIVE_DIALOG_DIPLOMACY;
-      fprintf(stderr, "live play: diplomacy commands/tribute not yet ported; "
-                      "showing original player data read-only\n");
-      break;
+      menu->selected = DC_LIVE_DIPLOMACY_OK;
+      memset(menu->diplomacy.tribute, 0, sizeof menu->diplomacy.tribute);
+      memset(menu->diplomacy.spent, 0, sizeof menu->diplomacy.spent);
+      return DC_LIVE_MENU_CONTINUE;
     case 19:
       menu->dialog = DC_LIVE_DIALOG_MEMORY;
-      menu->selected = 3;
-      fprintf(stderr, "live play: full game save/load/delete not yet ported; "
-                      "VMU campaign progress is a separate service\n");
-      return DC_LIVE_MENU_CONTINUE;
+      break;
     case 11:
       menu->dialog = DC_LIVE_DIALOG_RESTART;
       menu->selected = 1;
@@ -5265,6 +7092,19 @@ int dc_live_menu_activate(dc_live_menu_t *menu) {
     dc_live_menu_back(menu);
     break;
   case DC_LIVE_DIALOG_NONE: break;
+  case DC_LIVE_DIALOG_SCREEN:
+    if (menu->selected == 0)
+      menu->options.screen_x = menu->options.screen_y = 0;
+    else if (menu->selected < 5)
+      lp_screen_step(menu);
+    else {
+      if (menu->selected == 5) { /* kept even if the options are cancelled */
+        menu->screen_x = menu->original_options.screen_x = menu->options.screen_x;
+        menu->screen_y = menu->original_options.screen_y = menu->options.screen_y;
+      }
+      dc_live_menu_back(menu);
+    }
+    break;
   case DC_LIVE_DIALOG_OPTIONS:
     if (menu->selected == 10) {
       menu->original_options = menu->options;
@@ -5273,17 +7113,51 @@ int dc_live_menu_activate(dc_live_menu_t *menu) {
     }
     if (menu->selected == 11)
       dc_live_menu_back(menu);
-    else if (lp_option_editable(menu->selected))
+    else if (menu->selected == 0)
+      return DC_LIVE_MENU_INSTRUCTIONS;
+    else if (menu->selected == 2) {
+      menu->screen_x = menu->options.screen_x;
+      menu->screen_y = menu->options.screen_y;
+      menu->screen_hold_ms = 0;
+      menu->dialog = DC_LIVE_DIALOG_SCREEN;
+      menu->selected = 0;
+    } else if (lp_option_editable(menu->selected))
       dc_live_menu_adjust(menu, 1);
     else
       fprintf(stderr, "live play: original configuration control %d "
                       "is not yet ported\n", lp_config_labels[menu->selected]);
     break;
-  case DC_LIVE_DIALOG_MEMORY:
-    if (menu->selected == 3)
+  case DC_LIVE_DIALOG_DIPLOMACY: {
+    const int item = menu->selected;
+    static const uint8_t stances[3] = {3, 1, 0};
+    if (!lp_diplomacy_item(menu, item))
+      break;
+    if (item >= DC_LIVE_DIPLOMACY_LIST) {
+      menu->diplomacy.stance[menu->diplomacy.popup] = stances[item - DC_LIVE_DIPLOMACY_LIST];
       dc_live_menu_back(menu);
-    else
-      fprintf(stderr, "live play: full game save/load/delete unavailable\n");
+    } else if (item == DC_LIVE_DIPLOMACY_CANCEL)
+      dc_live_menu_back(menu);
+    else if (item == DC_LIVE_DIPLOMACY_OK) {
+      menu->dialog = DC_LIVE_DIALOG_NONE;
+      return DC_LIVE_MENU_DIPLOMACY;
+    } else if (item == DC_LIVE_DIPLOMACY_CLEAR) {
+      memset(menu->diplomacy.tribute, 0, sizeof menu->diplomacy.tribute);
+      memset(menu->diplomacy.spent, 0, sizeof menu->diplomacy.spent);
+    } else if (item == DC_LIVE_DIPLOMACY_ALLIED)
+      menu->diplomacy.allied = !menu->diplomacy.allied;
+    else if (item % 5 == 0) {
+      menu->diplomacy.popup = item / 5;
+      menu->selected = DC_LIVE_DIPLOMACY_LIST +
+          (menu->diplomacy.stance[item / 5] == 0 ? 2 :
+           menu->diplomacy.stance[item / 5] == 1 ? 1 : 0);
+    } else
+      lp_diplomacy_add(menu, item / 5, item % 5 - 1);
+    break;
+  }
+  case DC_LIVE_DIALOG_MEMORY:
+    if (menu->selected < 3)
+      return DC_LIVE_MENU_SAVE_GAME + menu->selected;
+    dc_live_menu_back(menu);
     break;
   default: dc_live_menu_back(menu); break;
   }
@@ -5291,6 +7165,14 @@ int dc_live_menu_activate(dc_live_menu_t *menu) {
 }
 
 #ifdef _arch_dreamcast
+/* The texture has the power of two width, the frame only the visible one. */
+static void lp_upload_frame(const uint16_t *fb, pvr_ptr_t texture) {
+  for (unsigned y = 0; y < DC_LIVE_SCREEN_H; ++y)
+    pvr_txr_load(fb + y * DC_LIVE_SCREEN_W,
+                 (uint16_t *)texture + y * DC_LIVE_TEX_W,
+                 DC_LIVE_SCREEN_W * sizeof *fb);
+}
+
 /* Start of the scenario load; logs the first composed frame once. */
 static uint64_t lp_load_t0;
                           static void pvr_emit_screen(pvr_poly_hdr_t * hdr) {
@@ -5353,18 +7235,6 @@ static uint64_t lp_load_t0;
                                                ps2_ui_string(1103),
                                                rgb_to_565(255, 255, 255),
                                                rgb_to_565(0, 0, 0));
-                          }
-
-                          static int lp_hud_button_hit(int x, int y) {
-                            int i;
-                            for (i = 0; i < LP_HUD_BTN_COUNT; ++i) {
-                              if (x >= lp_hud_btn[i].x &&
-                                  x < lp_hud_btn[i].x + lp_hud_btn[i].w &&
-                                  y >= lp_hud_btn[i].y &&
-                                  y < lp_hud_btn[i].y + lp_hud_btn[i].h)
-                                return lp_hud_btn[i].id;
-                            }
-                            return -1;
                           }
 
 #endif
@@ -5450,6 +7320,11 @@ int dc_live_menu_error_input(dc_live_menu_t *menu, int confirm_held,
 }
 
 #ifdef _arch_dreamcast
+/* 32E6B0: the mark where an order to the ground was given; one at a time. */
+static int lp_mark_order(ps2_live_world_t *w, float x, float y) {
+  return ps2_live_world_emit_command_marker(w, 0xB91, 0, -1, x, y, 1);
+}
+
 static int lp_effect_clock(void *context, int32_t *timestamp) {
   uint32_t value = (uint32_t)timer_ms_gettime64();
   (void)context;
@@ -5483,16 +7358,388 @@ static void *lp_music_worker(void *arg) {
   }
   return NULL;
 }
+
+/* ------------------------------------------------------------------------
+ * Saved games (33DAF0 and 341040). The two backgrounds stay in video memory,
+ * because during a game there is no room for them in main memory.
+ * ------------------------------------------------------------------------ */
+
+enum { LP_SLP_SAVES = 56110, LP_SLP_SAVES_LIST = 56258, LP_SLP_SAVES_PANEL = 56100 };
+
+typedef struct {
+  lp_cache_t *cache;
+  uint16_t *fb;
+  uint32_t *screen, *panel; /* video memory, 32 bit access */
+  int panel_w, panel_h;
+} lp_saves_art_t;
+
+/* Draws a frame of a kind 1 SLP over fb, a few rows at a time. */
+static int lp_saves_picture(lp_cache_t *c, const uint16_t *lut, int32_t slp, unsigned frame,
+                            uint16_t *fb, int left, int top, int *width, int *height) {
+  uint8_t record[16], *rows = NULL;
+  uint32_t off = 0, sz = 0, pixels;
+  int w, h, stride, rc = -1;
+  enum { ROWS = 16 };
+  if (!c->ar_ready || !c->pal_ready ||
+      drs_find(&c->ar1, "slp", slp, &off, &sz) != 0 || sz < 8u + 16u * (frame + 1u) ||
+      drs_read_at(c->fa, off + 8u + 16u * frame, record, sizeof record) != 0)
+    return -1;
+  pixels = rd_le32(record);
+  w = rd_le16(record + 8);
+  h = rd_le16(record + 10);
+  stride = (w + 7) & ~7;
+  if (w <= 0 || h <= 0 || left + w > DC_LIVE_SCREEN_W || top + h > DC_LIVE_SCREEN_H ||
+      (uint64_t)pixels + (uint64_t)stride * (uint64_t)h > sz ||
+      (rows = malloc((size_t)stride * ROWS)) == NULL)
+    return -1;
+  for (int y = 0; y < h; y += ROWS) {
+    int count = h - y < ROWS ? h - y : ROWS;
+    if (drs_read_at(c->fa, off + pixels + (uint32_t)(y * stride), rows,
+                    (size_t)(count * stride)) != 0)
+      goto done;
+    for (int k = 0; k < count; ++k) {
+      uint16_t *out = fb + (top + y + k) * DC_LIVE_SCREEN_W + left;
+      for (int x = 0; x < w; ++x)
+        if (rows[k * stride + x] != 255u)
+          out[x] = lut[rows[k * stride + x]];
+    }
+  }
+  if (width != NULL)
+    *width = w;
+  if (height != NULL)
+    *height = h;
+  rc = 0;
+done:
+  free(rows);
+  return rc;
+}
+
+static void lp_saves_copy(uint32_t *vram, uint16_t *fb, int left, int top, int w, int h,
+                          int store) {
+  for (int y = 0; y < h; ++y) {
+    uint32_t *row = (uint32_t *)(void *)(fb + (top + y) * DC_LIVE_SCREEN_W + left);
+    for (int x = 0; x < w / 2; ++x, ++vram)
+      if (store)
+        *vram = row[x];
+      else
+        row[x] = *vram;
+  }
+}
+
+/* The panel goes at 157,129; one pixel to the left keeps 32 bit copies. */
+static int lp_saves_load_art(lp_saves_art_t *art) {
+  memset(art->fb, 0, (size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H * sizeof *art->fb);
+  art->screen = pvr_mem_malloc((size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H * 2u);
+  if (art->screen == NULL ||
+      lp_saves_picture(art->cache, art->cache->lut, LP_SLP_SAVES, 0, art->fb, 0, 0, NULL, NULL) < 0 ||
+      lp_saves_picture(art->cache, art->cache->lut, LP_SLP_SAVES_LIST, 1, art->fb, 57, 79,
+                       NULL, NULL) < 0)
+    return -1;
+  lp_saves_copy(art->screen, art->fb, 0, 0, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, 1);
+  if (lp_saves_picture(art->cache, art->cache->lut, LP_SLP_SAVES_PANEL, 0, art->fb, 157, 129,
+                       &art->panel_w, &art->panel_h) < 0)
+    return -1;
+  art->panel_w = (art->panel_w + 2) & ~1;
+  art->panel = pvr_mem_malloc((size_t)art->panel_w * (size_t)art->panel_h * 2u);
+  if (art->panel == NULL ||
+      lp_img_get(art->cache, LP_IMG_BUTTON, LP_SLP_BUTTON, 0) == NULL)
+    return -1;
+  lp_saves_copy(art->panel, art->fb, 156, 129, art->panel_w, art->panel_h, 1);
+  return 0;
+}
+
+static int lp_saves_screen(void *context) {
+  lp_saves_art_t *art = context;
+  lp_saves_copy(art->screen, art->fb, 0, 0, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, 0);
+  return 0;
+}
+
+static int lp_saves_panel(void *context) {
+  lp_saves_art_t *art = context;
+  lp_saves_copy(art->panel, art->fb, 156, 129, art->panel_w, art->panel_h, 0);
+  return 0;
+}
+
+static int lp_saves_button(void *context, int x, int y, int w, int h, unsigned label,
+                           int focused) {
+  lp_saves_art_t *art = context;
+  lp_draw_button(art->cache, art->fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, x, y,
+                 w, h, ps2_ui_string(label), focused);
+  return 0;
+}
+
+/* What the pad and the mouse did on a whole screen since the last call. */
+typedef struct {
+  uint64_t last;
+  float rest_x, rest_y;
+  int moved, click, direction, accept, back; /* direction 0..3: up, down, left, right */
+} lp_screen_input_t;
+
+static void lp_screen_input(lp_screen_input_t *in, lp_ui_state_t *ui, uint32_t *prev_buttons) {
+  maple_device_t *controller = lp_controller_device();
+  cont_state_t *pad = controller != NULL ? maple_dev_status(controller) : NULL;
+  const dc_display_viewport_t viewport = dc_display_viewport();
+  const uint32_t held = pad != NULL ? pad->buttons : 0, pressed = held & ~*prev_buttons;
+  uint32_t mouse_held = 0, mouse_pressed = 0, mouse_released = 0;
+  uint64_t now = timer_ms_gettime64();
+  const float dt = (float)(now - in->last > 100u ? 100u : now - in->last) / 1000.0f;
+  const int old_x = ui->cur_x, old_y = ui->cur_y;
+  int mdx, mdy;
+  in->last = now;
+  *prev_buttons = held;
+  if (pad != NULL) {
+    in->rest_x += abs(pad->joyx) > 16 ? (float)pad->joyx * 3.3f * dt : 0.0f;
+    in->rest_y += abs(pad->joyy) > 16 ? (float)pad->joyy * 3.3f * dt : 0.0f;
+  }
+  if (mouse_read_edges(&mdx, &mdy, &mouse_held, &mouse_pressed, &mouse_released)) {
+    in->rest_x += (float)mdx * DC_LIVE_SCREEN_W / (float)viewport.width;
+    in->rest_y += (float)mdy * DC_LIVE_SCREEN_H / (float)viewport.height;
+  }
+  ui->cur_x += (int)in->rest_x;
+  ui->cur_y += (int)in->rest_y;
+  in->rest_x -= (float)(int)in->rest_x;
+  in->rest_y -= (float)(int)in->rest_y;
+  ui->cur_x = ui->cur_x < 4 ? 4 : ui->cur_x > DC_LIVE_SCREEN_W - 5 ? DC_LIVE_SCREEN_W - 5 : ui->cur_x;
+  ui->cur_y = ui->cur_y < 4 ? 4 : ui->cur_y > DC_LIVE_SCREEN_H - 5 ? DC_LIVE_SCREEN_H - 5 : ui->cur_y;
+  in->moved = ui->cur_x != old_x || ui->cur_y != old_y;
+  in->click = (mouse_released & MOUSE_LEFTBUTTON) != 0;
+  in->accept = (pressed & CONT_A) != 0;
+  in->back = (pressed & CONT_B) || (mouse_pressed & MOUSE_RIGHTBUTTON);
+  in->direction = -1;
+  if (pressed & CONT_DPAD_UP) in->direction = 0;
+  if (pressed & CONT_DPAD_DOWN) in->direction = 1;
+  if (pressed & CONT_DPAD_LEFT) in->direction = 2;
+  if (pressed & CONT_DPAD_RIGHT) in->direction = 3;
+}
+
+/* Runs the screen until the player leaves it; saves->result says how. -1 if
+ * it cannot be drawn. */
+static int lp_saves_run(dc_saves_t *saves, lp_cache_t *cache, lp_ui_state_t *ui, uint16_t *fb,
+                        pvr_ptr_t texture, pvr_poly_hdr_t *header, uint32_t *prev_buttons) {
+  lp_saves_art_t art = {.cache = cache, .fb = fb};
+  const dc_saves_draw_t draw = {&art, {fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H},
+                                lp_saves_screen, lp_saves_panel, lp_saves_button};
+  lp_screen_input_t in = {.last = timer_ms_gettime64()};
+  int dirty = 1, rc = lp_saves_load_art(&art);
+  ui->cur_kind = LP_CUR_ARROW;
+  while (rc == 0 && saves->result == DC_SAVES_OPEN) {
+    int hover;
+    lp_screen_input(&in, ui, prev_buttons);
+    hover = dc_saves_hit(saves, ui->cur_x, ui->cur_y);
+    dirty |= in.moved;
+    if ((in.moved || in.click) && hover >= 0)
+      saves->selected = hover;
+    dirty |= dc_saves_input(saves, in.direction, in.accept || (in.click && hover >= 0), in.back);
+    if (dirty && saves->result == DC_SAVES_OPEN) {
+      rc = dc_saves_draw(saves, &draw);
+      render_cursor(cache, ui, fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H);
+      lp_upload_frame(fb, texture);
+    }
+    dirty = 0;
+    pvr_emit_screen(header);
+    dirty |= dc_saves_update(saves, (uint32_t)timer_ms_gettime64());
+  }
+  if (rc < 0)
+    fprintf(stderr, "live play: the saved games screen cannot be drawn\n");
+  if (art.screen != NULL || art.panel != NULL)
+    pvr_wait_render_done();
+  if (art.screen != NULL)
+    pvr_mem_free(art.screen);
+  if (art.panel != NULL)
+    pvr_mem_free(art.panel);
+  return rc;
+}
+
+/* A page of the instructions: its background in video memory, and the picture
+ * of the mouse it shows, up to 62 KB. */
+typedef struct {
+  lp_cache_t *cache;
+  uint16_t *fb, lut[256];
+  uint32_t *vram;
+  uint8_t *picture;
+  uint32_t picture_size;
+  unsigned picture_slp;
+} lp_instr_art_t;
+
+/* The backgrounds of the .sin 55210, 55208, 55209 and 55211, and their colours. */
+static int lp_instr_load_page(lp_instr_art_t *art, dc_screen_t screen) {
+  const int parchment = screen == DC_SCREEN_INSTRUCTIONS || screen == DC_SCREEN_INSTR_MOUSE ||
+                        screen == DC_SCREEN_INSTR_PAD;
+  const int32_t slp = screen == DC_SCREEN_INSTRUCTIONS ? 56271
+                      : screen == DC_SCREEN_INSTR_MOUSE ? 56268
+                      : screen == DC_SCREEN_INSTR_PAD ? 56278 : 56272;
+  enum { PATCH_BYTES = DC_INSTR_PATCH_W * DC_INSTR_PATCH_H * 2 };
+  uint8_t rgb[256][3];
+  uint16_t *patch;
+  int rc;
+  if (drs_load_palette(art->cache->fa, &art->cache->ar1, parchment ? 55207 : 50500, rgb) != 0)
+    return -1;
+  for (int i = 0; i < 256; ++i)
+    art->lut[i] = rgb_to_565(rgb[i][0], rgb[i][1], rgb[i][2]);
+  memset(art->fb, 0, (size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H * sizeof *art->fb);
+  if (screen == DC_SCREEN_INSTR_MOUSE) { /* the piece of the other page over it */
+    if ((patch = malloc(PATCH_BYTES)) == NULL)
+      return -1;
+    rc = lp_saves_picture(art->cache, art->lut, DC_INSTR_PATCH_SLP, 0, art->fb, 0, 0, NULL, NULL);
+    for (int y = 0; y < DC_INSTR_PATCH_H; ++y)
+      memcpy(patch + y * DC_INSTR_PATCH_W,
+             art->fb + (DC_INSTR_PATCH_Y + y) * DC_LIVE_SCREEN_W + DC_INSTR_PATCH_X,
+             DC_INSTR_PATCH_W * 2);
+    if (rc == 0)
+      rc = lp_saves_picture(art->cache, art->lut, slp, 0, art->fb, 0, 0, NULL, NULL);
+    for (int y = 0; y < DC_INSTR_PATCH_H; ++y)
+      memcpy(art->fb + (DC_INSTR_PATCH_Y + y) * DC_LIVE_SCREEN_W + DC_INSTR_PATCH_X,
+             patch + y * DC_INSTR_PATCH_W, DC_INSTR_PATCH_W * 2);
+    free(patch);
+  } else
+    rc = lp_saves_picture(art->cache, art->lut, slp, 0, art->fb, 0, 0, NULL, NULL);
+  if (rc == 0)
+    lp_saves_copy(art->vram, art->fb, 0, 0, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, 1);
+  return rc;
+}
+
+static int lp_instr_picture(void *context, unsigned slp, int x, int y) {
+  lp_instr_art_t *art = context;
+  const uint8_t *r;
+  uint32_t at, size;
+  int w, h, stride;
+  if (art->picture == NULL || art->picture_slp != slp) {
+    free(art->picture);
+    art->picture = NULL;
+    if (drs_find(&art->cache->ar1, "slp", (int32_t)slp, &at, &size) != 0 || size < 24u)
+      return -1;
+    lp_make_room(art->cache, size, NULL, -1);
+    if (drs_read_blob(art->cache->fa, at, size, &art->picture) != 0) {
+      art->picture = NULL;
+      return -1;
+    }
+    art->picture_slp = slp;
+    art->picture_size = size;
+  }
+  r = art->picture + 8;
+  at = rd_le32(r);
+  w = rd_le16(r + 8);
+  h = rd_le16(r + 10);
+  stride = (w + 7) & ~7;
+  x -= (int16_t)rd_le16(r + 12);
+  y -= (int16_t)rd_le16(r + 14);
+  if ((uint64_t)at + (uint64_t)stride * (uint64_t)h > art->picture_size)
+    return -1;
+  for (int k = 0; k < h; ++k)
+    for (int i = 0; i < w; ++i) {
+      const uint8_t c = art->picture[at + (uint32_t)(k * stride + i)];
+      if (c != 255u && x + i >= 0 && x + i < DC_LIVE_SCREEN_W && y + k >= 0 &&
+          y + k < DC_LIVE_SCREEN_H)
+        art->fb[(y + k) * DC_LIVE_SCREEN_W + x + i] = art->lut[c];
+    }
+  return 0;
+}
+
+/* 1DA1350 opens 1DA4F40 over the game: the pages of the main menu, until the
+ * player goes back to the options. */
+static void lp_instructions_run(lp_cache_t *cache, lp_ui_state_t *ui, uint16_t *fb,
+                                pvr_ptr_t texture, pvr_poly_hdr_t *header,
+                                uint32_t *prev_buttons, int audio) {
+  static const uint8_t parchment[6] = {122, 94, 73, 73, 72, 58},
+                       first[6] = {227, 181, 145, 57, 72, 56};
+  static const menu_direction_t directions[4] = {MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT};
+  lp_instr_art_t art = {.cache = cache, .fb = fb};
+  lp_screen_input_t in = {.last = timer_ms_gettime64()};
+  dc_screen_t screen = DC_SCREEN_INSTRUCTIONS, loaded = DC_SCREEN_COUNT;
+  int selected = 0, lit = -1, rc = 0;
+  lp_make_room(cache, 128u * 1024u, NULL, -1);
+  art.vram = pvr_mem_malloc((size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H * 2u);
+  if (art.vram == NULL)
+    rc = -1;
+  ui->cur_kind = LP_CUR_ARROW;
+  while (rc == 0 && dc_instructions_is_page(screen)) {
+    const int bright = ((timer_ms_gettime64() / 500u) & 1u) == 0;
+    const int before = selected;
+    int dirty = screen != loaded || bright != lit, hover, accept;
+    if (screen != loaded) {
+      rc = lp_instr_load_page(&art, screen);
+      loaded = screen;
+      in.last = timer_ms_gettime64();
+    }
+    lit = bright;
+    lp_screen_input(&in, ui, prev_buttons);
+    hover = ps2_menu_hit(screen, ui->cur_x, ui->cur_y);
+    if ((in.moved || in.click) && hover >= 0)
+      selected = hover;
+    if (in.direction >= 0)
+      selected = ps2_menu_move(screen, selected, directions[in.direction]);
+    accept = in.accept || (in.click && hover >= 0);
+    dirty |= in.moved || selected != before;
+    if (audio && (in.back || accept || in.direction >= 0))
+      (void)ps2_audio_play(0x40ff, 64, 127, dc_options_get()->sound_volume);
+    if (in.back)
+      selected = ps2_menu_back(&screen);
+    else if (accept) {
+      const dc_screen_t from = screen;
+      if (selected == ps2_menu_count(screen) - 1)
+        selected = ps2_menu_back(&screen); /* its Cancel is always the last */
+      else {
+        (void)ps2_menu_activate(&screen, selected, NULL);
+        if (screen != from)
+          selected = 0;
+      }
+    }
+    if (rc == 0 && dirty && screen == loaded) {
+      const uint8_t *bevel = screen == DC_SCREEN_INSTRUCTIONS ? first
+                             : screen <= DC_SCREEN_INSTR_PAD ? parchment : lp_bevel;
+      dc_instructions_draw_t draw = {
+          .context = &art,
+          .surface = {fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H},
+          .text = {0xFFFF, 0},
+          .focus = {rgb_to_565(255, 255, 0), 0},
+          .lit = lit,
+          .picture = lp_instr_picture};
+      for (int i = 0; i < 6; ++i)
+        draw.bevel[i] = art.lut[bevel[i]];
+      lp_saves_copy(art.vram, fb, 0, 0, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, 0);
+      dc_instructions_draw(&draw, screen, selected);
+      render_cursor(cache, ui, fb, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H);
+      lp_upload_frame(fb, texture);
+    }
+    pvr_emit_screen(header);
+  }
+  if (rc < 0)
+    fprintf(stderr, "live play: the instructions cannot be drawn\n");
+  free(art.picture);
+  if (art.vram != NULL) {
+    pvr_wait_render_done();
+    pvr_mem_free(art.vram);
+  }
+}
+
+/* The game being played, ready for the card or to come back to it. */
+static int lp_saves_encode(const ps2_live_world_t *world, lp_cache_t *cache,
+                           const dc_live_game_t *game, float cam_x, float cam_y,
+                           uint8_t **data, size_t *size) {
+  ps2_live_save_info_t info = game->info;
+  uint64_t start = timer_ms_gettime64();
+  lp_make_room(cache, 512u * 1024u, NULL, -1);
+  dc_saves_set_view(&info, cam_x, cam_y);
+  if (ps2_live_save_write(world, &info, data, size) < 0) {
+    fprintf(stderr, "live play: cannot save: %s\n", ps2_live_save_last_error());
+    return -1;
+  }
+  printf("live play: game of %lu bytes ready in %lu ms\n", (unsigned long)*size,
+         (unsigned long)(timer_ms_gettime64() - start));
+  return 0;
+}
 #endif
 
-int dc_live_play_run(const ps2_campaign_session_t *session,
-                     const char *data_path, const char *elf_path) {
+int dc_live_play_run(ps2_campaign_session_t *session, const char *data_path,
+                     const char *elf_path, dc_live_game_t *game) {
 #ifndef _arch_dreamcast
   (void)session;
   (void)data_path;
   (void)elf_path;
+  (void)game;
   return 0;
 #else
+  ps2_live_save_info_t loading;
   ps2_live_world_t *world = NULL;
   lp_cache_t *cache = NULL;
   uint16_t *fb16 = NULL;
@@ -5502,9 +7749,11 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
   lp_ui_state_t ui;
   float cam_x, cam_y;
   uint32_t prev_buttons = 0;
+  int y_tap = 0; /* Y went down and no click has used it yet */
   int prev_ltrigger = 0, prev_rtrigger = 0;
   int prev_cur_x = -1, prev_cur_y = -1;
   float joy_accum_x = 0.0f, joy_accum_y = 0.0f;
+  int mouse_rest_x = 0, mouse_rest_y = 0;
   int unit_cursor = 0;
   int pvr_ready = 0;
   int audio_open = 0;
@@ -5515,13 +7764,14 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
   const char *error = NULL;
   char error_message[384];
   uint64_t last_ms;
+  uint32_t speed_rest = 0;
 #ifdef AOE2DC_LIVE_AUTOTEST
   unsigned autotest_frames = 0;
   uint64_t autotest_start;
 #endif
 
   if (session == NULL || session->world == NULL || data_path == NULL ||
-      elf_path == NULL) {
+      elf_path == NULL || game == NULL) {
     snprintf(error_message, sizeof error_message, "invalid live scenario request");
     fprintf(stderr, "live play: %s\n", error_message);
     dc_live_play_show_error(error_message);
@@ -5548,10 +7798,30 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
   } else {
     fprintf(stderr, "live play: original DATA.CAT audio unavailable\n");
   }
-  world = ps2_live_world_create(session, elf_path);
+  if (game->load != NULL) {
+    if (ps2_live_save_peek(game->load, game->load_size, &loading) < 0) {
+      rc = DC_LIVE_LOAD_FAILED;
+      goto cleanup;
+    }
+    /* 119858 as when the game was started, for the same units and trees. */
+    ps2_func_119858(loading.start_random);
+  }
+  world = ps2_live_world_create_consuming(session, elf_path);
   if (world == NULL) {
     error = ps2_live_world_last_error();
+    if (game->load != NULL)
+      rc = DC_LIVE_LOAD_FAILED;
     goto cleanup;
+  }
+  if (game->load != NULL) {
+    uint64_t start = timer_ms_gettime64();
+    if (ps2_live_save_load(world, game->load, game->load_size) < 0) {
+      rc = DC_LIVE_LOAD_FAILED;
+      goto cleanup;
+    }
+    printf("live play: saved game loaded in %lu ms, %lu bytes, t=%lu ms\n",
+           (unsigned long)(timer_ms_gettime64() - start),
+           (unsigned long)game->load_size, (unsigned long)world->world_time_ms);
   }
   world->sound_view.disabled = !audio_open;
   world->effect_emission_view.clock = lp_effect_clock;
@@ -5566,12 +7836,19 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       music_started = 1;
   }
   cache = calloc(1, sizeof *cache);
-  fb16 = calloc((size_t)DC_LIVE_TEX_W * DC_LIVE_SCREEN_H, sizeof *fb16);
+  fb16 = calloc((size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H, sizeof *fb16);
   if (cache == NULL || fb16 == NULL) {
-    error = "out of memory (SLP cache / 1024x448 framebuffer)";
+    snprintf(error_message, sizeof error_message,
+             "out of memory (graphic cache and framebuffer: %lu bytes needed, "
+             "%lu free)",
+             (unsigned long)(sizeof *cache +
+                             (size_t)DC_LIVE_SCREEN_W * DC_LIVE_SCREEN_H * sizeof *fb16),
+             (unsigned long)ps2_memory_free_bytes());
+    error = error_message;
     goto cleanup;
   }
   lp_cache_init(cache, data_path);
+  ps2_memory_set_reclaim(lp_reclaim, cache);
 
   cam_x = session->world->player[1].view_x;
   cam_y = session->world->player[1].view_y;
@@ -5584,6 +7861,18 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       cam_x = (float)world->map_copy.width * 0.5f;
       cam_y = (float)world->map_copy.height * 0.5f;
     }
+  }
+
+  if (game->load != NULL) {
+    const dc_saves_view_t view = dc_saves_view(&loading);
+    if (view.camera_x >= 0.0f && view.camera_x < (float)world->map_copy.width &&
+        view.camera_y >= 0.0f && view.camera_y < (float)world->map_copy.height) {
+      cam_x = view.camera_x;
+      cam_y = view.camera_y;
+    }
+    free(game->load);
+    free(game->previous);
+    game->load = game->previous = NULL;
   }
 
   if (pvr_init_defaults() != 0) {
@@ -5617,6 +7906,14 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
 #ifdef AOE2DC_LIVE_AUTOTEST
   autotest_start = last_ms;
 #endif
+  if (game->load_failed) {
+    dc_saves_t saves;
+    game->load_failed = 0;
+    dc_saves_open_message(&saves, DC_SAVES_LOAD, dc_saves_vmu(), 50126);
+    (void)lp_saves_run(&saves, cache, &ui, fb16, texture, &header, &prev_buttons);
+    dc_saves_close(&saves);
+    last_ms = timer_ms_gettime64();
+  }
 
   for (;;) {
     maple_device_t *controller = lp_controller_device();
@@ -5673,8 +7970,14 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       if (mouse_read_edges(&mdx, &mdy, &mouse_held, &mouse_pressed,
                            &mouse_released)) {
         if (dc_display_get_aspect() == DC_ASPECT_16_9) {
-          mdx = mdx * DC_LIVE_SCREEN_W / dc_display_viewport().width;
-          mdy = mdy * DC_LIVE_SCREEN_H / 360;
+          /* Keep the fractions, or slow movement loses up to a fifth. */
+          dc_display_viewport_t viewport = dc_display_viewport();
+          mouse_rest_x += mdx * DC_LIVE_SCREEN_W;
+          mouse_rest_y += mdy * DC_LIVE_SCREEN_H;
+          mdx = mouse_rest_x / viewport.width;
+          mdy = mouse_rest_y / viewport.height;
+          mouse_rest_x -= mdx * viewport.width;
+          mouse_rest_y -= mdy * viewport.height;
         }
         ui.cur_x += mdx;
         ui.cur_y += mdy;
@@ -5774,12 +8077,20 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
         if (ui.menu.dialog != DC_LIVE_DIALOG_OPTIONS || !lp_option_slider(hover))
           activate = 1;
       }
+      dc_live_menu_hold(&ui.menu, (held & CONT_A) != 0 ||
+                                      ((mouse_held & MOUSE_LEFTBUTTON) && hover == ui.menu.selected),
+                        (uint32_t)now_ms);
       if ((pressed & CONT_B) || (mouse_pressed & MOUSE_RIGHTBUTTON))
         dc_live_menu_back(&ui.menu);
       else if (activate) {
+        const int shortcuts = ui.menu.dialog == DC_LIVE_DIALOG_SHORTCUTS;
         int request = dc_live_menu_activate(&ui.menu);
+        if (shortcuts)
+          ui.minimap_mode = ui.menu.minimap_mode;
         if (request == DC_LIVE_MENU_BUILDING_COUNTS)
           ui.show_building_counts = ui.menu.show_building_counts;
+        if (ui.menu.dialog == DC_LIVE_DIALOG_OBJECTIVES)
+          world->objectives_changed = 0; /* 1D988E0 */
         if (request == DC_LIVE_MENU_CONTROL_GROUP) {
           if (ps2_live_world_control_group(world, ui.menu.group_number,
                                            ui.menu.group_mode) < 0) {
@@ -5789,7 +8100,23 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
           }
           ui.build_master_id = -1;
         }
-        if (request == DC_LIVE_MENU_SHORTCUT) {
+        if (request == DC_LIVE_MENU_DIPLOMACY &&
+            dc_live_menu_apply_diplomacy(&ui.menu, world) < 0) {
+          error = "diplomacy order failed";
+          rc = -1;
+          goto cleanup;
+        }
+        if (request == DC_LIVE_MENU_SHORTCUT && ui.menu.selected == 19)
+          ui.build_master_id = DC_LIVE_TARGET_SIGNAL; /* 24DCF0 */
+        else if (request == DC_LIVE_MENU_SHORTCUT &&
+                 (ui.menu.selected == 15 || ui.menu.selected == 16)) {
+          ui.review = ps2_live_help_review(world, ui.review - 1,
+                                           ui.menu.selected == 15 ? 1 : -1) + 1;
+          ui.review_left = world->chat_left_ms[0];
+        } else if (request == DC_LIVE_MENU_SHORTCUT && ui.menu.selected == 17) {
+          ui.show_stats = !ui.show_stats; /* 24CAE0 */
+          ui.stats_ms = 0;
+        } else if (request == DC_LIVE_MENU_SHORTCUT) {
           if (dc_live_menu_apply_shortcut(&ui.menu, world) < 0) {
             error = "shortcut command failed";
             rc = -1;
@@ -5807,8 +8134,46 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
           break;
         }
         if (request == DC_LIVE_MENU_RESTART) {
-          rc = 2;
+          rc = DC_LIVE_RESTART;
           goto cleanup;
+        }
+        if (request >= DC_LIVE_MENU_SAVE_GAME && request <= DC_LIVE_MENU_DELETE_GAME) {
+          const dc_saves_mode_t mode = (dc_saves_mode_t)(request - DC_LIVE_MENU_SAVE_GAME);
+          dc_saves_t saves;
+          uint8_t *now_playing = NULL;
+          size_t now_size = 0;
+          if (audio_open)
+            (void)ps2_audio_play(0x40ff, 64, 127, dc_options_get()->sound_volume);
+          if (mode != DC_SAVES_DELETE)
+            (void)lp_saves_encode(world, cache, game, cam_x, cam_y, &now_playing, &now_size);
+          if (mode == DC_SAVES_LOAD && now_playing == NULL)
+            /* Without it a bad file would end the game being played. */
+            dc_saves_open_message(&saves, mode, dc_saves_vmu(), 50126);
+          else
+            dc_saves_open(&saves, mode, dc_saves_vmu(),
+                          mode == DC_SAVES_SAVE ? now_playing : NULL, now_size);
+          lp_keep_dialog_background(cache, -1);
+          (void)lp_saves_run(&saves, cache, &ui, fb16, texture, &header, &prev_buttons);
+          if (saves.result == DC_SAVES_LOADED) {
+            free(game->previous);
+            game->previous = now_playing;
+            game->previous_size = now_size;
+            game->load = saves.data;
+            game->load_size = saves.size;
+            saves.data = NULL;
+            dc_saves_close(&saves);
+            rc = DC_LIVE_LOAD;
+            goto cleanup;
+          }
+          if (mode == DC_SAVES_LOAD)
+            free(now_playing);
+          dc_saves_close(&saves);
+          last_ms = timer_ms_gettime64();
+        }
+        if (request == DC_LIVE_MENU_INSTRUCTIONS) {
+          lp_keep_dialog_background(cache, -1);
+          lp_instructions_run(cache, &ui, fb16, texture, &header, &prev_buttons, audio_open);
+          last_ms = timer_ms_gettime64();
         }
         if (request == DC_LIVE_MENU_APPLY_OPTIONS &&
             dc_options_apply(&ui.menu.options) < 0) {
@@ -5819,6 +8184,7 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       /* SMENU commits slider notifications (code 4) immediately; Cancel
        * restores the snapshot taken when the dialog opened. */
       if ((ui.menu.dialog == DC_LIVE_DIALOG_OPTIONS ||
+           ui.menu.dialog == DC_LIVE_DIALOG_SCREEN ||
            ui.menu.dialog == DC_LIVE_DIALOG_MENU) &&
           memcmp(&ui.menu.options, dc_options_get(), sizeof ui.menu.options) &&
           dc_options_apply(&ui.menu.options) < 0) {
@@ -5882,6 +8248,7 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
     }
     prev_ltrigger = ltrigger;
     prev_rtrigger = rtrigger;
+    ui.commands.gather = ui.build_master_id == DC_LIVE_TARGET_GATHER;
     command_count = ui.panel_wide ? 0
                                   : dc_live_commands_list(world, &ui.commands,
                                                            commands);
@@ -5890,7 +8257,10 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       rc = -1;
       goto cleanup;
     }
-    if ((pressed & CONT_Y) && command_count > 0) {
+    if (dc_live_play_tap(&y_tap, held & CONT_Y, pressed & CONT_Y, released & CONT_Y,
+                         (pressed & (CONT_A | CONT_B)) || mouse_pressed || mouse_released,
+                         pressed & CONT_X) &&
+        command_count > 0) {
       if (dc_live_commands_move(world, &ui.commands, 1) < 0) {
         error = "command navigation failed";
         rc = -1;
@@ -5923,7 +8293,7 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
 
     const int in_view = ui.cur_x >= 0 && ui.cur_x < DC_LIVE_SCREEN_W &&
                         ui.cur_y >= LP_CLIP_TOP && ui.cur_y < LP_CLIP_BOTTOM;
-    if ((mouse_pressed & MOUSE_LEFTBUTTON) && ui.build_master_id < 0 &&
+    if ((mouse_pressed & MOUSE_LEFTBUTTON) && ui.build_master_id == -1 &&
         in_view) {
       ui.drag_active = 1;
       ui.drag_x0 = ui.drag_x1 = ui.cur_x;
@@ -5943,8 +8313,47 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
 
     if ((pressed & CONT_A) ||
         (!drag_released && (mouse_released & MOUSE_LEFTBUTTON))) {
-      int hud_btn = lp_hud_button_hit(ui.cur_x, ui.cur_y);
-      if (ui.build_master_id >= 0 && in_view) {
+      int hud_btn = lp_hud_button_hit(ui.cur_x, ui.cur_y), minimap_target = 0;
+      if (ui.build_master_id < -1 && in_view) {
+        /* 30A7F0 modes 0x71 and 0x69: one click, then back to normal. */
+        int done;
+        float wx, wy;
+        ps2_object_t *target;
+        if (lp_pick_terrain(&world->map_copy, cam_x, cam_y, ui.cur_x, ui.cur_y,
+                            &wx, &wy) < 0 ||
+            lp_pick_object(world, cache, cam_x, cam_y, ui.cur_x, ui.cur_y,
+                            &target) < 0 ||
+            (done = dc_live_play_order_target(world, ui.build_master_id, target,
+                                              wx, wy)) < 0) {
+          error = "garrison order failed";
+          rc = -1;
+          goto cleanup;
+        }
+        if (done > 0 && (ui.build_master_id == DC_LIVE_TARGET_PATROL ||
+                         ui.build_master_id == DC_LIVE_TARGET_GROUND ||
+                         ui.build_master_id == DC_LIVE_TARGET_UNLOAD ||
+                         ui.build_master_id == DC_LIVE_TARGET_SIGNAL) &&
+            lp_mark_order(world, wx, wy) < 0) {
+          error = "order mark failed";
+          rc = -1;
+          goto cleanup;
+        }
+        if (audio_open && (done == 0 || ui.build_master_id == DC_LIVE_TARGET_GATHER))
+          (void)ps2_audio_play(done == 0 ? 0x4028 : 0x4073, 64, 127,
+                               dc_options_get()->sound_volume);
+        ui.build_master_id = -1;
+      } else if ((minimap_target = dc_live_play_target_minimap(
+                      world, ui.build_master_id, ui.cur_x, ui.cur_y)) != 0) {
+        if (minimap_target < 0) {
+          error = "minimap order failed";
+          rc = -1;
+          goto cleanup;
+        }
+        if (ui.build_master_id == DC_LIVE_TARGET_SIGNAL)
+          ui.build_master_id = -1; /* the gather point can be tried again */
+        else if (audio_open)
+          (void)ps2_audio_play(0x4073, 64, 127, dc_options_get()->sound_volume);
+      } else if (ui.build_master_id >= 0 && in_view) {
         dc_live_build_preview_t preview;
         if (dc_live_play_build_preview(world, ui.build_master_id, cam_x, cam_y,
                                         ui.cur_x, ui.cur_y, &preview) < 0) {
@@ -5956,7 +8365,13 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
                                                    preview.world_y);
         if (placed > 0) {
           ui.build_master_id = -1;
+          if (lp_mark_order(world, preview.world_x, preview.world_y) < 0) {
+            error = "order mark failed";
+            rc = -1;
+            goto cleanup;
+          }
         } else if (placed == -2) {
+          ui.warn_text = 3094;
           ui.warn_frames = 120;
         } else if (placed < 0) {
           error = ps2_live_world_last_error();
@@ -6002,6 +8417,7 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       } else if (hud_btn == LP_HB_SHORTCUT) {
         dc_live_menu_open_shortcuts(&ui.menu, world, dc_options_get());
         ui.menu.show_building_counts = ui.show_building_counts;
+        ui.menu.minimap_mode = ui.minimap_mode;
         ui.drag_active = 0;
       } else if (hud_btn >= 0) {
         fprintf(stderr, "live play: unknown HUD button %d\n", hud_btn);
@@ -6029,8 +8445,12 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
         int slot = dc_live_commands_hit(&ui.commands,
                    lp_commands_use_icons(world, commands, command_count),
                    ui.cur_x, ui.cur_y);
-        if (dc_live_commands_activate(world, &ui.commands, slot,
-                                       &ui.build_master_id) < 0) {
+        /* 247190: with Shift, here Y, five units at once. */
+        if ((held & CONT_Y) != 0 && commands[slot < LP_MAX_CMDS ? slot : 0].kind ==
+                                        PS2_LIVE_CMD_TRAIN && slot < LP_MAX_CMDS
+                ? dc_live_commands_queue(world, &ui.commands, slot, 5) < 0
+                : dc_live_commands_activate(world, &ui.commands, slot,
+                                            &ui.build_master_id) < 0) {
           error = "production command failed";
           rc = -1;
           goto cleanup;
@@ -6067,8 +8487,18 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       }
     }
     if ((pressed & CONT_B) || (mouse_pressed & MOUSE_RIGHTBUTTON)) {
-      if (ui.build_master_id >= 0) {
+      const int slot = ui.panel_wide ? -1 : dc_live_commands_hit(
+          &ui.commands, lp_commands_use_icons(world, commands, command_count),
+          ui.cur_x, ui.cur_y);
+      if (ui.build_master_id != -1) {
         ui.build_master_id = -1;
+      } else if (slot >= 0) { /* one unit less, or five */
+        if (dc_live_commands_queue(world, &ui.commands, slot,
+                                   (held & CONT_Y) != 0 ? -5 : -1) < 0) {
+          error = "production command failed";
+          rc = -1;
+          goto cleanup;
+        }
       } else {
         int minimap = dc_live_play_order_minimap(world, ui.cur_x, ui.cur_y);
         if (minimap < 0) {
@@ -6091,7 +8521,12 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
             rc = -1;
             goto cleanup;
           }
-          if (ps2_live_world_order(world, target, wx, wy) < 0) {
+          const int ordered = ps2_live_world_order(world, target, wx, wy);
+          const ps2_object_t *first =
+              ps2_func_332E60(&world->registry, world->selected_ids[0]);
+          if (ordered < 0 || /* a building moves its flag instead */
+              (ordered > 0 && target == NULL && first != NULL &&
+               ps2_live_world_is_mobile(first) && lp_mark_order(world, wx, wy) < 0)) {
             error = "world order failed";
             rc = -1;
             goto cleanup;
@@ -6100,30 +8535,96 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
       }
     }
 
-    ui.cur_kind = LP_CUR_ARROW;
-    if (ui.build_master_id >= 0) {
-      ui.cur_kind = LP_CUR_BUILD;
-    } else if (world->selected_count > 0 && in_view) {
-      ps2_object_t *hot;
-      if (lp_pick_object(world, cache, cam_x, cam_y, ui.cur_x, ui.cur_y,
-                          &hot) < 0) {
-        error = "object picking failed";
+    if (ui.build_master_id < -1 && ui.build_master_id != DC_LIVE_TARGET_SIGNAL &&
+        world->selected_count == 0)
+      ui.build_master_id = -1;
+    if (ui.commands.notice != 0) { /* 24D550 */
+      ui.warn_text = ui.commands.notice;
+      ui.warn_frames = 120;
+      ui.commands.notice = 0;
+      if (audio_open)
+        (void)ps2_audio_play(0x4028, 64, 127, dc_options_get()->sound_volume);
+    }
+    {
+      const int mode = lp_pointer_mode(ui.build_master_id);
+      const int looks = in_view && (mode == PS2_LIVE_POINTER_NORMAL ||
+                                    mode == PS2_LIVE_POINTER_HEAL ||
+                                    mode == PS2_LIVE_POINTER_CONVERT);
+      ps2_object_t *hot = NULL;
+      if (ui.cur_x != ui.rest_x || ui.cur_y != ui.rest_y || cam_x != ui.rest_cam_x ||
+          cam_y != ui.rest_cam_y) {
+        ui.rest_x = ui.cur_x;
+        ui.rest_y = ui.cur_y;
+        ui.rest_cam_x = cam_x;
+        ui.rest_cam_y = cam_y;
+        ui.rest_ms = now_ms;
+        ui.hover_ms = 0;
+      }
+      if (!looks || world->selected_count > 0 || now_ms - ui.rest_ms < DC_LIVE_HELP_WAIT_MS ||
+          ui.hover_ms == 0 || now_ms - ui.hover_ms >= 500) {
+        /* Without a selection the pointer does not change: only a pointer at
+         * rest is worth looking for what is under it, twice a second. */
+        if (looks && (world->selected_count > 0 ||
+                      now_ms - ui.rest_ms >= DC_LIVE_HELP_WAIT_MS)) {
+          ui.hover_ms = now_ms;
+          if (lp_pick_object(world, cache, cam_x, cam_y, ui.cur_x, ui.cur_y, &hot) < 0) {
+            error = "object picking failed";
+            rc = -1;
+            goto cleanup;
+          }
+        }
+        if (ps2_live_help_hover(world, hot, mode, &ui.hover) < 0) {
+          error = "pointer help failed";
+          rc = -1;
+          goto cleanup;
+        }
+      }
+      ui.cur_kind = ui.hover.cursor;
+    }
+    {
+      dc_live_help_item_t item;
+      /* The list is only worth making with a button chosen or pointed at. */
+      command_count = ui.panel_wide || (!ui.cmd_focus_visible && ui.cur_y < LP_CLIP_BOTTOM)
+                          ? 0 : dc_live_commands_list(world, &ui.commands, commands);
+      if (command_count < 0) {
+        error = "command catalogue failed";
         rc = -1;
         goto cleanup;
       }
-      if (hot != NULL && hot->owner != NULL &&
-          ps2_func_202B20(&world->players[world->active_player],
-                          hot->owner->number) > 0)
-        ui.cur_kind = LP_CUR_ATTACK;
+      if (!ui.cmd_focus_visible)
+        ui.help_cursor = -1;
+      else if (ui.help_cursor != ui.commands.page * LP_MAX_CMDS + ui.commands.cursor) {
+        ui.help_cursor = ui.commands.page * LP_MAX_CMDS + ui.commands.cursor;
+        ui.help_x = ui.cur_x;
+        ui.help_y = ui.cur_y;
+      }
+      item = lp_help_item(world, cache, &ui, commands, command_count);
+      dc_live_help_update(&ui.help, &item, ui.cur_x, ui.cur_y, (held & CONT_Y) != 0, now_ms);
+    }
+    if (world->objectives_changed == 0)
+      ui.menu_lit = 0;
+    else if (now_ms - ui.menu_lit_ms > 999) { /* 250030 */
+      ui.menu_lit = !ui.menu_lit;
+      ui.menu_lit_ms = now_ms;
+    }
+    if (ps2_live_world_update_gather_flag(world) < 0) {
+      error = "gather flag failed";
+      rc = -1;
+      goto cleanup;
     }
 
-    (void)released;
-    if (ps2_live_world_tick(world, dt_ms) < 0) {
+    lp_keep_reserve(cache);
+    if (ps2_live_world_tick(world, dc_live_play_step_ms(dt_ms, dc_options_get()->game_speed,
+                                                        &speed_rest)) < 0) {
       error = "live world update failed";
       rc = -1;
       goto cleanup;
     }
+    if (world->chat_left_ms[0] > ui.review_left)
+      ui.review = 0; /* a new message brings the live ones back */
+    ui.review_left = world->chat_left_ms[0];
   render:
+    lp_update_stats(world, &ui, now_ms);
     ui.panel_pressed =
         ((held & CONT_A) || (mouse_held & MOUSE_LEFTBUTTON)) &&
                 ui.menu.dialog == DC_LIVE_DIALOG_NONE
@@ -6139,14 +8640,13 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
     }
     if (outcome_stream)
       (void)ps2_audio_stream_tick(dc_options_get()->music_volume);
-    if (compose_frame(world, cache, cam_x, cam_y, fb16, DC_LIVE_TEX_W,
+    if (compose_frame(world, cache, cam_x, cam_y, fb16, DC_LIVE_SCREEN_W,
                       DC_LIVE_SCREEN_W, DC_LIVE_SCREEN_H, &ui) < 0) {
       error = "live frame rendering failed";
       rc = -1;
       goto cleanup;
     }
-    pvr_txr_load(fb16, texture,
-                 (size_t)DC_LIVE_TEX_W * DC_LIVE_SCREEN_H * sizeof *fb16);
+    lp_upload_frame(fb16, texture);
     pvr_emit_screen(&header);
 #ifdef AOE2DC_LIVE_AUTOTEST
     ++autotest_frames;
@@ -6175,7 +8675,10 @@ int dc_live_play_run(const ps2_campaign_session_t *session,
     dc_live_play_capture_summary(world, &lp_last_summary);
 
 cleanup:
-  if (rc < 0) {
+  if (rc == DC_LIVE_LOAD_FAILED)
+    fprintf(stderr, "live play: could not load the game: %s\n",
+            error != NULL ? error : ps2_live_save_last_error());
+  if (rc == -1) {
     const char *native_error = ps2_live_world_last_error();
     if (error == NULL || *error == '\0')
       error = "live scenario failed without a diagnostic";
@@ -6192,7 +8695,7 @@ cleanup:
                 "%s\nLast native diagnostic: %s\nt=%lu ms; tick=%lu", error,
                 native_error, (unsigned long)world->world_time_ms,
                 (unsigned long)world->tick_count);
-    else
+    else if (error != error_message)
       snprintf(error_message, sizeof error_message, "%s", error);
     fprintf(stderr, "live play: %s (time_ms=%lu, ticks=%lu)\n", error_message,
             world != NULL ? (unsigned long)world->world_time_ms : 0,
@@ -6208,13 +8711,14 @@ cleanup:
     pvr_mem_free(texture);
   if (pvr_ready)
     pvr_shutdown();
-  if (rc < 0) {
+  if (rc == -1) {
     if (audio_open) {
       ps2_audio_music_stop();
       ps2_audio_stream_stop();
     }
     lp_show_error(cache, error_message);
   }
+  ps2_memory_set_reclaim(NULL, NULL);
   if (cache != NULL) {
     lp_cache_free(cache);
     free(cache);

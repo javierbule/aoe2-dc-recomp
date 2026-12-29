@@ -449,6 +449,92 @@ int ps2_func_195F40(ps2_object_t *self, float factor, int32_t n_atk,
     return 1;
 }
 
+static int combat_count(ps2_object_player_t *player, int id, float amount) {
+    if(player == NULL || player->vtable == NULL || player->vtable->add_resource == NULL)
+        return 1;
+    return player->vtable->add_resource(player, (int16_t)id, amount, 0) < 0 ? -1 : 1;
+}
+
+/* What the dead one had cost, in the resources that are really spent. */
+static float combat_value(const ps2_object_master_t *master) {
+    float value = 0.0f;
+    for(int i = 0; i < 3; ++i)
+        if(master->costs[i].id >= 0 && master->costs[i].mode == 1)
+            value += (float)master->costs[i].amount;
+    return value;
+}
+
+/* End of 274320 (units) and 26EF50 (buildings): the counts of both players
+ * that the score and the statistics read. Trebuchets count as units there. */
+static int combat_count_kill(const ps2_object_t *self, ps2_object_player_t *killer,
+                             int razed) {
+    ps2_object_player_t *victim = self->owner;
+    const float value = combat_value(self->master);
+    const int building = self->master->type == GENIE_UNIT_BUILDING;
+    if(killer == NULL)
+        return 1;
+    if(combat_count(killer, razed ? 0x2B : 0x14, 1.0f) < 0 ||
+       combat_count(victim, razed ? 0x9B : 0x9A, 1.0f) < 0 ||
+       combat_count(killer, 0xAA, value) < 0 || combat_count(victim, 0x98, value) < 0)
+        return -1;
+    if(building && (combat_count(killer, 0xAC, value) < 0 ||
+                    combat_count(victim, 0x99, value) < 0))
+        return -1;
+    if(victim->number <= 8 &&
+       (combat_count(killer, (razed ? 0x75 : 0x44) + victim->number, 1.0f) < 0 ||
+        combat_count(killer, (razed ? 0x7D : 0x6D) + victim->number, value) < 0))
+        return -1;
+    if(killer->number > 0 && killer->number <= 8 &&
+       combat_count(victim, (razed ? 0x8F : 0x87) + killer->number, 1.0f) < 0)
+        return -1;
+    return 1;
+}
+
+/* Building vt+84. A part of a building passes the damage on to the whole. */
+int ps2_func_26EF50(ps2_object_t *self, float factor, int32_t n_atk,
+                    const ps2_technology_attack_t *attacks,
+                    ps2_object_player_t *attacker_player, ps2_object_t *attacker,
+                    const ps2_combat_damage_view_t *view) {
+    float old_hp;
+    int16_t id;
+    if(self != NULL && self->f130 != NULL)
+        self = self->f130;
+    if(self == NULL || self->master == NULL || self->owner == NULL || view == NULL)
+        return combat_error("invalid func_26EF50 args");
+    old_hp = self->hitpoints;
+    if(!(old_hp > 0.0f))
+        return 1;
+    if(ps2_func_195F40(self, factor, n_atk, attacks, attacker_player, attacker, view) < 0)
+        return -1;
+    if(old_hp - self->hitpoints < 1.0f)
+        self->hitpoints = old_hp - 1.0f;
+    id = self->master->id;
+    if(self->hitpoints < 1.0f) {
+        self->hitpoints = 0.0f;
+        if(self->vtable != NULL && self->vtable->state3 != NULL &&
+           self->vtable->state3(self) < 0)
+            return -1;
+        if(self->owner->number > 0) {
+            if((id == 0x52 || id == 0x114) && attacker_player != NULL &&
+               view->razed_event != NULL &&
+               view->razed_event(attacker_player, id == 0x52 ? 7 : 5,
+                                 self->owner->number) < 0)
+                return -1;
+            /* Walls do not count. */
+            if(id != 0x48 && id != 0x75 && id != 0x9B &&
+               combat_count_kill(self, attacker_player,
+                   id != 0x2A && id != 0x14B && id != 0x2AA && id != 0x2DA &&
+                   id != 0x2AB && id != 0x2D9) < 0)
+                return -1;
+        }
+    }
+    self->f3B = 0x3C;
+    for(int i = 0; i < 4; ++i)
+        if(self->child[i] != NULL)
+            self->child[i]->hitpoints = self->hitpoints;
+    return 1;
+}
+
 int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
                     const ps2_technology_attack_t *attacks,
                     ps2_object_player_t *attacker_player, ps2_object_t *attacker,
@@ -456,6 +542,8 @@ int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
     float old_hp;
     if(self == NULL || self->master == NULL)
         return combat_error("invalid func_274320 args");
+    if(view != NULL && view->full_counts && self->master->type == GENIE_UNIT_BUILDING)
+        return ps2_func_26EF50(self, factor, n_atk, attacks, attacker_player, attacker, view);
     old_hp = self->hitpoints;
     if(old_hp < 1.0f)
         return 1;
@@ -472,6 +560,15 @@ int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
         self->hitpoints = 0.0f;
         if(self->vtable != NULL && self->vtable->state3 != NULL)
             (void)self->vtable->state3(self);
+        if(view != NULL && view->full_counts) {
+            /* A dead sheep is nobody's, and nobody's dead do not count. */
+            if(self->master->id == 0x252 && self->owner != NULL &&
+               self->owner->number != 0 && view->give_to_gaia != NULL &&
+               view->give_to_gaia(self) < 0)
+                return -1;
+            return self->owner != NULL && self->owner->number > 0
+                ? combat_count_kill(self, attacker_player, 0) : 1;
+        }
         if(attacker_player != NULL && attacker_player->vtable != NULL &&
            attacker_player->vtable->add_resource != NULL && self->owner != NULL &&
            self->owner->number > 0) {
@@ -486,62 +583,191 @@ int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
     return 1;
 }
 
-int ps2_func_195DD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
-                    float factor, const ps2_combat_damage_view_t *view) {
-    int32_t roll, acc;
-    float mult = 1.0f;
+/* The hit itself: vt+108 height factor, vt+84 with the attacks of the master. */
+static int combat_hit(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                      float factor, const ps2_combat_damage_view_t *view) {
     const genie_unit_t *g;
-    ps2_technology_attack_t atk_buf[16];
+    ps2_technology_attack_t atk_buf[4];
     int32_t n_atk = 0;
-
-    if(self == NULL || self->master == NULL)
-        return combat_error("invalid func_195DD0 attacker");
-    if(target == NULL)
-        return 0;
-    if(self->master->fFC > 0.0f && self->vtable != NULL &&
-       self->vtable->attack_32C != NULL) {
-        (void)self->vtable->attack_32C(self, source, 0, (int32_t)target->id,
-                                       target->x, target->y, target->z);
-        return 1;
-    }
-    if(self->master->id != 73 && self->master->id != 559 &&
-       self->vtable != NULL && self->vtable->notify_event != NULL) {
-        (void)self->vtable->notify_event(self, (int32_t)self->id, (int32_t)self->id,
-                                         512, 600, (int32_t)target->id, 0);
-    }
-    roll = (ps2_func_1AAB30() * 100) / 32767;
-    acc = (int32_t)self->master->f106;
-    if(roll > acc && self->master->f104 < 0)
-        return 1;
-    if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
-        return -1;
     if(self->master->native_attributes) {
         n_atk = self->master->attack_count;
         if(n_atk > 0 && (self->master->attacks == NULL ||
            (size_t)n_atk > self->master->attack_capacity))
             return combat_error("missing native attack attribute backing");
-        return ps2_func_274320(target, mult * factor, n_atk, self->master->attacks,
+        return ps2_func_274320(target, factor, n_atk, self->master->attacks,
                                self->owner, source, view);
     }
     g = self->master->genie_def;
     if(g != NULL && g->attack_count > 0) {
-        uint16_t i;
         n_atk = g->attack_count > 4 ? 4 : (int32_t)g->attack_count;
-        for(i = 0; i < (uint16_t)n_atk; ++i) {
+        for(int32_t i = 0; i < n_atk; ++i) {
             atk_buf[i].kind = g->attacks[i].type;
             atk_buf[i].amount = g->attacks[i].amount;
         }
     }
-    return ps2_func_274320(target, mult * factor, n_atk, atk_buf, self->owner, source, view);
+    return ps2_func_274320(target, factor, n_atk, atk_buf, self->owner, source, view);
 }
 
-int ps2_func_1D8650(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object_t *target,
-                    float max_range, uint32_t shot,
+static int combat_misses(const ps2_object_t *self) {
+    return (ps2_func_1AAB30() * 100) / 32767 > (int32_t)self->master->f106;
+}
+
+/* vt+32C of units and buildings, 2777A0: the damage of an area. `skip` is left
+ * out; `target` is the one aimed at, which rams hit even if not a building. */
+int ps2_func_2777A0(ps2_object_t *self, ps2_object_t *source, const ps2_object_t *skip,
+                    const ps2_object_t *target, float x, float y,
+                    const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master;
+    const ps2_scn_map_t *map;
+    const ps2_map_objects_t *lists;
+    ps2_object_player_t *player;
+    float blast;
+    int x0, y0, x1, y1;
+    int ram, falloff;
+    if(self == NULL || self->master == NULL || view == NULL)
+        return combat_error("invalid func_2777A0 attacker");
+    master = self->master;
+    blast = master->fFC;
+    if(blast <= 0.0f)
+        return 0;
+    player = self->owner;
+    if(player == NULL || player->registry == NULL || (map = player->registry->map) == NULL ||
+       (lists = view->map_objects) == NULL || map->tiles == NULL)
+        return combat_error("missing func_2777A0 world");
+    ram = master->id == 0x23 || master->id == 0x1A6 || master->id == 0x224;
+    falloff = master->id == 0x20F || master->id == 0x210;
+    x0 = ps2_func_123350(x - blast) - 6;
+    y0 = ps2_func_123350(y - blast) - 6;
+    x1 = ps2_func_123350(x + blast) + 6;
+    y1 = ps2_func_123350(y + blast) + 6;
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > map->width ? map->width : x1;
+    y1 = y1 > map->height ? map->height : y1;
+    for(int ty = y0; ty < y1; ++ty)
+        for(int tx = x0; tx < x1; ++tx) {
+            const size_t tile = (size_t)ty * (size_t)map->width + (size_t)tx;
+            for(int i = 0; i < map->tiles[tile].f0D; ++i) {
+                ps2_object_t *hit = lists->items[tile][i];
+                float dx, dy, d2, factor;
+                int level;
+                if(hit == NULL || hit->master == NULL || hit->owner == NULL)
+                    return combat_error("invalid func_2777A0 tile object");
+                if(hit == skip || hit == self)
+                    continue;
+                if((level = ps2_func_367560(hit)) < 0)
+                    return -1;
+                if((level & 0xFF) < (int)master->fE9 ||
+                   (hit->master->type == GENIE_UNIT_BUILDING && hit->f130 != NULL))
+                    continue;
+                if(!(master->fF8 > 1.0f)) {
+                    int ally;
+                    if(player->vtable == NULL || player->vtable->is_ally == NULL)
+                        return combat_error("missing func_2777A0 player vt+24");
+                    if((ally = player->vtable->is_ally(player, hit->owner->number)) < 0)
+                        return -1;
+                    if(ally != 0)
+                        continue;
+                }
+                if(ram && hit->master->type != GENIE_UNIT_BUILDING && hit != target)
+                    continue;
+                dx = fabsf(hit->x - x);
+                dy = fabsf(hit->y - y);
+                dx = hit->master->size_x < dx ? dx - hit->master->size_x : 0.0f;
+                dy = hit->master->size_y < dy ? dy - hit->master->size_y : 0.0f;
+                d2 = dy * dy + dx * dx;
+                if(!(d2 < blast * blast) || combat_misses(self))
+                    continue;
+                if(ps2_func_274C90(self, hit, view->is_elevated, &factor) < 0)
+                    return -1;
+                if(master->f104 >= 0 || (falloff && hit != target)) {
+                    float left = hit == target && hit->master->type == GENIE_UNIT_BUILDING ?
+                                 blast : blast - sqrtf(d2);
+                    factor *= left / blast;
+                }
+                if(master->id == 0xEF || master->id == 0x22E)
+                    factor *= 0.5f;
+                if(combat_hit(self, hit, source, factor, view) < 0)
+                    return -1;
+                if(hit->hitpoints < 1.0f && ps2_func_268F50(hit, 0, 1, 0.0f) < 0)
+                    return -1;
+            }
+        }
+    return 1;
+}
+
+static int combat_area(ps2_object_t *self, ps2_object_t *source, ps2_object_t *skip,
+                       ps2_object_t *target, float x, float y, float z) {
+    if(self->vtable == NULL || self->vtable->attack_32C == NULL)
+        return combat_error("missing object vt+32C");
+    return self->vtable->attack_32C(self, source, skip, target, x, y, z) < 0 ? -1 : 1;
+}
+
+/* (x, y, z) is where the hit happens: the attacker, or its missile. */
+int ps2_func_195DD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                    float x, float y, float z, float factor,
+                    const ps2_combat_damage_view_t *view) {
+    float mult = 1.0f;
+
+    if(self == NULL || self->master == NULL)
+        return combat_error("invalid func_195DD0 attacker");
+    if(target == NULL)
+        return 0;
+    if(self->master->fFC > 0.0f)
+        return combat_area(self, source, NULL, target, x, y, z);
+    if(self->master->id != 73 && self->master->id != 559 &&
+       self->vtable != NULL && self->vtable->notify_event != NULL) {
+        (void)self->vtable->notify_event(self, (int32_t)self->id, (int32_t)self->id,
+                                         512, 600, (int32_t)target->id, 0);
+    }
+    if(combat_misses(self) && self->master->f104 < 0)
+        return 1;
+    if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
+        return -1;
+    return combat_hit(self, target, source, mult * factor, view);
+}
+
+/* TRIBE vt+338 275700: 195DD0, but who fights hand to hand and hurts an area
+ * hits the one in front in full and whoever is around it apart. */
+int ps2_func_275700(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                    float x, float y, float z, float factor,
+                    const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master;
+    float mult = 1.0f;
+    int result;
+    if(self == NULL || self->master == NULL)
+        return combat_error("invalid func_275700 attacker");
+    if(target == NULL)
+        return 0;
+    master = self->master;
+    if(master->fFC <= 0.0f || !(master->fF8 < bits_to_float(0x3F7D70A4u))) { /* 4E2950, 0.99 */
+        result = ps2_func_195DD0(self, target, source, x, y, z, factor, view);
+        if(result >= 0 && target->hitpoints < 1.0f && master->id == 0x2A &&
+           ps2_func_268F50(target, 0, 1, 0.0f) < 0)
+            return -1;
+        return result;
+    }
+    if(combat_area(self, source, target, NULL, x, y, z) < 0)
+        return -1;
+    if(self->vtable->notify_event != NULL)
+        (void)self->vtable->notify_event(self, (int32_t)self->id, (int32_t)self->id,
+                                         512, 600, (int32_t)target->id, 0);
+    if(combat_misses(self))
+        return 1;
+    if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
+        return -1;
+    return combat_hit(self, target, source, mult * factor, view);
+}
+
+/* Original 1D8710: aim at an explicit point, with an optional target object.
+ * Unlike 1D8650 it leaves the missile's +107 byte alone. */
+int ps2_func_1D8710(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object_t *target,
+                    float x, float y, float z, float max_range, uint32_t shot,
                     const ps2_action_queue_view_t *queue) {
     ps2_action_state_t *action;
-    if(projectile == NULL || projectile->master == NULL || target == NULL ||
+    if(projectile == NULL || projectile->master == NULL ||
        projectile->fCC == NULL || queue == NULL || queue->actions == NULL)
-        return combat_error("invalid func_1D8650 args");
+        return combat_error("invalid func_1D8710 args");
     projectile->fF8 = shot;
     action = ps2_func_366C30(queue->actions);
     if(action == NULL)
@@ -549,9 +775,9 @@ int ps2_func_1D8650(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object
     if(ps2_func_13B740(action, projectile, 1, queue) < 0)
         return -1;
     action->kind = 8;
-    action->x = target->x;
-    action->y = target->y;
-    action->z = target->z;
+    action->x = x;
+    action->y = y;
+    action->z = z;
     action->missile_f64 = action->missile_f68 = action->missile_f6C = 0.0f;
     action->missile_f70 = action->missile_f74 = action->missile_f78 = 0.0f;
     action->missile_f80 = projectile->master->f12D;
@@ -564,8 +790,24 @@ int ps2_func_1D8650(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object
         return -1;
     projectile->missile_f100 = max_range;
     projectile->f100[2] = attacker != NULL ? attacker->id : -1;
-    projectile->missile_f107 = attacker != NULL;
     return ps2_func_139430(projectile->fCC, action, queue);
+}
+
+int ps2_func_1D8650(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object_t *target,
+                    float max_range, uint32_t shot,
+                    const ps2_action_queue_view_t *queue) {
+    if(projectile == NULL || target == NULL)
+        return combat_error("invalid func_1D8650 args");
+    projectile->missile_f107 = attacker != NULL;
+    return ps2_func_1D8710(projectile, attacker, target, target->x, target->y, target->z,
+                           max_range, shot, queue);
+}
+
+static int combat_direct(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                         const ps2_combat_damage_view_t *view) {
+    if(self->vtable != NULL && self->vtable->attack_338 != NULL)
+        return self->vtable->attack_338(self, target, source, self->x, self->y, self->z, 1.0f);
+    return ps2_func_275700(self, target, source, self->x, self->y, self->z, 1.0f, view);
 }
 
 int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
@@ -583,7 +825,7 @@ int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
     self->fF8 += 1u;
     master = self->master;
     if(master->f104 < 0)
-        return ps2_func_195DD0(self, target, source, 1.0f, view);
+        return combat_direct(self, target, source, view);
 
     if(self->owner == NULL || self->owner->master == NULL ||
        (size_t)master->f104 >= self->owner->master_count ||
@@ -591,7 +833,7 @@ int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
         return combat_error("missing projectile master/math in func_195660");
     proj_master = self->owner->master[master->f104];
     if(proj_master == NULL)
-        return ps2_func_195DD0(self, target, source, 1.0f, view);
+        return combat_direct(self, target, source, view);
 
     {
         float pi = bits_to_float(0x40490FDBu);
@@ -620,6 +862,196 @@ int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
     if(master->fF8 <= 1.0f && view->cheat_instant_kill && target->owner != NULL) {
         /* 195830: notification on zero-range stealth shot omitted when unneeded */
     }
+    return 1;
+}
+
+static int combat_spawn_missile(ps2_object_t *self, int32_t id, float x, float y, float z,
+                                const ps2_combat_damage_view_t *view, ps2_object_t **missile) {
+    const ps2_object_master_t *master;
+    *missile = NULL;
+    if(self->owner == NULL || self->owner->master == NULL || id < 0 ||
+       (size_t)id >= self->owner->master_count || (master = self->owner->master[id]) == NULL)
+        return 0;
+    if(view->spawn_projectile != NULL)
+        return view->spawn_projectile(self, master, x, y, z, missile);
+    if(master->create != NULL)
+        *missile = master->create(master, self->owner, x, y, z);
+    return 1;
+}
+
+/* Original 2753E0: one extra arrow of a volley. The offset (ox, oy) moves the
+ * aim point and, scaled down by master+154, the launch point too. */
+static int combat_volley_arrow_2753E0(ps2_object_t *self, ps2_object_t *source,
+                                      ps2_object_t *target, float x, float y, float z,
+                                      float ox, float oy, const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master = self->master;
+    float s = 0.0f, c = 0.0f, lx, ly, lz, range, wx, wy, wz;
+    ps2_object_t *missile = NULL;
+    int32_t phase = ps2_func_123350((bits_to_float(0x40490FDBu) + 4096.0f * self->f7C) /
+                                    bits_to_float(0x40C90FDBu));
+    (void)ps2_func_33D560(view->math->half_sine, phase, &c);
+    (void)ps2_func_33D530(view->math->half_sine, phase, &s);
+    x = x + ox * -s + oy * c;
+    y = y + ox * c + oy * s;
+    lx = master->weapon_offset[0];
+    ly = master->weapon_offset[1];
+    lz = master->weapon_offset[2];
+    if(master->f154 > 0.0f) {
+        lx = lx + ox / master->f154;
+        ly = ly + oy / master->f154;
+    }
+    wx = self->x + lx * -s + ly * c;
+    wy = self->y + lx * c + ly * s;
+    wz = self->z + lz;
+    range = master->fF8 +
+            sqrtf(master->size_x * master->size_x + master->size_y * master->size_y) + 6.0f;
+    if(master->f158 >= 0 &&
+       combat_spawn_missile(self, master->f158, wx, wy, wz, view, &missile) < 0)
+        return -1;
+    if(missile != NULL)
+        source = NULL;
+    else if(combat_spawn_missile(self, master->f104, wx, wy, wz, view, &missile) < 0)
+        return -1;
+    if(missile == NULL)
+        return 1;
+    if(ps2_func_1D8710(missile, source, target, x, y, z, range, self->fF8, view->queue) < 0)
+        return -1;
+    missile->f100[2] = self->id;
+    return 1;
+}
+
+/* Extra missiles of this shot, and whether it is the first of its volley: the
+ * part that 274FD0 and 274D20 share. */
+static int32_t combat_volley(ps2_object_t *self, int *first) {
+    const ps2_object_master_t *master = self->master;
+    int32_t shots, total;
+    *first = 1;
+    if(master->f145 == 0)
+        return 0;
+    total = ps2_func_123350(self->f120);
+    *first = self->f11A == 0;
+    total = ((int32_t)master->f145 < total ? (int32_t)master->f145 : total) -
+            (int32_t)self->f11A;
+    if(master->unit_class == 13)
+        shots = total;
+    else if(master->f14C > 0.0f || master->f150 > 0.0f)
+        shots = (int32_t)(ps2_func_1AAB30() << 1) / 0x7FFF + 1;
+    else
+        shots = 1;
+    if(shots < total) {
+        float reload = bits_to_float(0x3D4CCCCDu); /* 4E2804, 0.05 s */
+        self->f11A = (uint8_t)(self->f11A + shots);
+        memcpy(&self->fFC, &reload, sizeof(reload));
+    } else {
+        self->f11A = 0;
+        shots = total;
+    }
+    return *first ? shots - 1 : shots;
+}
+
+/* Original 1958C0: the main missile at a point of the ground. It also tells the
+ * units there (event 0x20F), which this port does not send yet. */
+static int combat_shoot_point_1958C0(ps2_object_t *self, ps2_object_t *source,
+                                     float x, float y, float z,
+                                     const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master = self->master;
+    const ps2_scn_map_t *map = self->owner != NULL && self->owner->registry != NULL ?
+                               self->owner->registry->map : NULL;
+    float s = 0.0f, c = 0.0f, range;
+    ps2_object_t *missile = NULL;
+    int32_t phase;
+    if(master->f104 < 0)
+        return 0;
+    phase = ps2_func_123350((bits_to_float(0x40490FDBu) + 4096.0f * self->f7C) /
+                            bits_to_float(0x40C90FDBu));
+    (void)ps2_func_33D560(view->math->half_sine, phase, &c);
+    (void)ps2_func_33D530(view->math->half_sine, phase, &s);
+    if(combat_spawn_missile(self, master->f104,
+                            self->x + master->weapon_offset[0] * -s + master->weapon_offset[1] * c,
+                            self->y + master->weapon_offset[0] * c + master->weapon_offset[1] * s,
+                            self->z + master->weapon_offset[2], view, &missile) < 0)
+        return -1;
+    if(missile == NULL)
+        return 0;
+    if(map != NULL && map->tiles != NULL && x >= 0.0f && y >= 0.0f &&
+       x < (float)map->width && y < (float)map->height)
+        z = (float)map->tiles[(size_t)ps2_func_123350(y) * (size_t)map->width +
+                              (size_t)ps2_func_123350(x)].elevation;
+    range = master->fF8 +
+            sqrtf(master->size_x * master->size_x + master->size_y * master->size_y) + 6.0f;
+    return ps2_func_1D8710(missile, source, NULL, x, y, z, range, self->fF8,
+                           view->queue) < 0 ? -1 : 1;
+}
+
+/* Original TRIBE vt+334 274D20: the attack at a point instead of a unit. */
+int ps2_func_274D20(ps2_object_t *self, ps2_object_t *source, float x, float y, float z,
+                    const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master;
+    int32_t shots;
+    int first;
+    if(self == NULL || self->master == NULL || view == NULL)
+        return combat_error("invalid func_274D20 attacker");
+    master = self->master;
+    if(master->f104 < 0 && (master->f158 < 0 || self->owner == NULL ||
+                            (size_t)master->f158 >= self->owner->master_count))
+        return 1;
+    if(view->math == NULL)
+        return combat_error("missing func_274D20 math tables");
+    shots = combat_volley(self, &first);
+    for(int32_t i = 0; i < shots; ++i) {
+        float ox = (master->f14C * (float)ps2_func_1AAB30()) / 32767.0f - master->f14C / 2.0f;
+        float oy = (master->f150 * (float)ps2_func_1AAB30()) / 32767.0f - master->f150 / 2.0f;
+        if(combat_volley_arrow_2753E0(self, source, NULL, x, y, z, ox, oy, view) < 0)
+            return -1;
+    }
+    return first ? combat_shoot_point_1958C0(self, source, x, y, z, view) < 0 ? -1 : 1 : 1;
+}
+
+/* Original TRIBE vt+330 274FD0, the attack of units and buildings: 195660 plus
+ * the extra arrows of master+145 (garrisoned buildings, chu ko nu, scorpions). */
+int ps2_func_274FD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                    const ps2_combat_damage_view_t *view) {
+    const ps2_object_master_t *master;
+    ps2_object_t *flare = NULL;
+    int32_t shots;
+    int first;
+    if(self == NULL || self->master == NULL || view == NULL)
+        return combat_error("invalid func_274FD0 attacker");
+    if(target == NULL)
+        return 0;
+    master = self->master;
+    if((master->id == 0x20F || master->id == 0x210 || master->id == 0x2C2) && self->state == 2) {
+        if(view->create_object == NULL || self->vtable == NULL || self->vtable->state3 == NULL)
+            return combat_error("missing func_274FD0 demolition services");
+        if(view->create_object(self->owner, 0x70, self->x, self->y, self->z, &flare) < 0)
+            return -1;
+        return self->vtable->state3(self) < 0 ? -1 : 1;
+    }
+    if(master->f104 < 0 && (master->f158 < 0 || self->owner == NULL ||
+                            (size_t)master->f158 >= self->owner->master_count))
+        return ps2_func_195660(self, target, source, view);
+    if(view->math == NULL)
+        return combat_error("missing func_274FD0 math tables");
+    shots = combat_volley(self, &first);
+    if(((first && master->f104 >= 0) || shots > 0) && target->owner != NULL &&
+       target->owner->number > 0 && view->create_object != NULL) {
+        /* The victim sees who shoots: a map revealer at the attacker. */
+        if(view->create_object(target->owner, 0x70, self->x, self->y, self->z, &flare) < 0)
+            return -1;
+        if(flare != NULL && master->unit_class == 0x36)
+            flare->carried_amount = flare->carried_amount * 2.0f;
+    }
+    for(int32_t i = 0; i < shots; ++i) {
+        float ox, oy, height;
+        ox = (master->f14C * (float)ps2_func_1AAB30()) / 32767.0f - master->f14C / 2.0f;
+        oy = (master->f150 * (float)ps2_func_1AAB30()) / 32767.0f - master->f150 / 2.0f;
+        if(ps2_func_3675D0(target, &height) < 0 ||
+           combat_volley_arrow_2753E0(self, source, target, target->x, target->y,
+                                      target->z + height / 2.0f, ox, oy, view) < 0)
+            return -1;
+    }
+    if(first && master->f104 >= 0)
+        return ps2_func_195660(self, target, source, view);
     return 1;
 }
 
@@ -767,11 +1199,12 @@ int ps2_func_266780(ps2_object_t *self, const ps2_combat_damage_view_t *view,
         *out_trail = NULL;
     if(self == NULL || self->master == NULL)
         return combat_error("invalid func_266780 args");
-    if(self->master->trail_master_id < 0 || self->owner == NULL ||
+    /* master+0x3C: what the object leaves behind when it goes. */
+    if(self->master->f3C < 0 || self->owner == NULL ||
        self->owner->master == NULL ||
-       (size_t)self->master->trail_master_id >= self->owner->master_count)
+       (size_t)self->master->f3C >= self->owner->master_count)
         return 1;
-    trail_m = self->owner->master[self->master->trail_master_id];
+    trail_m = self->owner->master[self->master->f3C];
     if(trail_m == NULL || trail_m->create == NULL)
         return 1;
     reserved = ps2_func_208260(self->owner);

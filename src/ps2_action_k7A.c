@@ -206,7 +206,11 @@ int ps2_func_366510(ps2_action_state_t *self, const ps2_action_k7A_view_t *view)
         case 2:
             if((owner = k7a_owner(self)) == NULL)
                 return -1;
-            if(ps2_func_26AD20(owner, 0x800) == 0 && k7a_state(self, 6, view->queue) < 0)
+            /* Flag 0x800 marks a site nobody has worked on yet; the port's
+             * sites block from the start and have no such flag. */
+            if(ps2_func_26AD20(owner, 0x800) == 0 &&
+               (owner->state != 0 || owner->construction > 0.0f) &&
+               k7a_state(self, 6, view->queue) < 0)
                 return -1;
             return 0;
         case 6:

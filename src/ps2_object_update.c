@@ -128,6 +128,15 @@ static int combat_update_los_mask(ps2_object_t *self, const ps2_object_registry_
     return 1;
 }
 
+/* DC: the first part of 196610 for an object that a saved game left as it
+ * was at the start; static scenery is not updated and keeps its mask. */
+int ps2_object_refresh_sight_mask(ps2_object_t *self) {
+    int32_t x, y;
+    if(self->pool_type < 0x46 || self->id < 0 || self->tile == NULL || self->owner == NULL)
+        return 1;
+    return combat_update_los_mask(self, self->owner->registry, &x, &y);
+}
+
 int ps2_func_196610(ps2_object_t *self, const ps2_object_update_view_t *view) {
     uint8_t ret;
     int res;
@@ -215,11 +224,11 @@ int ps2_func_196610(ps2_object_t *self, const ps2_object_update_view_t *view) {
                                 }
                             }
                         }
+                        if(ps2_func_26AD20(self, 0x80) > 0 &&
+                           ps2_func_26AD60(self, 0x80) < 0)
+                            return -1;
                     }
                 }
-                if(ps2_func_26AD20(self, 0x80) > 0 &&
-                   ps2_func_26AD60(self, 0x80) < 0)
-                    return -1;
             }
         }
     }
@@ -296,7 +305,7 @@ int ps2_func_2734F0(ps2_object_t *self, const ps2_object_update_view_t *view) {
        (master->id == 0x20F || master->id == 0x210 || master->id == 0x2C2)) {
         if(view->object_32C == NULL)
             return update_error("missing func_2734F0 object vt+32C");
-        if(view->object_32C(self, self, 0, 0, self->x, self->y, self->z) < 0)
+        if(view->object_32C(self, self, NULL, NULL, self->x, self->y, self->z) < 0)
             return -1;
     }
     res = ps2_func_196610(self, view);

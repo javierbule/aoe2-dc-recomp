@@ -162,6 +162,8 @@ int ps2_func_1D00C0(ps2_terrain_map_view_t *self, int32_t x, int32_t y) {
     return 1;
 }
 
+uint32_t ps2_navigation_source_version = 1;
+
 static int obstruction_rectangle(const ps2_obstruction_grid_t *self,
                                   int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                                   uint32_t bits) {
@@ -180,7 +182,10 @@ static int obstruction_rectangle(const ps2_obstruction_grid_t *self,
         for(int32_t y = y0; y <= y1; ++y) {
             for(int32_t x = x0; x <= x1; ++x) {
                 uint32_t *tile = &self->tiles[(size_t)y * (size_t)self->width + (size_t)x];
-                *tile = (*tile & UINT32_C(0xFF)) | bits;
+                const uint32_t word = (*tile & UINT32_C(0xFF)) | bits;
+                if(((*tile ^ word) & UINT32_C(0x4000)) != 0)
+                    ++ps2_navigation_source_version;
+                *tile = word;
             }
         }
     }
@@ -788,16 +793,17 @@ int ps2_func_1EE910(ps2_obstruction_view_t *self, uint32_t flags, int32_t player
 
 static int obstruction_add_chunk(ps2_obstruction_pool_t *self, int32_t count) {
     int32_t slot = self->block_count;
-    if(slot < 0 || slot >= PS2_OBSTRUCTION_BLOCK_SLOTS)
-        return spatial_error("original obstruction chunk would overwrite inline tables");
-    if(count < 1 || count > PS2_OBSTRUCTION_RECORD_CAPACITY ||
-       self->total < 0 || self->total > INT32_MAX - count ||
+    ps2_obstruction_record_t *block;
+    if(slot < 0 || slot >= PS2_OBSTRUCTION_BLOCK_SLOTS || count < 1 ||
+       self->total < 0 || count > PS2_OBSTRUCTION_RECORD_CAPACITY - self->total ||
        self->available < 0 || self->available > self->total)
-        return spatial_error("invalid func_1F21E0 obstruction counts");
+        return spatial_error("no obstruction records left");
+    block = ps2_memory_calloc((size_t)count, sizeof(*block));
+    if(block == NULL)
+        return spatial_error("original obstruction record storage allocation failed");
     self->block_count = slot + 1;
     self->block_sizes[slot] = count;
-    memset(self->records, 0, PS2_OBSTRUCTION_RECORD_CAPACITY * sizeof(*self->records));
-    self->blocks[slot] = self->records;
+    self->blocks[slot] = block;
     self->total += count;
     self->available += count;
     if(self->current_block == -1) {
@@ -819,28 +825,26 @@ ps2_obstruction_pool_t *ps2_obstruction_pool_create(int32_t initial, int32_t gro
         spatial_error("original obstruction pool allocation failed");
         return NULL;
     }
-    self->records = malloc(PS2_OBSTRUCTION_RECORD_CAPACITY * sizeof(*self->records));
-    if(self->records == NULL) {
-        spatial_error("original obstruction record storage allocation failed");
-        ps2_obstruction_pool_release(self);
-        return NULL;
-    }
-    self->capacity = 1;
     self->current_block = self->offset = -1;
     self->grow_count = grow;
     if(obstruction_add_chunk(self, initial) < 0) {
         ps2_obstruction_pool_release(self);
         return NULL;
     }
+    self->records = self->blocks[0];
     return self;
 }
 
 static int obstruction_record_belongs(const ps2_obstruction_pool_t *self,
                                        const ps2_obstruction_record_t *record) {
-    uintptr_t base = (uintptr_t)self->records, address = (uintptr_t)record;
-    size_t bytes = PS2_OBSTRUCTION_RECORD_CAPACITY * sizeof(*record);
-    return record != NULL && address >= base && address - base < bytes &&
-        (address - base) % sizeof(*record) == 0;
+    uintptr_t address = (uintptr_t)record;
+    for(int32_t i = 0; i < self->block_count; ++i) {
+        uintptr_t base = (uintptr_t)self->blocks[i];
+        if(address >= base &&
+           address - base < (size_t)self->block_sizes[i] * sizeof(*record))
+            return (address - base) % sizeof(*record) == 0;
+    }
+    return 0;
 }
 
 ps2_obstruction_record_t *ps2_func_1F2320(ps2_obstruction_pool_t *self) {
@@ -864,13 +868,11 @@ ps2_obstruction_record_t *ps2_func_1F2320(ps2_obstruction_pool_t *self) {
     }
     if(self->current_block < 0 || self->current_block >= self->block_count ||
        self->current_block >= PS2_OBSTRUCTION_BLOCK_SLOTS || self->offset < 0 ||
-       self->offset >= self->block_sizes[self->current_block] ||
-       self->offset >= PS2_OBSTRUCTION_RECORD_CAPACITY ||
-       self->blocks[self->current_block] != self->records) {
+       self->offset >= self->block_sizes[self->current_block]) {
         spatial_error("invalid func_1F2320 obstruction cursor/block");
         return NULL;
     }
-    record = &self->records[self->offset];
+    record = &self->blocks[self->current_block][self->offset];
     --self->available;
     if(++self->offset == self->block_sizes[self->current_block]) {
         ++self->current_block;
@@ -895,7 +897,8 @@ int ps2_func_1F24A0(ps2_obstruction_pool_t *self, ps2_obstruction_record_t *reco
 void ps2_obstruction_pool_release(ps2_obstruction_pool_t *self) {
     if(self == NULL)
         return;
-    free(self->records);
+    for(int32_t i = 0; i < self->block_count; ++i)
+        free(self->blocks[i]);
     free(self);
 }
 
@@ -933,8 +936,7 @@ ps2_obstruction_view_t *ps2_obstruction_view_create(ps2_obstruction_grid_t *grid
         ++self->level_count;
     }
     self->cells = calloc(PS2_OBSTRUCTION_CELL_COUNT, sizeof(*self->cells));
-    self->storage = calloc(PS2_OBSTRUCTION_CELL_COUNT * PS2_OBSTRUCTION_CELL_CHUNK,
-                           sizeof(*self->storage));
+    self->storage = calloc(PS2_OBSTRUCTION_CELL_COUNT, sizeof(*self->storage));
     if(self->cells == NULL || self->storage == NULL) {
         spatial_error("original obstruction hierarchy storage allocation failed");
         ps2_obstruction_view_release(self);
@@ -965,6 +967,9 @@ ps2_obstruction_view_t *ps2_obstruction_view_create(ps2_obstruction_grid_t *grid
 void ps2_obstruction_view_release(ps2_obstruction_view_t *self) {
     if(self == NULL)
         return;
+    if(self->storage != NULL)
+        for(int32_t i = 0; i < PS2_OBSTRUCTION_CELL_COUNT; ++i)
+            free(self->storage[i]);
     free(self->cells);
     free(self->storage);
     free(self);
@@ -998,9 +1003,8 @@ static int obstruction_detach(ps2_obstruction_view_t *self,
     if(index < 0 || index >= self->cell_count)
         return spatial_error("original obstruction prior cell outside hierarchy");
     cell = &self->cells[index];
-    if(cell->records != self->storage + index * PS2_OBSTRUCTION_CELL_CHUNK ||
-       cell->count < 0 ||
-       cell->count > (PS2_OBSTRUCTION_CELL_COUNT - index) * PS2_OBSTRUCTION_CELL_CHUNK ||
+    if(cell->records != self->storage[index] ||
+       cell->count < 0 || cell->count > cell->capacity ||
        slot < 0 || slot >= cell->count || cell->records[slot] != record)
         return spatial_error("invalid original obstruction prior cell membership");
     if(slot + 1 < cell->count) {
@@ -1017,20 +1021,23 @@ static int obstruction_detach(ps2_obstruction_view_t *self,
 static int obstruction_cell_append(ps2_obstruction_view_t *self,
                                 ps2_obstruction_record_t *record, int32_t index, int32_t *slot) {
     ps2_obstruction_cell_t *cell = &self->cells[index];
-    if(cell->count < 0 || cell->capacity < 0 ||
-       cell->count >= (PS2_OBSTRUCTION_CELL_COUNT - index) * PS2_OBSTRUCTION_CELL_CHUNK)
+    if(cell->count < 0 || cell->capacity < 0 || cell->count > cell->capacity ||
+       cell->capacity > PS2_OBSTRUCTION_RECORD_CAPACITY * 2)
         return spatial_error("original obstruction append outside cell backing");
-    if(cell->count >= cell->capacity) {
-        if(cell->capacity > INT32_MAX - PS2_OBSTRUCTION_CELL_CHUNK)
-            return spatial_error("original obstruction cell capacity overflow");
-        cell->capacity += PS2_OBSTRUCTION_CELL_CHUNK;
-        if(cell->capacity == PS2_OBSTRUCTION_CELL_CHUNK) {
-            cell->records = self->storage + index * PS2_OBSTRUCTION_CELL_CHUNK;
-            memset(cell->records, 0, PS2_OBSTRUCTION_CELL_CHUNK * sizeof(*cell->records));
-        }
-    }
-    if(cell->records != self->storage + index * PS2_OBSTRUCTION_CELL_CHUNK)
+    if(cell->records != self->storage[index])
         return spatial_error("invalid original obstruction cell backing pointer");
+    if(cell->count >= cell->capacity) {
+        int32_t capacity = cell->capacity > 0 ? cell->capacity * 2 : PS2_OBSTRUCTION_CELL_CHUNK;
+        ps2_obstruction_record_t **records =
+            ps2_memory_calloc((size_t)capacity, sizeof(*records));
+        if(records == NULL)
+            return spatial_error("obstruction cell list allocation failed");
+        if(cell->count > 0)
+            memcpy(records, cell->records, (size_t)cell->count * sizeof(*records));
+        free(self->storage[index]);
+        self->storage[index] = cell->records = records;
+        cell->capacity = capacity;
+    }
     *slot = cell->count++;
     cell->records[*slot] = record;
     return 1;
@@ -1165,6 +1172,10 @@ static void obstruction_tile_bounds(const ps2_object_t *object,
     /* SDK returns signed limits; the original addiu -1 wraps. */
     for(int i = 2; i < 4; ++i)
         bounds[i] = bounds[i] == INT32_MIN ? INT32_MAX : bounds[i] - 1;
+}
+
+void ps2_obstruction_tile_bounds(const ps2_object_t *object, int32_t bounds[4]) {
+    obstruction_tile_bounds(object, object->master, bounds);
 }
 
 int ps2_func_1EDA80(ps2_obstruction_view_t *self, ps2_object_t *object) {

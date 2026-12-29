@@ -116,7 +116,8 @@ static void check_real_services(void) {
     ps2_group_t group = {.id = 42, .count = 1, .ids = &group_id,
                          .members = &member, .capacity = 1}, sentinel = {0};
     ps2_group_workspace_t scratch = {0};
-    ps2_group_view_t groups = {world, &sentinel, &scratch, ps2_group_leave_object};
+    ps2_group_view_t groups = {.registry = world, .sentinel = &sentinel, .workspace = &scratch,
+                               .leave_group = ps2_group_leave_object};
     uint32_t words[32] = {0};
     ps2_obstruction_grid_t grid = {.width = 8, .height = 4, .tiles = words, .tile_count = 32};
     ps2_obstruction_pool_t *pool = ps2_obstruction_pool_create(8, 8);
@@ -602,14 +603,13 @@ static void check_path_smoothing(void) {
         node.vectors = route;
         node.f20 = node.f21 = 3;
         memcpy(before, route, sizeof(before));
-        query->storage[0] = &obstacle;
-        query->cells[0].records = query->storage;
+        ps2_obstruction_record_t *obstacles[1] = {&obstacle};
+        query->cells[0].records = obstacles;
         query->cells[0].count = 1;
-        query->cells[0].capacity = 192;
+        query->cells[0].capacity = 1;
         assert(ps2_func_1DBC70(&object, &view, &node) == 1 && node.f20 == 3 &&
                memcmp(route, before, sizeof(before)) == 0);
-        query->cells[0].count = 0;
-        query->storage[0] = NULL;
+        query->cells[0] = (ps2_obstruction_cell_t){0};
         tiles[1 * 8 + 3] = 8;
         tiles[7 * 8 + 7] = 0x80;
         memcpy(saved_tiles, tiles, sizeof(tiles));

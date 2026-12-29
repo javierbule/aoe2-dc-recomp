@@ -63,4 +63,14 @@ int ps2_func_35DA00(ps2_action_state_t *, int32_t, const ps2_action_dispatch_vie
 int ps2_func_35DB90(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 66 vt+64 */
 int ps2_func_35D8A0(ps2_action_state_t *, const ps2_action_dispatch_view_t *);          /* 66 vt+68 */
 
+/* Monks (68 convert, 69 heal) and repair (6A). */
+int ps2_func_354D20(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 68 vt+24 */
+int ps2_func_355540(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 68 vt+64 */
+int ps2_func_354C30(ps2_action_state_t *, const ps2_action_dispatch_view_t *);          /* 68 vt+68 */
+int ps2_func_359760(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 69 vt+24 */
+int ps2_func_3597F0(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 69 vt+64 */
+int ps2_func_3602D0(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 6A vt+24 */
+int ps2_func_360320(ps2_action_state_t *, int32_t, const ps2_action_dispatch_view_t *); /* 6A vt+64 */
+int ps2_func_360190(ps2_action_state_t *, const ps2_action_dispatch_view_t *);          /* 6A vt+68 */
+
 #endif

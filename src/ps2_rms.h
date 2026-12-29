@@ -24,18 +24,20 @@ typedef struct {
     int ai_civ;         /* 1..13 real PS2 civs in E[173..185] */
     int ai_civ_extra[2]; /* optional civ overrides for players 3 and 4 */
     int game_mode;      /* PS2_RMS_MODE_* */
-    int difficulty;     /* 0 hardest .. 4 easiest; stored, not yet simulated */
+    int difficulty;     /* 0 hardest .. 4 easiest */
     int resources;      /* 0 standard, 1 low, 2 medium, 3 high */
     int population;     /* requested population limit */
     int starting_age;   /* 0 standard, 2 dark .. 6 post-imperial */
     int reveal_map;     /* 0 normal, 1 explored, 2 all visible */
     int victory;        /* 0 standard, 1 conquest, 7 time, 8 score */
-    int victory_time;   /* years, stored pending simulation support */
-    int victory_score;  /* stored pending simulation support */
+    int victory_time;   /* world+9DB0: ten per year shown, two per second */
+    int victory_score;  /* points a player or team needs */
     int fixed_positions;
     int team_together;
     int all_techs;
-    int lock_teams;
+    int16_t lock_teams;
+    int16_t rules; /* PS2_RULES_*. With lock_teams it fills one old int, so
+                    * games saved before it existed read 0. */
     int player_color[4]; /* map colour index 0..7, stored */
     int player_team[4];  /* 0 none (-), 1..4, stored */
     uint32_t seed;

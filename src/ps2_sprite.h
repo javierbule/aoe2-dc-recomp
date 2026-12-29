@@ -130,7 +130,7 @@ typedef struct {
 } ps2_animated_sprite_pool_t;
 
 #ifdef _arch_dreamcast
-enum { PS2_STATIC_SPRITE_COUNT = 2400 };
+enum { PS2_STATIC_SPRITE_COUNT = 4000 };
 #else
 enum { PS2_STATIC_SPRITE_COUNT = 4000 };
 #endif

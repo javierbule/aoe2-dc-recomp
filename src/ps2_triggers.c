@@ -15,8 +15,7 @@
 #endif
 
 enum {
-    TRIG_TICK_INTERVAL_MS = 250,
-    TRIG_DIFFICULTY_NORMAL = 1
+    TRIG_TICK_INTERVAL_MS = 250
 };
 
 static uint64_t trigger_elapsed_ms(const ps2_live_world_t *w, int32_t index) {
@@ -218,6 +217,8 @@ static int eval_condition(ps2_live_world_t *w, int trig_idx, const ps2_scn_condi
         ps2_object_t *o = ps2_live_world_find_scn_id(w, p[2]);
         return object_is_selected(w, o);
     }
+    case 12: /* AI Signal (290250) */
+        return p[15] >= 0 && p[15] < 256 && w->ai_signals[p[15]] != 0;
     case 13: /* Player Defeated */
         if(!valid_player(w, p[5])) {
             fprintf(stderr, "ps2 triggers: invalid defeat condition player %" PRId32 "\n", p[5]);
@@ -231,15 +232,22 @@ static int eval_condition(ps2_live_world_t *w, int trig_idx, const ps2_scn_condi
     case 15: { /* Object Visible */
         ps2_object_t *o = ps2_live_world_find_scn_id(w, p[2]);
         int pl = valid_player(w, p[5]) ? p[5] : w->active_player;
-        return o != NULL && o->state <= 2 && ps2_func_197F40(o, &w->players[pl]) > 0;
+        return o != NULL && o->state <= 2 && ps2_live_world_on_screen(w, o) &&
+               ps2_func_197F40(o, &w->players[pl]) > 0;
     }
     case 16: { /* Object Not Visible */
         ps2_object_t *o = ps2_live_world_find_scn_id(w, p[2]);
         int pl = valid_player(w, p[5]) ? p[5] : w->active_player;
-        return o == NULL || o->state > 2 || ps2_func_197F40(o, &w->players[pl]) == 0;
+        return o != NULL && (o->state > 2 || !ps2_live_world_on_screen(w, o) ||
+                             ps2_func_197F40(o, &w->players[pl]) == 0);
     }
     case 19: /* Difficulty Level */
-        return p[0] == TRIG_DIFFICULTY_NORMAL;
+        return p[0] <= w->difficulty;
+    case 18: { /* Units Garrisoned */
+        ps2_object_t *o = ps2_live_world_find_scn_id(w, p[2]);
+        int inside = o != NULL ? ps2_func_268530(o) : 0;
+        return inside < 0 ? -1 : inside > 0 && p[0] <= inside;
+    }
     default:
         return 0;
     }
@@ -305,39 +313,35 @@ static int collect_effect_targets(ps2_live_world_t *w, const ps2_scn_effect_t *e
     return 0;
 }
 
-static void transfer_owner(ps2_live_world_t *w, ps2_object_t *o, int new_player) {
-    ps2_object_player_t *old_pl, *new_pl;
-    if(o == NULL || o->owner == NULL || !valid_player(w, new_player))
-        return;
-    old_pl = o->owner;
-    if(old_pl->number == new_player)
-        return;
-    new_pl = &w->players[new_player];
-    if(o->vtable != NULL && o->vtable->remove_vision != NULL)
-        (void)o->vtable->remove_vision(o, old_pl, 0, -1, 0);
-    (void)ps2_func_207890(old_pl, o, 0, 0, o->player_index);
-    o->owner = new_pl;
-    o->player_index = (int16_t)ps2_func_2077B0(new_pl, o, 0, 0);
-    if(o->vtable != NULL && o->vtable->reveal != NULL)
-        (void)o->vtable->reveal(o, new_pl, 0, -1, 0);
+/* 301A90: effects 14 and 15 only call the object's vt+80 and vt+7C, which take
+ * care of its orders, sight, tile, counts and annexes. */
+static int remove_or_kill_object(ps2_object_t *o, int kill) {
+    if(o == NULL || o->vtable == NULL || (kill && o->state > 2))
+        return 0;
+    if(o->vtable->state3 == NULL || o->vtable->state7 == NULL)
+        return -1;
+    return kill ? o->vtable->state3(o) : o->vtable->state7(o);
 }
 
-static void remove_or_kill_object(ps2_live_world_t *w, ps2_object_t *o, int kill) {
-    if(o == NULL || o->state > 2)
-        return;
-    if(kill) {
-        o->hitpoints = 0.0f;
-        o->state = 3;
-    } else {
-        if(o->owner != NULL && o->vtable != NULL && o->vtable->remove_vision != NULL)
-            (void)o->vtable->remove_vision(o, o->owner, 0, -1, 0);
-        if(w->obs_view != NULL && o->master != NULL && o->master->obstruction_kind != 0)
-            (void)ps2_func_1EDF20(w->obs_view, o);
-        if(o->owner != NULL)
-            (void)ps2_func_207890(o->owner, o, 0, 0, o->player_index);
-        o->hitpoints = 0.0f;
-        o->state = 5;
-    }
+int ps2_triggers_objective_touched(const ps2_live_world_t *w) {
+    const ps2_scn_triggers_t *trigs;
+    if(w == NULL || w->session == NULL || w->session->world == NULL || w->trig_enabled == NULL)
+        return 0;
+    trigs = &w->session->world->triggers;
+    for(int32_t i = 0; i < trigs->count; ++i)
+        if(trigs->triggers[i].f05 != 0 && w->trig_enabled[i] != trigs->triggers[i].enabled)
+            return 1;
+    return 0;
+}
+
+/* 303240 and 302E00: an objective that changes is announced, once until the
+ * player reads them. */
+static int objective_changes(ps2_live_world_t *w, int32_t tid) {
+    const ps2_scn_triggers_t *trigs = &w->session->world->triggers;
+    if(trigs->triggers[tid].f05 == 0 || w->objectives_changed != 0)
+        return 0;
+    w->objectives_changed = 1;
+    return ps2_live_world_objective_changed(w);
 }
 
 static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
@@ -349,9 +353,10 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
     switch(e->type) {
     case 1: /* Change Diplomacy */
         if(valid_player(w, p[7]) && valid_player(w, p[8])) {
-            uint8_t dip = (uint8_t)(p[3] >= 0 ? p[3] : 0);
-            w->diplomacy[p[7]][p[8]] = dip;
-            w->players[p[7]].relations[p[8]] = (dip == 0 || p[7] == p[8]) ? 1 : 0;
+            /* 2CE430 ignores any other stance */
+            if((p[3] == 0 || p[3] == 1 || p[3] == 3) &&
+               ps2_live_world_set_stance(w, p[7], p[8], p[3]) < 0)
+                return -1;
         }
         break;
     case 2: /* Research Technology */
@@ -361,6 +366,29 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
         break;
     case 6: /* Unlock Gate */
     case 7: /* Lock Gate */
+        if(collect_effect_targets(w, e, &tgt) < 0)
+            return -1;
+        for(i = 0; i < tgt.count; ++i)
+            if(ps2_live_world_lock_gate(w, tgt.items[i], e->type == 7) < 0) {
+                free(tgt.items);
+                return -1;
+            }
+        break;
+    case 17: /* Unload */
+    case 22: /* Stop Unit */
+        if(collect_effect_targets(w, e, &tgt) < 0)
+            return -1;
+        for(i = 0; i < tgt.count; ++i) {
+            ps2_object_t *u = tgt.items[i];
+            if(u->master == NULL || (e->type == 22 && u->master->type == 60))
+                continue;
+            if((e->type == 17
+                    ? ps2_live_world_unload_effect(w, u, (float)p[14], (float)p[15])
+                    : ps2_live_world_stop_object(w, u)) < 0) {
+                free(tgt.items);
+                return -1;
+            }
+        }
         break;
     case 3:  /* Send Chat */
     case 20: /* Display Instructions */
@@ -397,7 +425,10 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
                ps2_live_world_record_message(w, destination) < 0)
                 return -1;
             if(e->type == 3)
-                w->instruction_timer_ms = p[12] > 0 ? (uint32_t)p[12] * 1000u : 12000u;
+                w->instruction_timer_ms = PS2_LIVE_CHAT_MS;
+            else /* 245F90: seconds; without them it stays until cleared */
+                w->instruction_left_ms[p[22] >= 0 && p[22] < 3 ? p[22] : 0] =
+                    p[12] > 0 ? p[12] * 1000 : 0;
             w->audio_events |= PS2_LIVE_AUDIO_BANNER;
         }
         break;
@@ -406,6 +437,12 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             w->instruction_extra[p[22] - 1][0] = '\0';
         else
             w->instruction_text[0] = '\0';
+        break;
+    case 10: /* AI Script Goal: only the computer player's vt+0x14C (2E1700)
+              * does anything, and it records the event for every script. */
+        if(valid_player(w, p[7]) && p[7] != w->active_player &&
+           p[0] >= 0 && p[0] < 256)
+            w->ai_events[p[0]] = 1u;
         break;
     case 5: /* Tribute */
         if(valid_player(w, p[7]) && valid_player(w, p[8])) {
@@ -439,6 +476,8 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
     case 8: /* Activate Trigger */
         if(p[13] >= 0 && p[13] < trigs->count && w->trig_enabled != NULL) {
             if(w->trig_enabled[p[13]] != PS2_TRIGGER_ACTIVE) {
+                if(objective_changes(w, p[13]) < 0)
+                    return -1;
                 w->trig_start_ms[p[13]] = w->world_time_ms - w->trig_start_ms[p[13]];
                 w->trig_enabled[p[13]] = PS2_TRIGGER_ACTIVE;
             }
@@ -446,6 +485,9 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
         break;
     case 9: /* Deactivate Trigger */
         if(p[13] >= 0 && p[13] < trigs->count && w->trig_enabled != NULL) {
+            if(w->trig_enabled[p[13]] != PS2_TRIGGER_DISABLED &&
+               objective_changes(w, p[13]) < 0)
+                return -1;
             if(w->trig_enabled[p[13]] == PS2_TRIGGER_ACTIVE)
                 w->trig_start_ms[p[13]] = w->world_time_ms - w->trig_start_ms[p[13]];
             w->trig_enabled[p[13]] = PS2_TRIGGER_DISABLED;
@@ -464,11 +506,33 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             }
         }
         break;
-    case 12: /* Task Object */
-    case 19: /* Patrol */
+    case 19: /* Patrol: 19F960, back and forth from where each one is */
+        if(p[14] < 0 || p[15] < 0)
+            break;
         if(collect_effect_targets(w, e, &tgt) < 0)
             return -1;
-        if(p[14] >= 0 && p[15] >= 0) {
+        for(i = 0; i < tgt.count; ++i)
+            if(ps2_live_world_patrol(w, tgt.items[i], (float)p[14], (float)p[15]) < 0) {
+                free(tgt.items);
+                return -1;
+            }
+        break;
+    case 23: /* Shows the order buttons that a new player does not see at first
+              * (252D20); this port always shows them. */
+        break;
+    case 12: /* Task Object */
+        if(collect_effect_targets(w, e, &tgt) < 0)
+            return -1;
+        if(p[5] >= 0) { /* the place is an object */
+            ps2_object_t *place = ps2_live_world_find_scn_id(w, p[5]);
+            for(i = 0; place != NULL && i < tgt.count; ++i) {
+                ps2_object_t *u = tgt.items[i];
+                if(u != place && u->fCC != NULL && u->master != NULL &&
+                   u->master->type != 60 && u->master->speed > 0.0f)
+                    (void)ps2_func_13A280(u, place, -1, place->x, place->y, place->z,
+                                          &w->action_queue_view);
+            }
+        } else if(p[14] >= 0 && p[15] >= 0) {
             for(i = 0; i < tgt.count; ++i) {
                 ps2_object_t *u = tgt.items[i];
                 if(u->fCC != NULL && u->master != NULL && u->master->speed > 0.0f) {
@@ -479,16 +543,19 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             }
         }
         break;
-    case 13: /* Declare Victory: 204AF0 */
-        if(valid_player(w, p[7]))
-            ps2_live_world_declare_victory(w, p[7]);
+    case 13: /* Declare Victory: 204A90. Scenarios award several allies in a
+              * row, and some name slots that have no player. */
+        ps2_live_world_award_victory(w, p[7]);
         break;
     case 14: /* Kill Object */
     case 15: /* Remove Object */
         if(collect_effect_targets(w, e, &tgt) < 0)
             return -1;
         for(i = 0; i < tgt.count; ++i)
-            remove_or_kill_object(w, tgt.items[i], e->type == 14);
+            if(remove_or_kill_object(tgt.items[i], e->type == 14) < 0) {
+                free(tgt.items);
+                return -1;
+            }
         break;
     case 16: /* Change View */
         if(p[7] == w->active_player && p[14] >= 0 && p[15] >= 0) {
@@ -502,7 +569,10 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             if(collect_effect_targets(w, e, &tgt) < 0)
                 return -1;
             for(i = 0; i < tgt.count; ++i)
-                transfer_owner(w, tgt.items[i], p[8]);
+                if(ps2_live_world_change_owner(w, tgt.items[i], p[8]) < 0) {
+                    free(tgt.items);
+                    return -1;
+                }
         }
         break;
     default:
@@ -557,6 +627,48 @@ int ps2_triggers_init(ps2_live_world_t *w) {
         return -1;
     w->trigger_accum_ms = TRIG_TICK_INTERVAL_MS;
     return 0;
+}
+
+int ps2_triggers_text(const ps2_live_world_t *w, int index, char *out, size_t size) {
+    const ps2_scn_triggers_t *all = &w->session->world->triggers;
+    for(int32_t i = 0; i < all->count; ++i)
+        for(int32_t j = 0; j < all->triggers[i].effect_count; ++j) {
+            const ps2_scn_effect_t *e = &all->triggers[i].effects[j];
+            const char *text;
+            char copy[512];
+            if((e->type != 3 && e->type != 20) || index-- > 0)
+                continue;
+            text = e->param[10] > 0 ? ps2_ui_string((unsigned)e->param[10]) : "";
+            if(text[0] == '\0')
+                text = e->text != NULL ? e->text : "";
+            if(e->type == 20) {
+                snprintf(copy, sizeof copy, "%s", text);
+                text = copy;
+            }
+            sanitize_text(out, size, text);
+            return 1;
+        }
+    return 0;
+}
+
+void ps2_triggers_restart_texts(ps2_live_world_t *w) {
+    const ps2_scn_triggers_t *all = &w->session->world->triggers;
+    char text[1024];
+    int index = 0;
+    memset(w->instruction_left_ms, 0, sizeof w->instruction_left_ms);
+    memset(w->chat_left_ms, 0, sizeof w->chat_left_ms);
+    w->chat_left_ms[0] = w->instruction_timer_ms;
+    for(int32_t i = 0; i < all->count; ++i)
+        for(int32_t j = 0; j < all->triggers[i].effect_count; ++j) {
+            const ps2_scn_effect_t *e = &all->triggers[i].effects[j];
+            int slot = e->param[22] >= 0 && e->param[22] < 3 ? e->param[22] : 0;
+            if(e->type != 3 && e->type != 20)
+                continue;
+            if(ps2_triggers_text(w, index++, text, sizeof text) != 0 && e->type == 20 &&
+               e->param[12] > 0 && text[0] != '\0' &&
+               strcmp(text, slot == 0 ? w->instruction_text : w->instruction_extra[slot - 1]) == 0)
+                w->instruction_left_ms[slot] = e->param[12] * 1000;
+        }
 }
 
 int ps2_triggers_save(const ps2_live_world_t *w, uint8_t **data, size_t *size) {
@@ -689,6 +801,14 @@ int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
             w->instruction_timer_ms -= dt_ms;
         }
     }
+    for(int i = 0; i < 3; ++i)
+        if(w->instruction_left_ms[i] > 0) {
+            w->instruction_left_ms[i] -= (int32_t)dt_ms;
+            if(w->instruction_left_ms[i] <= 0)
+                w->instruction_left_ms[i] = -1;
+        }
+    for(int i = 0; i < PS2_LIVE_CHAT_LINES; ++i)
+        w->chat_left_ms[i] -= w->chat_left_ms[i] < dt_ms ? w->chat_left_ms[i] : dt_ms;
     trigs = &w->session->world->triggers;
     if(trigs->count <= 0 || trigs->triggers == NULL || w->trig_enabled == NULL)
         return 0;
@@ -730,6 +850,8 @@ int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
                 return -1;
         }
         if(!t->looping) {
+            if(w->trig_enabled[tid] != PS2_TRIGGER_COMPLETED && objective_changes(w, tid) < 0)
+                return -1;
             w->trig_enabled[tid] = PS2_TRIGGER_COMPLETED;
             w->trig_start_ms[tid] = 0u;
         } else {

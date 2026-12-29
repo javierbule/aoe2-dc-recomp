@@ -44,6 +44,7 @@ typedef struct ps2_combat_damage_view {
     const ps2_object_damage_view_t *damage_view;
     const struct ps2_sprite_creation_view *sprites;
     const ps2_math_tables_t *math;
+    const ps2_map_objects_t *map_objects;  /* what stands on each tile, for 2777A0 */
     const uint32_t *world_time_ms;
     int32_t cheat_instant_kill; /* gp-7640 game+9C4 != 0 gate for instant villager/hero rules */
     int (*object_154_gate)(const ps2_object_t *self, int16_t attacker_class);
@@ -51,6 +52,14 @@ typedef struct ps2_combat_damage_view {
     int (*spawn_projectile)(ps2_object_t *attacker, const ps2_object_master_t *proj_master,
                             float x, float y, float z,
                             ps2_object_t **out_proj); /* overrides/uses master->create */
+    /* Player vt+A4: create an object of that player's own master. */
+    int (*create_object)(ps2_object_player_t *player, int32_t id, float x, float y, float z,
+                         ps2_object_t **out);
+    /* PS2_RULES_COUNTS: 26EF50 for buildings and all the counts of 274320. */
+    uint8_t full_counts;
+    int (*give_to_gaia)(ps2_object_t *object); /* vt+58 with the first player */
+    /* 27B700 on the player's time line: 5 a wonder, 7 a castle razed. */
+    int (*razed_event)(ps2_object_player_t *player, uint32_t kind, int32_t victim);
 } ps2_combat_damage_view_t;
 
 /* Task lookup & auto-task helpers matching SLES-50282. */
@@ -90,15 +99,35 @@ int ps2_func_195F40(ps2_object_t *self, float factor, int32_t n_atk,
                     const ps2_technology_attack_t *attacks,
                     ps2_object_player_t *attacker_player, ps2_object_t *attacker,
                     const ps2_combat_damage_view_t *view);
+int ps2_func_26EF50(ps2_object_t *self, float factor, int32_t n_atk,
+                    const ps2_technology_attack_t *attacks,
+                    ps2_object_player_t *attacker_player, ps2_object_t *attacker,
+                    const ps2_combat_damage_view_t *view);
 int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
                     const ps2_technology_attack_t *attacks,
                     ps2_object_player_t *attacker_player, ps2_object_t *attacker,
                     const ps2_combat_damage_view_t *view);
 int ps2_func_195DD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
-                    float factor, const ps2_combat_damage_view_t *view);
+                    float x, float y, float z, float factor,
+                    const ps2_combat_damage_view_t *view);
+int ps2_func_275700(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                    float x, float y, float z, float factor,
+                    const ps2_combat_damage_view_t *view);
+/* Damage of master+FC tiles around (x, y). */
+int ps2_func_2777A0(ps2_object_t *self, ps2_object_t *source, const ps2_object_t *skip,
+                    const ps2_object_t *target, float x, float y,
+                    const ps2_combat_damage_view_t *view);
 int ps2_func_1D8650(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object_t *target,
                     float max_range, uint32_t shot,
                     const ps2_action_queue_view_t *queue);
+int ps2_func_1D8710(ps2_object_t *projectile, ps2_object_t *attacker, ps2_object_t *target,
+                    float x, float y, float z, float max_range, uint32_t shot,
+                    const ps2_action_queue_view_t *queue);
+int ps2_func_274FD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
+                    const ps2_combat_damage_view_t *view);
+/* The same attack at a point of the ground. */
+int ps2_func_274D20(ps2_object_t *self, ps2_object_t *source, float x, float y, float z,
+                    const ps2_combat_damage_view_t *view);
 int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
                     const ps2_combat_damage_view_t *view);
 

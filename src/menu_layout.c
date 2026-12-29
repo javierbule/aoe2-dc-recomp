@@ -1,6 +1,8 @@
 #include "menu_layout.h"
 
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "dc_instructions_text.h"
 #include "ps2_ui.h"
@@ -47,7 +49,7 @@ static const unsigned settings_labels[] = {
 static const int settings_rects[][4] = {
     {188, 10, 264, 30}, {390, 40, 229, 352}, {390, 40, 0, 0},
     {390, 40, 0, 0}, {28, 72, 253, 24}, {28, 99, 253, 24},
-    {28, 126, 253, 24}, {28, 153, 253, 24}, {170, 398, 140, 30},
+    {28, 126, 253, 24}, {28, 153, 253, 24}, {162, 398, 156, 30},
     {330, 398, 140, 30}
 };
 static const unsigned settings_dialog_labels[] = {
@@ -131,7 +133,8 @@ static int instruction_row_of(dc_screen_t screen) {
 #define SETTINGS_DIALOG_COUNT ((int)(sizeof(settings_dialog_labels) / sizeof(settings_dialog_labels[0])))
 
 /* func_00254BB0: campaign slot hotspots and label rects; slots 4..6 are
- * unused (0,0,1,1). Slot s shows frames 1+4s of SLP 50232, label
+ * unused (0,0,1,1). The labels are wider here than the original's 90 and 126,
+ * which cut "Joan of Arc" and "Genghis Khan" in some languages. Slot s shows frames 1+4s of SLP 50232, label
  * 34928+30s and description 35928+30s (func_002550A0). */
 typedef struct {
     int slot;
@@ -140,10 +143,10 @@ typedef struct {
     dc_screen_t target;
 } slot_t;
 static const slot_t slots[] = {
-    {0, 141, 115, 71, 64, 60, 170, 90, 38, DC_SCREEN_CAM_JOAN},
+    {0, 141, 115, 71, 64, 60, 170, 130, 38, DC_SCREEN_CAM_JOAN},
     {1, 408, 340, 71, 59, 400, 316, 108, 18, DC_SCREEN_CAM_SALADIN},
-    {2, 466, 167, 77, 89, 420, 244, 90, 38, DC_SCREEN_CAM_GENGHIS},
-    {3, 288, 181, 66, 61, 254, 160, 126, 18, DC_SCREEN_CAM_BARBAROSSA},
+    {2, 466, 167, 77, 89, 420, 244, 130, 38, DC_SCREEN_CAM_GENGHIS},
+    {3, 288, 181, 66, 61, 254, 160, 150, 18, DC_SCREEN_CAM_BARBAROSSA},
     {7, 194, 45, 59, 64, 245, 76, 252, 40, DC_SCREEN_TUTORIAL}
 };
 #define SLOT_COUNT ((int)(sizeof(slots) / sizeof(slots[0])))
@@ -494,7 +497,7 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
             button(out, 220, 388, 200, 30,
                    c == 8 && !tutorial_from_campaigns ? 11252 : 11251);
         } else if(choice == n + 1) {
-            button(out, 32, 388, 100, 30, 9290);
+            button(out, 28, 388, 110, 30, 9290);
         } else {
             int r[8];
             if(ps2_ui_flag_rect(c, choice, r) != 0)
@@ -515,9 +518,25 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
                     out->frame += 1;
                 out->focus_frame = 2 + 4 * choice;
             }
-            set_rect(out->label, r[4], r[5], r[6], r[7]);
             /* create_text with string 0x7FFF + 0x872 + 30 (c - 1) + i. */
             out->label_id = 34929u + 30u * (unsigned)(c - 1) + (unsigned)choice;
+            /* The original splits the words wider than the label, and the
+             * fourth of Genghis Khan touches the second. */
+            if(c == 3 && choice == 3)
+                r[4] -= 22;
+            for(const char *p = ps2_ui_string(out->label_id); *p != '\0';) {
+                char word[64];
+                const int length = (int)strcspn(p, " \n");
+                snprintf(word, sizeof word, "%.*s", length, p);
+                if(ps2_ui_text_width(2, word) > r[6]) {
+                    const int more = ps2_ui_text_width(2, word) - r[6];
+                    r[4] -= more / 2;
+                    r[6] += more;
+                }
+                p += length;
+                p += *p != '\0';
+            }
+            set_rect(out->label, r[4], r[5], r[6], r[7]);
         }
         return 0;
     }
@@ -598,13 +617,12 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
             static const dc_screen_t targets[] = {
                 DC_SCREEN_MAIN_SINGLE, DC_SCREEN_COUNT, DC_SCREEN_TUTORIAL,
                 DC_SCREEN_HISTORY, DC_SCREEN_MAIN_PLAYER, DC_SCREEN_OPTIONS};
-            if(targets[choice] == DC_SCREEN_COUNT ||
-               targets[choice] == DC_SCREEN_HISTORY)
+            if(targets[choice] == DC_SCREEN_COUNT)
                 return PS2_MENU_NOT_PORTED;
             if(targets[choice] == DC_SCREEN_TUTORIAL)
                 tutorial_from_campaigns = 0;
             *screen = targets[choice];
-            return PS2_MENU_NAVIGATE;
+            return *screen == DC_SCREEN_HISTORY ? PS2_MENU_HISTORY : PS2_MENU_NAVIGATE;
         }
         case DC_SCREEN_MAIN_SINGLE:
             if(choice == 0) {
@@ -620,7 +638,7 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 *screen = DC_SCREEN_GAME_SETTINGS;
                 return PS2_MENU_GAME_MODE;
             }
-            return PS2_MENU_NOT_PORTED; /* Saved Game */
+            return PS2_MENU_SAVED_GAMES;
         case DC_SCREEN_GAME_SETTINGS:
             if(choice > 0 && choice < 4)
                 return PS2_MENU_OPEN_SETTINGS;
@@ -653,7 +671,7 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 return civ_dialog_item_visible(choice) ? PS2_MENU_SETTING
                                                        : PS2_MENU_INVALID;
             if(choice == CIV_DIALOG_TECH)
-                return PS2_MENU_NOT_PORTED;
+                return PS2_MENU_TECH_TREE;
             ps2_menu_back(screen);
             return choice == 13 ? PS2_MENU_APPLY_SETTINGS
                                 : PS2_MENU_CANCEL_SETTINGS;

@@ -2,6 +2,9 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 #include "ps2_ai.h"
+#include "ps2_ai_script.h"
+#include "ps2_ai_symbols.h"
+#include "ps2_ai_units.h"
 #include "ps2_live_world.h"
 #include "ps2_math.h"
 #include "ps2_random.h"
@@ -55,7 +58,43 @@ enum {
     AI_OP_DIFFICULTY,
     AI_OP_CIV_SELECTED,
     AI_OP_SN,
-    AI_OP_DROPSITE_DIST
+    AI_OP_DROPSITE_DIST,
+    AI_OP_EVENT,
+    AI_OP_PLAYER_IN_GAME,
+    AI_OP_PLAYER_UNIT_COUNT,
+    AI_OP_SOLDIERS,
+    AI_OP_ATTACK_SOLDIERS,
+    AI_OP_DEFEND_SOLDIERS,
+    AI_OP_XOR,
+    AI_OP_ZERO,
+    AI_OP_AGE_TIME,
+    AI_OP_TECH_AVAILABLE,
+    AI_OP_TECH_DONE,
+    AI_OP_AVAILABLE,
+    AI_OP_AFFORD_UNIT,
+    AI_OP_AFFORD_BUILDING,
+    AI_OP_START_RESOURCES,
+    AI_OP_MAP_TYPE,
+    AI_OP_IDLE_FARMS,
+    AI_OP_BUILDING_OBJECTS,
+    AI_OP_WARBOATS,
+    AI_OP_PLAYER_COMPUTER,
+    AI_OP_PLAYER_HUMAN,
+    AI_OP_PLAYER_CIV,
+    AI_OP_PLAYER_STANCE,
+    AI_OP_STANCE_TOWARD,
+    AI_OP_PLAYER_AGE,
+    AI_OP_PLAYER_POP,
+    AI_OP_PLAYER_MIL_POP,
+    AI_OP_PLAYER_CIV_POP,
+    AI_OP_PLAYER_BLD_COUNT,
+    AI_OP_PLAYER_BLD_SEEN,
+    AI_OP_FOUND,
+    AI_OP_FOOD_TOO_FAR,
+    AI_OP_CAN_SELL,
+    AI_OP_CAN_BUY,
+    AI_OP_SELL_PRICE,
+    AI_OP_BUY_PRICE
 };
 
 enum {
@@ -70,7 +109,10 @@ enum {
     AI_ACT_ATTACK_NOW,
     AI_ACT_GEN_RAND,
     AI_ACT_ADD_RES,
-    AI_ACT_RESIGN
+    AI_ACT_RESIGN,
+    AI_ACT_SET_SIGNAL,
+    AI_ACT_SELL,
+    AI_ACT_BUY
 };
 
 enum {
@@ -81,7 +123,16 @@ enum {
     SN_CAP_BUILDERS,
     SN_CAP_EXPLORERS,
     SN_DEF_DIST,
-    SN_ATTACK_GROUPS
+    SN_ATTACK_GROUPS,
+    SN_PCT_ATTACK_SOLDIERS,
+    SN_MILL_MAX_DISTANCE,
+    SN_CAMP_MAX_DISTANCE,
+    SN_MAX_FOOD_DROP,
+    SN_MAX_WOOD_DROP,
+    SN_MAX_STONE_DROP,
+    SN_MAX_GOLD_DROP,
+    SN_MAX_HUNT_DROP,
+    AI_RESOURCES_FOUND /* not a strategic number: bits of +1CBC..+1CC8, saved with them */
 };
 
 typedef struct {
@@ -106,6 +157,8 @@ typedef struct {
     char seen_scripts[96][32];
     int seen_count;
     int civ_id;
+    int difficulty;
+    const ps2_campaign_session_t *session;
     int cond_stack[16];
     int cond_sp;
 } ai_compiler_t;
@@ -208,6 +261,11 @@ static void token_text(const ai_archive_view_t *arc, uint16_t tok, char *out, si
     out[len] = '\0';
 }
 
+/* 28BD90: the standard amount counts as low. */
+static int ai_starting_resources(const ps2_campaign_session_t *s) {
+    return s->resources >= 1 && s->resources <= 3 ? s->resources : 1;
+}
+
 static int32_t lookup_symbol(const ai_compiler_t *comp, const char *s) {
     char clean[48];
     size_t len = strlen(s);
@@ -228,82 +286,36 @@ static int32_t lookup_symbol(const ai_compiler_t *comp, const char *s) {
             return comp->consts[i].value;
     }
 
+    if(comp->ai->units != NULL && (i = ps2_ai_units_symbol(s)) >= 0)
+        return i;
     if(strcmp(s, "true") == 0 || strcmp(s, "YES") == 0) return 1;
     if(strcmp(s, "false") == 0 || strcmp(s, "NO") == 0) return 0;
-    if(strcmp(s, "dark-age") == 0) return 0;
-    if(strcmp(s, "feudal-age") == 0) return 101;
-    if(strcmp(s, "castle-age") == 0) return 102;
-    if(strcmp(s, "imperial-age") == 0) return 103;
-    if(strcmp(s, "ri-loom") == 0) return 22;
-    if(strcmp(s, "ri-wheel-barrow") == 0) return 213;
-    if(strcmp(s, "ri-hand-cart") == 0) return 249;
-    if(strcmp(s, "ri-man-at-arms") == 0) return 222;
-    if(strcmp(s, "ri-long-swordsman") == 0) return 207;
-    if(strcmp(s, "ri-pikeman") == 0) return 197;
-    if(strcmp(s, "ri-crossbow") == 0) return 100;
-    if(strcmp(s, "ri-fletching") == 0) return 199;
-    if(strcmp(s, "ri-bodkin-arrow") == 0) return 200;
-    if(strcmp(s, "ri-forging") == 0) return 67;
-    if(strcmp(s, "ri-scale-mail") == 0) return 74;
-    if(strcmp(s, "ri-padded-archer-armor") == 0) return 211;
-    if(strcmp(s, "ri-double-bit-axe") == 0) return 202;
-    if(strcmp(s, "ri-horse-collar") == 0) return 14;
-    if(strcmp(s, "ri-gold-mining") == 0) return 55;
-    if(strcmp(s, "ri-stone-mining") == 0) return 278;
-
-    /* Common unit / line IDs in AGE2.ELF / ALL_DATA.BIN */
-    if(strcmp(s, "villager") == 0) return 83;
-    if(strcmp(s, "militiaman-line") == 0 || strcmp(s, "militiaman") == 0) return 74;
-    if(strcmp(s, "spearman-line") == 0 || strcmp(s, "spearman") == 0) return 93;
-    if(strcmp(s, "archer-line") == 0 || strcmp(s, "archer") == 0) return 4;
-    if(strcmp(s, "skirmisher-line") == 0 || strcmp(s, "skirmisher") == 0) return 7;
-    if(strcmp(s, "scout-cavalry-line") == 0 || strcmp(s, "scout-cavalry") == 0) return 448;
-    if(strcmp(s, "knight-line") == 0 || strcmp(s, "knight") == 0) return 38;
-    if(strcmp(s, "battering-ram-line") == 0 || strcmp(s, "battering-ram") == 0) return 35;
-
-    /* Common building IDs */
-    if(strcmp(s, "town-center") == 0) return 109;
-    if(strcmp(s, "house") == 0) return 70;
-    if(strcmp(s, "mill") == 0) return 68;
-    if(strcmp(s, "lumber-camp") == 0) return 562;
-    if(strcmp(s, "mining-camp") == 0) return 584;
-    if(strcmp(s, "farm") == 0) return 50;
-    if(strcmp(s, "barracks") == 0) return 12;
-    if(strcmp(s, "archery-range") == 0) return 87;
-    if(strcmp(s, "stable") == 0) return 101;
-    if(strcmp(s, "blacksmith") == 0) return 103;
-    if(strcmp(s, "market") == 0) return 84;
-    if(strcmp(s, "watch-tower-line") == 0 || strcmp(s, "watch-tower") == 0) return 79;
-    if(strcmp(s, "castle") == 0) return 82;
-    if(strcmp(s, "monastery") == 0) return 104;
-    if(strcmp(s, "siege-workshop") == 0) return 49;
-    if(strcmp(s, "university") == 0) return 209;
-    if(strcmp(s, "dock") == 0) return 45;
-
-    /* Resource names / difficulties / civ constants */
-    if(strcmp(s, "food") == 0) return 0;
-    if(strcmp(s, "wood") == 0) return 1;
-    if(strcmp(s, "stone") == 0) return 2;
-    if(strcmp(s, "gold") == 0) return 3;
-    if(strcmp(s, "easiest") == 0) return 4;
-    if(strcmp(s, "easy") == 0) return 3;
-    if(strcmp(s, "moderate") == 0) return 2;
-    if(strcmp(s, "hard") == 0) return 1;
-    if(strcmp(s, "hardest") == 0) return 0;
-
-    if(strcmp(s, "briton") == 0) return 1;
-    if(strcmp(s, "frankish") == 0) return 2;
-    if(strcmp(s, "gothic") == 0) return 3;
-    if(strcmp(s, "teutonic") == 0) return 4;
-    if(strcmp(s, "japanese") == 0) return 5;
-    if(strcmp(s, "chinese") == 0) return 6;
-    if(strcmp(s, "byzantine") == 0) return 7;
-    if(strcmp(s, "persian") == 0) return 8;
-    if(strcmp(s, "saracen") == 0) return 9;
-    if(strcmp(s, "turkish") == 0) return 10;
-    if(strcmp(s, "viking") == 0) return 11;
-    if(strcmp(s, "mongol") == 0) return 12;
-    if(strcmp(s, "celtic") == 0) return 13;
+    if(strcmp(s, "my-player-number") == 0) return comp->ai->player_index;
+    if(strncmp(s, "my-", 3) == 0 && comp->civ_id >= 1 && comp->civ_id <= 13) {
+        /* 28BD90: unit, its upgrade, elite unit and line of each civilization. */
+        static const int16_t own[13][4] = {
+            {8, 360, 530, -278},   {281, 363, 531, -273}, {41, 365, 555, -280},
+            {25, 364, 554, -274},  {291, 366, 560, -275}, {73, 362, 559, -281},
+            {40, 361, 553, -282},  {239, 367, 558, -272}, {282, 368, 556, -277},
+            {46, 369, 557, -279},  {692, 398, 694, -283}, {11, 371, 561, -276},
+            {232, 370, 534, -271}};
+        const int16_t *mine = own[comp->civ_id - 1];
+        if(strcmp(s, "my-civ") == 0) return comp->civ_id;
+        if(strcmp(s, "my-unique-unit") == 0) return mine[0];
+        if(strcmp(s, "my-unique-unit-upgrade") == 0) return mine[1];
+        if(strcmp(s, "my-elite-unique-unit") == 0) return mine[2];
+        if(strcmp(s, "my-unique-unit-line") == 0) return mine[3];
+    }
+    {
+        size_t lo = 0, hi = sizeof ai_symbols / sizeof *ai_symbols;
+        while(lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            int order = strcmp(s, ai_symbols[mid].name);
+            if(order == 0) return ai_symbols[mid].value;
+            if(order < 0) hi = mid;
+            else lo = mid + 1;
+        }
+    }
 
     if(strcmp(s, "sn-food-gatherer-percentage") == 0) return SN_FOOD_PCT;
     if(strcmp(s, "sn-wood-gatherer-percentage") == 0) return SN_WOOD_PCT;
@@ -313,6 +325,14 @@ static int32_t lookup_symbol(const ai_compiler_t *comp, const char *s) {
     if(strcmp(s, "sn-cap-civilian-explorers") == 0) return SN_CAP_EXPLORERS;
     if(strcmp(s, "sn-defense-distance") == 0) return SN_DEF_DIST;
     if(strcmp(s, "sn-number-attack-groups") == 0) return SN_ATTACK_GROUPS;
+    if(strcmp(s, "sn-percent-attack-soldiers") == 0) return SN_PCT_ATTACK_SOLDIERS;
+    if(strcmp(s, "sn-maximum-food-drop-distance") == 0) return SN_MAX_FOOD_DROP;
+    if(strcmp(s, "sn-maximum-wood-drop-distance") == 0) return SN_MAX_WOOD_DROP;
+    if(strcmp(s, "sn-maximum-stone-drop-distance") == 0) return SN_MAX_STONE_DROP;
+    if(strcmp(s, "sn-maximum-gold-drop-distance") == 0) return SN_MAX_GOLD_DROP;
+    if(strcmp(s, "sn-maximum-hunt-drop-distance") == 0) return SN_MAX_HUNT_DROP;
+    if(strcmp(s, "sn-mill-max-distance") == 0) return SN_MILL_MAX_DISTANCE;
+    if(strcmp(s, "sn-camp-max-distance") == 0) return SN_CAMP_MAX_DISTANCE;
 
     return -1;
 }
@@ -333,17 +353,52 @@ static int eval_directive_symbol(const ai_compiler_t *comp, const char *sym) {
         "JAPANESE-CIV", "CHINESE-CIV", "BYZANTINE-CIV", "PERSIAN-CIV",
         "SARACEN-CIV", "TURKISH-CIV", "VIKING-CIV", "MONGOL-CIV", "CELTIC-CIV"
     };
-    if(strcmp(sym, "DIFFICULTY-MODERATE") == 0 ||
-       strcmp(sym, "DARK-AGE-START") == 0 ||
-       strcmp(sym, "MAP-SIZE-MEDIUM") == 0 ||
-       strcmp(sym, "MAP-SIZE-SMALL") == 0 ||
-       strcmp(sym, "POPULATION-CAP-75") == 0 ||
-       strcmp(sym, "STANDARD-RESOURCES") == 0)
+    static const char *const difficulties[] = {
+        "DIFFICULTY-HARDEST", "DIFFICULTY-HARD", "DIFFICULTY-MODERATE",
+        "DIFFICULTY-EASY", "DIFFICULTY-EASIEST"
+    };
+    static const char *const maps[] = {
+        "ARABIA-MAP", "ARCHIPELAGO-MAP", "BALTIC-MAP", "BLACK-FOREST-MAP", "COASTAL-MAP",
+        "CONTINENTAL-MAP", "CRATER-LAKE-MAP", "FORTRESS-MAP", "GOLD-RUSH-MAP",
+        "HIGHLAND-MAP", "ISLANDS-MAP", "MEDITERRANEAN-MAP", "MIGRATION-MAP", "RIVERS-MAP",
+        "TEAM-ISLANDS-MAP"
+    };
+    static const char *const resources[] = {
+        "LOW-RESOURCES-START", "MEDIUM-RESOURCES-START", "HIGH-RESOURCES-START"
+    };
+    static const char *const ages[] = {
+        "DARK-AGE-START", "FEUDAL-AGE-START", "CASTLE-AGE-START", "IMPERIAL-AGE-START",
+        "POST-IMPERIAL-AGE-START"
+    };
+    const ps2_campaign_session_t *s = comp->session;
+    char cap[24];
+    if(comp->difficulty >= 0 && comp->difficulty <= 4 &&
+       strcmp(sym, difficulties[comp->difficulty]) == 0)
         return 1;
     if(comp->civ_id >= 1 && comp->civ_id <= 13 &&
        strcmp(sym, civ_defs[comp->civ_id]) == 0)
         return 1;
-    return 0;
+    /* A saved game needs the rules it was started with. */
+    if(s == NULL || s->rules < PS2_RULES_START)
+        return strcmp(sym, "DARK-AGE-START") == 0 || strcmp(sym, "POPULATION-CAP-75") == 0;
+    /* The rest of 28BD90. */
+    if(strcmp(sym, s->map_id >= 9 && s->map_id <= 23 ? maps[s->map_id - 9] : "SCENARIO-MAP") == 0)
+        return 1;
+    if(!s->random_map)
+        return 0;
+    /* 2FEAB0: tiny is 120 tiles wide, small 144. The port's smaller maps are tiny. */
+    if(strcmp(sym, s->world->map.width < 144 ? "TINY-MAP" : "SMALL-MAP") == 0 ||
+       strcmp(sym, resources[ai_starting_resources(s) - 1]) == 0 ||
+       strcmp(sym, ages[s->starting_age >= 2 && s->starting_age <= 6 ?
+                        s->starting_age - 2 : 0]) == 0 ||
+       strcmp(sym, s->victory == 1 ? "VICTORY-CONQUEST" : s->victory == 7 ? "VICTORY-TIME-LIMIT" :
+                   s->victory == 8 ? "VICTORY-SCORE" : "VICTORY-STANDARD") == 0)
+        return 1;
+    snprintf(cap, sizeof cap, "POPULATION-CAP-%d",
+             (int)s->world->scenario.f1B74[comp->ai->player_index - 1]);
+    return strcmp(sym, cap) == 0 || (s->deathmatch && strcmp(sym, "DEATH-MATCH") == 0) ||
+           (s->regicide && strcmp(sym, "REGICIDE") == 0) ||
+           (s->lock_teams && strcmp(sym, "TEAMS-LOCKED") == 0);
 }
 
 static int alloc_node(ps2_ai_player_t *ai) {
@@ -472,8 +527,11 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
             };
         return id;
     }
-    if(strcmp(tok, "and") == 0 || strcmp(tok, "or") == 0) {
-        uint8_t op = strcmp(tok, "and") == 0 ? AI_OP_AND : AI_OP_OR;
+    if(strcmp(tok, "and") == 0 || strcmp(tok, "or") == 0 || strcmp(tok, "xor") == 0 ||
+       strcmp(tok, "nand") == 0 || strcmp(tok, "nor") == 0) {
+        const int negated = tok[0] == 'n';
+        uint8_t op = strcmp(tok, "and") == 0 || strcmp(tok, "nand") == 0 ? AI_OP_AND :
+                     tok[0] == 'x' ? AI_OP_XOR : AI_OP_OR;
         int children[8], nch = 0, i;
         while(next_token(&comp->arc, ts, arg1, sizeof arg1)) {
             if(strcmp(arg1, ")") == 0) break;
@@ -498,6 +556,13 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
             };
             id = p;
         }
+        if(negated) {
+            int p = alloc_node(comp->ai);
+            if(p >= 0) {
+                comp->ai->nodes[p] = (ps2_ai_node_t){ .op = AI_OP_NOT, .a = (uint16_t)id };
+                id = p;
+            }
+        }
         return id;
     }
 
@@ -521,72 +586,130 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
     if(id < 0) return -1;
     ps2_ai_node_t nd = { .op = AI_OP_TRUE, .cmp = AI_CMP_EQ, .a = 0, .b = 0, .c = 0 };
 
-    if(strcmp(tok, "can-train") == 0 && nargs >= 1) {
-        nd.op = AI_OP_CAN_TRAIN;
-        nd.b = lookup_symbol(comp, args[0]);
-    } else if(strcmp(tok, "can-build") == 0 && nargs >= 1) {
-        nd.op = AI_OP_CAN_BUILD;
-        nd.b = lookup_symbol(comp, args[0]);
-    } else if((strcmp(tok, "can-research") == 0 ||
-               strcmp(tok, "can-research-with-escrow") == 0) && nargs >= 1) {
-        nd.op = AI_OP_CAN_RESEARCH;
-        nd.b = lookup_symbol(comp, args[0]);
-    } else if(strcmp(tok, "can-afford-building") == 0 && nargs >= 1) {
-        nd.op = AI_OP_CAN_BUILD;
-        nd.b = lookup_symbol(comp, args[0]);
-    } else if(strcmp(tok, "town-under-attack") == 0) {
-        nd.op = AI_OP_UNDER_ATTACK;
-    } else if(strcmp(tok, "timer-triggered") == 0 && nargs >= 1) {
-        nd.op = AI_OP_TIMER;
-        nd.b = lookup_symbol(comp, args[0]);
-    } else if(nargs == 2) {
-        int c = parse_cmp(args[0]);
-        if(c >= 0) {
-            nd.cmp = (uint8_t)c;
+    {
+        enum { NONE, ID, CMP, ID_CMP, WHO, WHO_ID, WHO_CMP, WHO_ID_CMP };
+        static const struct { const char *name; uint8_t op, args; } facts[] = {
+            {"building-type-count-total", AI_OP_BLD_TOTAL, ID_CMP},
+            {"building-type-count", AI_OP_BLD_COUNT, ID_CMP},
+            {"can-build", AI_OP_CAN_BUILD, ID},
+            {"can-build-with-escrow", AI_OP_CAN_BUILD, ID},
+            {"unit-type-count-total", AI_OP_UNIT_TOTAL, ID_CMP},
+            {"unit-type-count", AI_OP_UNIT_COUNT, ID_CMP},
+            {"can-train", AI_OP_CAN_TRAIN, ID},
+            {"can-train-with-escrow", AI_OP_CAN_TRAIN, ID},
+            {"current-age", AI_OP_AGE, CMP},
+            {"current-age-time", AI_OP_AGE_TIME, CMP},
+            {"timer-triggered", AI_OP_TIMER, ID},
+            {"random-number", AI_OP_RANDOM_NUM, CMP},
+            {"dropsite-min-distance", AI_OP_DROPSITE_DIST, ID_CMP},
+            {"can-research", AI_OP_CAN_RESEARCH, ID},
+            {"can-research-with-escrow", AI_OP_CAN_RESEARCH, ID},
+            {"research-available", AI_OP_TECH_AVAILABLE, ID},
+            {"research-completed", AI_OP_TECH_DONE, ID},
+            {"game-time", AI_OP_GAME_TIME, CMP},
+            {"difficulty", AI_OP_DIFFICULTY, CMP},
+            {"food-amount", AI_OP_FOOD, CMP},
+            {"wood-amount", AI_OP_WOOD, CMP},
+            {"gold-amount", AI_OP_GOLD, CMP},
+            {"stone-amount", AI_OP_STONE, CMP},
+            {"civ-selected", AI_OP_CIV_SELECTED, ID},
+            {"population", AI_OP_POP, CMP},
+            {"population-headroom", AI_OP_POP_HEADROOM, CMP},
+            {"housing-headroom", AI_OP_HOUSE_HEADROOM, CMP},
+            {"military-population", AI_OP_MIL_POP, CMP},
+            {"civilian-population", AI_OP_CIV_POP, CMP},
+            {"town-under-attack", AI_OP_UNDER_ATTACK, NONE},
+            {"soldier-count", AI_OP_SOLDIERS, CMP},
+            {"attack-soldier-count", AI_OP_ATTACK_SOLDIERS, CMP},
+            {"defend-soldier-count", AI_OP_DEFEND_SOLDIERS, CMP},
+            {"strategic-number", AI_OP_SN, ID_CMP},
+            {"unit-available", AI_OP_AVAILABLE, ID},
+            {"can-afford-unit", AI_OP_AFFORD_UNIT, ID},
+            {"can-afford-building", AI_OP_AFFORD_BUILDING, ID},
+            {"starting-resources", AI_OP_START_RESOURCES, CMP},
+            {"map-type", AI_OP_MAP_TYPE, ID},
+            {"idle-farm-count", AI_OP_IDLE_FARMS, CMP},
+            {"building-object-count", AI_OP_BUILDING_OBJECTS, CMP},
+            {"warboat-count", AI_OP_WARBOATS, CMP},
+            {"defend-warboat-count", AI_OP_WARBOATS, CMP}, /* none attacks yet */
+            {"player-in-game", AI_OP_PLAYER_IN_GAME, WHO},
+            {"player-computer", AI_OP_PLAYER_COMPUTER, WHO},
+            {"player-human", AI_OP_PLAYER_HUMAN, WHO},
+            {"players-civ", AI_OP_PLAYER_CIV, WHO_ID},
+            {"players-stance", AI_OP_PLAYER_STANCE, WHO_ID},
+            {"stance-toward", AI_OP_STANCE_TOWARD, WHO_ID},
+            {"players-current-age", AI_OP_PLAYER_AGE, WHO_CMP},
+            {"players-population", AI_OP_PLAYER_POP, WHO_CMP},
+            {"players-military-population", AI_OP_PLAYER_MIL_POP, WHO_CMP},
+            {"players-civilian-population", AI_OP_PLAYER_CIV_POP, WHO_CMP},
+            {"cc-players-unit-type-count", AI_OP_PLAYER_UNIT_COUNT, WHO_ID_CMP},
+            {"cc-players-building-type-count", AI_OP_PLAYER_BLD_COUNT, WHO_ID_CMP},
+            {"players-building-type-count", AI_OP_PLAYER_BLD_SEEN, WHO_ID_CMP},
+            /* The port's computers have no escrow, tributes, taunts,
+             * spies or walls: nothing was ever set aside, received or said. */
+            {"escrow-amount", AI_OP_ZERO, ID_CMP},
+            {"players-tribute", AI_OP_ZERO, WHO_ID_CMP},
+            {"players-tribute-memory", AI_OP_ZERO, WHO_ID_CMP},
+            {"wall-completed-percentage", AI_OP_ZERO, ID_CMP},
+            {"wall-invisible-percentage", AI_OP_ZERO, ID_CMP},
+            {"taunt-detected", AI_OP_FALSE, WHO_ID},
+            {"can-sell-commodity", AI_OP_CAN_SELL, ID},
+            {"can-buy-commodity", AI_OP_CAN_BUY, ID},
+            {"commodity-buying-price", AI_OP_BUY_PRICE, ID_CMP},
+            {"commodity-selling-price", AI_OP_SELL_PRICE, ID_CMP},
+            {"can-spy", AI_OP_FALSE, NONE},
+            {"can-afford-complete-wall", AI_OP_FALSE, WHO_ID},
+            {"can-build-wall-with-escrow", AI_OP_FALSE, WHO_ID},
+            {"can-build-gate-with-escrow", AI_OP_FALSE, ID},
+            {"resource-found", AI_OP_FOUND, ID},
+            {"sheep-and-forage-too-far", AI_OP_FOOD_TOO_FAR, NONE},
+            /* 28BD80: a game over the network. */
+            {"check-multi", AI_OP_FALSE, NONE},
+            /* Not ported yet. */
+            {"enemy-captured-relics", AI_OP_FALSE, NONE},
+            {"doctrine", AI_OP_FALSE, ID},
+        };
+        static const uint8_t count[] = {0, 1, 2, 3, 1, 2, 3, 4};
+        size_t f = 0;
+        const size_t nf = sizeof facts / sizeof *facts;
+        while(f < nf && strcmp(tok, facts[f].name) != 0)
+            ++f;
+        if(strcmp(tok, "event-detected") == 0 && nargs == 2) {
+            /* 289C50 ignores the event type: "trigger" is the only one. */
+            nd.op = AI_OP_EVENT;
             nd.b = lookup_symbol(comp, args[1]);
-            if(strcmp(tok, "current-age") == 0) {
-                nd.op = AI_OP_AGE;
-                if(strcmp(args[1], "feudal-age") == 0) nd.b = 1;
-                else if(strcmp(args[1], "castle-age") == 0) nd.b = 2;
-                else if(strcmp(args[1], "imperial-age") == 0) nd.b = 3;
-            } else if(strcmp(tok, "food-amount") == 0) nd.op = AI_OP_FOOD;
-            else if(strcmp(tok, "wood-amount") == 0) nd.op = AI_OP_WOOD;
-            else if(strcmp(tok, "gold-amount") == 0) nd.op = AI_OP_GOLD;
-            else if(strcmp(tok, "stone-amount") == 0) nd.op = AI_OP_STONE;
-            else if(strcmp(tok, "population") == 0) nd.op = AI_OP_POP;
-            else if(strcmp(tok, "population-headroom") == 0) nd.op = AI_OP_POP_HEADROOM;
-            else if(strcmp(tok, "housing-headroom") == 0) nd.op = AI_OP_HOUSE_HEADROOM;
-            else if(strcmp(tok, "military-population") == 0) nd.op = AI_OP_MIL_POP;
-            else if(strcmp(tok, "civilian-population") == 0) nd.op = AI_OP_CIV_POP;
-            else if(strcmp(tok, "game-time") == 0) nd.op = AI_OP_GAME_TIME;
-            else if(strcmp(tok, "random-number") == 0) nd.op = AI_OP_RANDOM_NUM;
-            else if(strcmp(tok, "difficulty") == 0) nd.op = AI_OP_DIFFICULTY;
-            else nd.op = AI_OP_TRUE;
-        } else if(strcmp(tok, "goal") == 0) {
+        } else if(strcmp(tok, "goal") == 0 && nargs == 2) {
             nd.op = AI_OP_GOAL;
             nd.a = (uint16_t)(lookup_symbol(comp, args[0]) & 63);
             nd.b = lookup_symbol(comp, args[1]);
+        } else if(f == nf || nargs < count[facts[f].args]) {
+            fprintf(stderr, "ps2 ai: unported fact %s\n", tok);
         } else {
-            nd.op = AI_OP_TRUE;
-        }
-    } else if(nargs >= 3) {
-        int c = parse_cmp(args[1]);
-        nd.cmp = (uint8_t)(c >= 0 ? c : AI_CMP_EQ);
-        nd.a = (uint16_t)lookup_symbol(comp, args[0]);
-        nd.b = lookup_symbol(comp, args[2]);
-        if(strcmp(tok, "unit-type-count") == 0) nd.op = AI_OP_UNIT_COUNT;
-        else if(strcmp(tok, "unit-type-count-total") == 0) nd.op = AI_OP_UNIT_TOTAL;
-        else if(strcmp(tok, "building-type-count") == 0) nd.op = AI_OP_BLD_COUNT;
-        else if(strcmp(tok, "building-type-count-total") == 0) nd.op = AI_OP_BLD_TOTAL;
-        else if(strcmp(tok, "strategic-number") == 0) nd.op = AI_OP_SN;
-        else if(strcmp(tok, "dropsite-min-distance") == 0) nd.op = AI_OP_DROPSITE_DIST;
-        else nd.op = AI_OP_TRUE;
-    } else if(nargs == 1) {
-        if(strcmp(tok, "civ-selected") == 0) {
-            nd.op = AI_OP_CIV_SELECTED;
-            nd.b = lookup_symbol(comp, args[0]);
-        } else if(strcmp(tok, "resource-found") == 0) {
-            nd.op = AI_OP_TRUE;
+            const int script = comp->ai->script != NULL ? ps2_ai_script_fact(tok) : 0;
+            const int kind = facts[f].args, compares = kind == CMP || kind == ID_CMP ||
+                             kind == WHO_CMP || kind == WHO_ID_CMP;
+            int at = 0;
+            nd.op = facts[f].op;
+            if(kind >= WHO)
+                nd.c = lookup_symbol(comp, args[at++]);
+            if(kind == ID || kind == WHO_ID)
+                nd.b = lookup_symbol(comp, args[at++]);
+            else if(kind == ID_CMP || kind == WHO_ID_CMP)
+                nd.a = (uint16_t)lookup_symbol(comp, args[at++]);
+            if(compares) {
+                int c = parse_cmp(args[at++]);
+                nd.cmp = (uint8_t)(c >= 0 ? c : AI_CMP_EQ);
+                nd.b = lookup_symbol(comp, args[at]);
+            }
+            if(script == PS2_AI_FACT_WITH_ESCROW)
+                nd.a = 1;
+            else if(script != 0)
+                nd.op = (uint8_t)script;
+            if(script == PS2_AI_FACT_NUMBER)
+                nd.a = (uint16_t)(ps2_ai_script_number(args[0]) + 1);
+            /* 2895A0 and 28A700: technologies 101..105 name the ages. */
+            if((nd.op == AI_OP_AGE || nd.op == AI_OP_PLAYER_AGE) && nd.b >= 101 && nd.b <= 105)
+                nd.b = nd.b == 104 ? 0 : nd.b == 105 ? 3 : nd.b - 100;
         }
     }
     comp->ai->nodes[id] = nd;
@@ -616,14 +739,19 @@ static void parse_action(ai_compiler_t *comp, tok_stream_t *ts,
         act.kind = AI_ACT_DISABLE_SELF;
     } else if(strcmp(tok, "attack-now") == 0) {
         act.kind = AI_ACT_ATTACK_NOW;
-    } else if(strcmp(tok, "resign") == 0) {
+    } else if(strcmp(tok, "resign") == 0 && comp->ai->script == NULL) {
         act.kind = AI_ACT_RESIGN;
     } else if(strcmp(tok, "set-strategic-number") == 0 && nargs >= 2) {
         int32_t sn = lookup_symbol(comp, args[0]);
-        if(sn < 0) return;
+        if(comp->ai->script != NULL)
+            act.pad = (uint8_t)(ps2_ai_script_number(args[0]) + 1);
+        if(sn < 0 && act.pad == 0) return;
         act.kind = AI_ACT_SET_SN;
         act.arg0 = (int16_t)sn;
         act.arg1 = lookup_symbol(comp, args[1]);
+    } else if(strcmp(tok, "set-signal") == 0 && nargs >= 1) {
+        act.kind = AI_ACT_SET_SIGNAL;
+        act.arg1 = lookup_symbol(comp, args[0]);
     } else if(strcmp(tok, "set-goal") == 0 && nargs >= 2) {
         act.kind = AI_ACT_SET_GOAL;
         act.arg0 = (int16_t)(lookup_symbol(comp, args[0]) & 63);
@@ -638,8 +766,10 @@ static void parse_action(ai_compiler_t *comp, tok_stream_t *ts,
     } else if(strcmp(tok, "train") == 0 && nargs >= 1) {
         act.kind = AI_ACT_TRAIN;
         act.arg0 = (int16_t)lookup_symbol(comp, args[0]);
-    } else if(strcmp(tok, "build") == 0 && nargs >= 1) {
+    } else if((strcmp(tok, "build") == 0 ||
+               (strcmp(tok, "build-forward") == 0 && comp->ai->script != NULL)) && nargs >= 1) {
         act.kind = AI_ACT_BUILD;
+        act.pad = tok[5] != '\0';
         act.arg0 = (int16_t)lookup_symbol(comp, args[0]);
     } else if(strcmp(tok, "research") == 0 && nargs >= 1) {
         act.kind = AI_ACT_RESEARCH;
@@ -647,12 +777,20 @@ static void parse_action(ai_compiler_t *comp, tok_stream_t *ts,
     } else if(strcmp(tok, "generate-random-number") == 0 && nargs >= 1) {
         act.kind = AI_ACT_GEN_RAND;
         act.arg1 = lookup_symbol(comp, args[0]);
+    } else if((strcmp(tok, "sell-commodity") == 0 || strcmp(tok, "buy-commodity") == 0) &&
+              nargs >= 1 && comp->session != NULL && comp->session->rules >= PS2_RULES_MARKET) {
+        act.kind = tok[0] == 's' ? AI_ACT_SELL : AI_ACT_BUY;
+        act.arg0 = (int16_t)lookup_symbol(comp, args[0]);
     } else if(strcmp(tok, "cc-add-resource") == 0 && nargs >= 2) {
         act.kind = AI_ACT_ADD_RES;
         act.arg0 = (int16_t)lookup_symbol(comp, args[0]);
         act.arg1 = lookup_symbol(comp, args[1]);
     } else {
-        return;
+        int32_t value[4] = {0};
+        for(int i = 0; i < nargs; ++i)
+            value[i] = lookup_symbol(comp, args[i]);
+        if(comp->ai->script == NULL || !ps2_ai_script_action(tok, value, nargs, &act))
+            return;
     }
     int aid = alloc_action(comp->ai);
     if(aid >= 0) {
@@ -839,6 +977,32 @@ static void pick_script_name(const ps2_live_world_t *w, int player,
     }
 }
 
+static void *ai_trim(void *data, int count, int *capacity, size_t size) {
+    void *trimmed;
+    if(count <= 0 || count >= *capacity)
+        return data;
+    trimmed = realloc(data, (size_t)count * size);
+    if(trimmed == NULL)
+        return data;
+    *capacity = count;
+    return trimmed;
+}
+
+/* 2B6220: at the three easy levels a computer sends fewer soldiers than its
+ * script says. No script asks for "do not scale" (0xE5). */
+static void ai_set_sn(const ps2_live_world_t *w, ps2_ai_player_t *ai, int sn, int32_t value) {
+    static const float part[5] = {1.0f, 1.0f, 0.75f, 0.5f, 0.25f};
+    const int difficulty = w != NULL ? w->difficulty : 2;
+    if(sn == SN_PCT_ATTACK_SOLDIERS && value > 0 && difficulty >= 0 && difficulty < 5) {
+        value = ps2_func_123350((float)value * part[difficulty]);
+        if(value == 0)
+            value = 1;
+    }
+    if(ai->units != NULL)
+        value = ps2_ai_units_scaled(w, ai, sn, value);
+    ai->sn[sn] = value;
+}
+
 ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
                                           const uint8_t *raw_archive, size_t raw_size) {
     ai_compiler_t comp;
@@ -865,9 +1029,25 @@ ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
     ai->sn[SN_GOLD_PCT] = 10;
     ai->sn[SN_STONE_PCT] = 5;
     ai->sn[SN_CAP_BUILDERS] = 4;
+    ai->sn[SN_MILL_MAX_DISTANCE] = 100; /* 2A6BB0 */
+    ai->sn[SN_CAMP_MAX_DISTANCE] = 25;
+    ai_set_sn(w, ai, SN_PCT_ATTACK_SOLDIERS, 75); /* 2A6BB0, number 0xE4 */
+    if(w != NULL && w->session != NULL && w->session->rules >= PS2_RULES_SCRIPTS &&
+       ps2_ai_script_create(w, ai) < 0) {
+        ps2_ai_release(ai);
+        return NULL;
+    }
+
+    if(w != NULL && w->session != NULL && w->session->rules >= PS2_RULES_AI_UNITS &&
+       !ps2_ai_units_create(w, ai)) {
+        ps2_ai_release(ai);
+        return NULL;
+    }
 
     comp.ai = ai;
     comp.civ_id = -1;
+    comp.session = w != NULL ? w->session : NULL;
+    comp.difficulty = w != NULL ? w->difficulty : 2;
     if(w != NULL && w->session != NULL && w->session->player_civ[player] != NULL) {
         for(c = 0; c < GENIE_CIV_COUNT; ++c) {
             if(w->session->civilizations[c] == w->session->player_civ[player]) {
@@ -883,15 +1063,22 @@ ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
         return NULL;
     }
     free(comp.consts);
+    /* The tables grow by doubling and are read-only from here on. */
+    ai->nodes = ai_trim(ai->nodes, ai->node_count, &ai->node_cap, sizeof *ai->nodes);
+    ai->actions = ai_trim(ai->actions, ai->action_count, &ai->action_cap,
+                          sizeof *ai->actions);
+    ai->rules = ai_trim(ai->rules, ai->rule_count, &ai->rule_cap, sizeof *ai->rules);
     return ai;
 }
 
 void ps2_ai_release(ps2_ai_player_t *ai) {
     if(ai == NULL)
         return;
+    ps2_ai_script_release(ai);
     free(ai->rules);
     free(ai->nodes);
     free(ai->actions);
+    ps2_ai_units_release(ai);
     free(ai);
 }
 
@@ -953,6 +1140,34 @@ static int cmp_i32(int32_t lhs, uint8_t cmp, int32_t rhs) {
     }
 }
 
+/* 2B0D70 files these classes in the tactical AI's soldier list (+0xD4). */
+static int is_soldier(const ps2_object_t *o) {
+    int c;
+    if(o == NULL || o->master == NULL || o->state != 2)
+        return 0;
+    c = o->master->unit_class;
+    return c == 0 || c == 6 || c == 12 || c == 13 || c == 18 ||
+           (c >= 23 && c <= 26) || c == 28 || c == 35 || c == 36 ||
+           (c >= 43 && c <= 47) || c == 50 || c == 51 || (c >= 54 && c <= 57);
+}
+
+/* The original counts a soldier as attacking while an attack group (tactic
+ * 100) holds it. In games without groups a soldier with an order stands in for
+ * a grouped one. `attacking` is -1 for all, 0 for free, 1 for grouped. */
+static int count_soldiers(const ps2_live_world_t *w, int p, int attacking) {
+    const ps2_object_list_t *list = &w->players[p].objects;
+    int count = 0;
+    for(int16_t i = 0; i < list->count; ++i) {
+        const ps2_object_t *o = list->items[i];
+        if(is_soldier(o) && (attacking < 0 ||
+           attacking == (w->ai_players[p] != NULL && w->ai_players[p]->units != NULL
+                             ? ps2_ai_units_attacking(w->ai_players[p], o->id)
+                             : o->fCC != NULL && o->fCC->head != NULL)))
+            ++count;
+    }
+    return count;
+}
+
 static int count_player_units(const ps2_live_world_t *w, int p, int16_t master_id,
                               int is_building, int include_training) {
     const ps2_object_player_t *pl = &w->players[p];
@@ -966,7 +1181,10 @@ static int count_player_units(const ps2_live_world_t *w, int p, int16_t master_i
             continue;
         if(!include_training && o->state != 2)
             continue;
-        if(master_id < 0 || o->master->id == master_id)
+        /* 28B670 reads id 83 from the villager total (+0x1A5C): villagers
+         * change master with their task. */
+        if(master_id < 0 || o->master->id == master_id ||
+           (master_id == 83 && !is_building && o->master->unit_class == 4))
             ++cnt;
         if(include_training && !is_building && o->master->type == GENIE_UNIT_BUILDING &&
            o->f150 != NULL) {
@@ -996,6 +1214,273 @@ static int player_age(const ps2_live_world_t *w, int p) {
     if(native_tech_status(w, p, 102) == 3) return 2;
     if(native_tech_status(w, p, 101) == 3) return 1;
     return 0;
+}
+
+/* 203010: what a master stands for once upgraded, or its first annex. */
+static int ai_available(const ps2_object_player_t *pl, int32_t id) {
+    const ps2_object_master_t *m;
+    if(id < 0 || (size_t)id >= pl->master_count || (m = pl->master[id]) == NULL)
+        return 0;
+    id = m->id;
+    if(id < 0 || (size_t)id >= pl->master_count || (m = pl->master[id]) == NULL)
+        return 0;
+    if(m->type == GENIE_UNIT_BUILDING && m->f1A0 != -1) {
+        if(m->f1A0 < 0 || (size_t)m->f1A0 >= pl->master_count ||
+           (m = pl->master[m->f1A0]) == NULL)
+            return 0;
+        id = m->id;
+        if(id < 0 || (size_t)id >= pl->master_count || (m = pl->master[id]) == NULL)
+            return 0;
+    }
+    return m->f42 != 0;
+}
+
+static const int16_t *ai_line(int32_t id) {
+    for(size_t i = 0; i < sizeof ai_lines / sizeof *ai_lines; ++i)
+        if(ai_lines[i].line == id)
+            return ai_lines[i].unit;
+    return NULL;
+}
+
+/* 298880: the last available unit of a line; other ids when available. */
+int32_t ps2_ai_best_unit(const ps2_object_player_t *pl, int32_t id) {
+    const int16_t *unit = ai_line(id);
+    int32_t best = -1;
+    if(unit == NULL)
+        return ai_available(pl, id) ? id : -1;
+    for(int i = 0; i < 5 && unit[i] != 0; ++i)
+        if(ai_available(pl, unit[i]))
+            best = unit[i];
+    return best;
+}
+
+/* 297C20 and 298100: orders name the first unit of the line. */
+int32_t ps2_ai_base_unit(int32_t id) {
+    for(size_t i = 0; i < sizeof ai_lines / sizeof *ai_lines; ++i)
+        for(int k = 0; k < 5 && ai_lines[i].unit[k] != 0; ++k)
+            if(ai_lines[i].unit[k] == id)
+                return ai_lines[i].unit[0];
+    return id;
+}
+
+static int count_line(const ps2_live_world_t *w, int p, int32_t id, int is_building,
+                      int include_training) {
+    const int16_t *unit = ai_line(id);
+    int count = 0;
+    if(unit == NULL)
+        return id < 0 ? 0 : count_player_units(w, p, (int16_t)id, is_building, include_training);
+    for(int i = 0; i < 5 && unit[i] != 0; ++i)
+        count += count_player_units(w, p, unit[i], is_building, include_training);
+    return count;
+}
+
+/* 28A2C0 reads a rival's buildings from what the computer has seen (2A0950).
+ * The port keeps no such memory: it counts those that stand on explored tiles. */
+static int count_seen(const ps2_live_world_t *w, int p, int other, int32_t id) {
+    const ps2_object_list_t *list = &w->players[other].objects;
+    const int16_t *unit = ai_line(id), one[2] = {(int16_t)id, 0};
+    int count = 0;
+    if(other == p || (w->diplomacy[p][other] == 0 && w->diplomacy[other][p] == 0))
+        return count_line(w, other, id, 1, 1);
+    if(unit == NULL)
+        unit = one;
+    for(int16_t i = 0; i < list->count; ++i) {
+        const ps2_object_t *o = list->items[i];
+        if(o == NULL || o->master == NULL || o->state > 2 ||
+           o->master->type != GENIE_UNIT_BUILDING || w->visibility[p] == NULL ||
+           ps2_func_1378C0(w->visibility[p], ps2_func_123350(o->x), ps2_func_123350(o->y)) <= 0)
+            continue;
+        for(int k = 0; k < 5 && unit[k] != 0; ++k) {
+            if(o->master->id == unit[k]) {
+                ++count;
+                break;
+            }
+            if(unit == one)
+                break;
+        }
+    }
+    return count;
+}
+
+static int count_classes(const ps2_live_world_t *w, int p, uint64_t classes, int unfinished) {
+    const ps2_object_list_t *list = &w->players[p].objects;
+    int count = 0;
+    for(int16_t i = 0; i < list->count; ++i) {
+        const ps2_object_t *o = list->items[i];
+        if(o != NULL && o->master != NULL && (o->state == 2 || (unfinished && o->state < 2)) &&
+           o->master->unit_class >= 0 && o->master->unit_class < 64 &&
+           (classes >> o->master->unit_class & 1) != 0)
+            ++count;
+    }
+    return count;
+}
+
+/* What 29EC20, 29F740 and 2A0B30 keep about the resources a computer has seen:
+ * the distance from the nearest one of each kind to a building that takes it,
+ * whether sheep or bushes are close to one, and which kinds were found. The
+ * port looks at them again on each turn, and it does not compare the zones.
+ * Computers that do not explore (PS2_RULES_AI_UNITS) know the whole map. */
+typedef struct {
+    int distance[4]; /* +360: food, wood, stone, gold; -1 none */
+    const ps2_object_t *nearest[4]; /* +370 */
+    int found;       /* one bit for each */
+    int food_near;
+} ai_resources_t;
+
+static ai_resources_t ai_now; /* of the player whose rules are running */
+
+static void ai_look(const ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_resources_t *out) {
+    const ps2_object_list_t *lists[2] = {&w->players[0].objects, &w->players[0].flag1_objects};
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    struct { float x, y; int kinds; } sites[32];
+    int count = 0, town = -1;
+    float near[4] = {INFINITY, INFINITY, INFINITY, INFINITY};
+    *out = (ai_resources_t){.distance = {-1, -1, -1, -1}, .found = ai->sn[AI_RESOURCES_FOUND]};
+    for(int16_t i = 0; i < own->count && count < 32; ++i) {
+        const ps2_object_t *o = own->items[i];
+        int kinds;
+        if(o == NULL || o->master == NULL || o->state != 2)
+            continue;
+        switch(o->master->id) { /* 29F260 */
+        case 109: kinds = 15; break;
+        case 68: kinds = 1; break;
+        case 562: kinds = 2; break;
+        case 584: kinds = 12; break;
+        default: continue;
+        }
+        if(kinds == 15 && town < 0)
+            town = count;
+        sites[count].x = o->x;
+        sites[count].y = o->y;
+        sites[count++].kinds = kinds;
+    }
+    for(int k = 0; k < 2; ++k)
+        for(int16_t i = 0; i < lists[k]->count; ++i) {
+            const ps2_object_t *o = lists[k]->items[i];
+            float best = INFINITY, reach;
+            int kind;
+            if(o == NULL || o->master == NULL || o->state > 3 || o->carried_amount <= 0.0f ||
+               (ai->units != NULL && !ps2_ai_units_knows(w, ai->player_index, o)))
+                continue;
+            switch(o->master->unit_class) {
+            case 7: case 9: case 10: case 58: kind = 0; break;
+            case 15: kind = 1; break;
+            case 8: kind = 2; break;
+            case 32: kind = 3; break;
+            default: continue;
+            }
+            for(int s = 0; s < count; ++s)
+                if((sites[s].kinds >> kind & 1) != 0) {
+                    float dx = sites[s].x - o->x, dy = sites[s].y - o->y;
+                    best = fminf(best, dx * dx + dy * dy);
+                }
+            if(best < near[kind]) {
+                near[kind] = best;
+                out->nearest[kind] = o;
+            }
+            if(kind == 0 && o->master->unit_class != 9 && o->master->unit_class != 10 &&
+               best < 81.0f)
+                out->food_near = 1;
+            if((out->found >> kind & 1) != 0 || (kind == 0 && o->master->unit_class != 7))
+                continue;
+            reach = (float)ai->sn[kind == 0 ? SN_MILL_MAX_DISTANCE : SN_CAMP_MAX_DISTANCE];
+            if(kind == 1 || town < 0 ||
+               (sites[town].x - o->x) * (sites[town].x - o->x) +
+               (sites[town].y - o->y) * (sites[town].y - o->y) < reach * reach)
+                out->found |= 1 << kind;
+        }
+    for(int k = 0; k < 4; ++k)
+        if(near[k] < INFINITY)
+            out->distance[k] = ps2_func_123350(fminf(sqrtf(near[k]), 255.0f));
+}
+
+/* 2896C0: seconds since the event of the current age, or since the start. */
+static int32_t ai_age_time(const ps2_live_world_t *w, int p) {
+    const int age = player_age(w, p);
+    uint32_t now = w->world_time_ms / 1000u;
+    if(age > 0)
+        for(const ps2_event_t *e = w->score_event_head[p]; e != NULL; e = e->next)
+            if(e->kind == (uint8_t)(age - 1))
+                return (int32_t)(now - e->timestamp / 1000u);
+    return (int32_t)now;
+}
+
+static int eval_script(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                       const ps2_ai_node_t *nd, int who) {
+    const int32_t value = ps2_ai_script_value(w, ai, nd->op, who, nd->a, nd->b);
+    return nd->op >= PS2_AI_FACT_TRIBUTE ? cmp_i32(value, nd->cmp, nd->b) : value != 0;
+}
+
+static int eval_player(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                       const ps2_ai_node_t *nd, int q) {
+    const ps2_object_player_t *other;
+    const int p = ai->player_index;
+    if(q < 0 || (size_t)q >= w->registry.player_count || q >= PS2_SCN_MAX_PLAYERS)
+        return 0;
+    other = &w->players[q];
+    switch(nd->op) {
+    case AI_OP_PLAYER_IN_GAME: return other->fBA6 == 0;
+    case AI_OP_PLAYER_COMPUTER: return other->resource_f00 != 0;
+    case AI_OP_PLAYER_HUMAN: return other->resource_f00 == 0;
+    case AI_OP_PLAYER_CIV:
+        return w->session != NULL && nd->b >= 0 && nd->b < (int)GENIE_CIV_COUNT &&
+               w->session->player_civ[q] != NULL &&
+               w->session->civilizations[nd->b] == w->session->player_civ[q];
+    case AI_OP_PLAYER_STANCE: return q != p && w->diplomacy[q][p] == nd->b;
+    case AI_OP_STANCE_TOWARD: return w->diplomacy[p][q] == nd->b;
+    case AI_OP_PLAYER_AGE: return cmp_i32(player_age(w, q), nd->cmp, nd->b);
+    case AI_OP_PLAYER_POP:
+        return cmp_i32(ps2_func_123350(other->resources[11]), nd->cmp, nd->b);
+    case AI_OP_PLAYER_MIL_POP:
+        return cmp_i32(ps2_func_123350(other->resources[40]), nd->cmp, nd->b);
+    case AI_OP_PLAYER_CIV_POP:
+        return cmp_i32(ps2_func_123350(other->resources[37]), nd->cmp, nd->b);
+    case AI_OP_PLAYER_UNIT_COUNT:
+        return cmp_i32(count_line(w, q, (int16_t)nd->a, 0, 0), nd->cmp, nd->b);
+    case AI_OP_PLAYER_BLD_COUNT:
+        return cmp_i32(count_line(w, q, (int16_t)nd->a, 1, 1), nd->cmp, nd->b);
+    case AI_OP_PLAYER_BLD_SEEN:
+        return cmp_i32(count_seen(w, p, q, (int16_t)nd->a), nd->cmp, nd->b);
+    default: return eval_script(w, ai, nd, q);
+    }
+}
+
+/* 2807D0: whether `other` is one of the players an any-* or every-* names. */
+int ps2_ai_fits(const ps2_live_world_t *w, int p, int who, int q) {
+    const int computer = w->players[q].resource_f00 != 0, stance = w->diplomacy[p][q];
+    switch(who) {
+    case -101: case -201: return q != p && stance == 0;
+    case -102: case -202: return computer;
+    case -103: return q != p && computer && stance == 0;
+    case -104: return computer && stance == 3;
+    case -105: return computer && stance == 1;
+    case -106: case -203: return stance == 3;
+    case -107: case -204: return !computer;
+    case -108: return q != p && !computer && stance == 0;
+    case -109: return !computer && stance == 3;
+    case -110: return !computer && stance == 1;
+    default: return stance == 1;
+    }
+}
+
+static int8_t ai_matched[11]; /* D90160: whom each any-* of this rule found */
+static int ai_built;          /* 4E3414: one building for each run of the rules */
+
+/* 2855F0 and its copies: "any" needs one player that fits, "every" all of them. */
+static int eval_players(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                        const ps2_ai_node_t *nd) {
+    const int p = ai->player_index, who = nd->c;
+    const int every = who <= -201 && who >= -205;
+    if(who > -101 || who < -205 || (who < -111 && !every))
+        return eval_player(w, ai, nd, who);
+    for(int q = 1; q < (int)w->registry.player_count && q < PS2_SCN_MAX_PLAYERS; ++q) {
+        if(ps2_ai_fits(w, p, who, q) && eval_player(w, ai, nd, q) != every) {
+            if(!every)
+                ai_matched[-101 - who] = (int8_t)q;
+            return !every;
+        }
+    }
+    return every;
 }
 
 static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
@@ -1033,39 +1518,59 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_CIV_POP:
         return cmp_i32((int32_t)pl->resources[37], nd->cmp, nd->b);
     case AI_OP_UNIT_COUNT:
-        return cmp_i32(count_player_units(w, p, (int16_t)nd->a, 0, 0), nd->cmp, nd->b);
+        return cmp_i32(count_line(w, p, (int16_t)nd->a, 0, 0), nd->cmp, nd->b);
     case AI_OP_UNIT_TOTAL:
-        return cmp_i32(count_player_units(w, p, (int16_t)nd->a, 0, 1), nd->cmp, nd->b);
+        return cmp_i32(count_line(w, p, (int16_t)nd->a, 0, 1), nd->cmp, nd->b);
     case AI_OP_BLD_COUNT:
-        return cmp_i32(count_player_units(w, p, (int16_t)nd->a, 1, 0), nd->cmp, nd->b);
+        return cmp_i32(count_line(w, p, (int16_t)nd->a, 1, 0), nd->cmp, nd->b);
     case AI_OP_BLD_TOTAL:
-        return cmp_i32(count_player_units(w, p, (int16_t)nd->a, 1, 1), nd->cmp, nd->b);
-    case AI_OP_CAN_TRAIN: {
-        int16_t mid = (int16_t)nd->b;
-        const ps2_object_master_t *m;
-        if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
-            return 0;
-        /* 288C80: availability, 2E01E0(player, id, 1, NULL, 0, 1, 1), then
-         * a train location. */
-        if(!m->f42 || ps2_func_2E01E0(pl, mid, 1.0f, NULL, 0, 1, 1) <= 0)
-            return 0;
-        return count_player_units(w, p, m->train_location, 1, 0) > 0;
+        return cmp_i32(count_line(w, p, (int16_t)nd->a, 1, 1), nd->cmp, nd->b);
+    case AI_OP_CAN_TRAIN: { /* 288C80 */
+        int32_t mid = ps2_ai_best_unit(pl, nd->b);
+        return mid >= 0 && ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 0, 1, !nd->a) > 0 &&
+               count_player_units(w, p, pl->master[mid]->train_location, 1, 0) > 0;
     }
-    case AI_OP_CAN_BUILD: {
-        int16_t mid = (int16_t)nd->b;
-        const ps2_object_master_t *m;
-        if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
+    case AI_OP_CAN_BUILD: { /* 288400, and no such building waiting (2847C0) */
+        int32_t mid = nd->b;
+        if((ai->script != NULL && ai_built) || mid == 72 || mid == 117 || mid == 155 || mid == 487 || mid == -399 ||
+           (mid = ps2_ai_best_unit(pl, mid)) < 0)
             return 0;
-        /* 288400 rejects these ids, then checks availability and
-         * 2E01E0(player, id, 1, NULL, 1, 1, 1). */
-        if(mid == 72 || mid == 117 || mid == 155 || mid == 487 || !m->f42)
-            return 0;
-        return ps2_func_2E01E0(pl, mid, 1.0f, NULL, 1, 1, 1) > 0;
+        return ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 1, 1, !nd->a) > 0 &&
+               count_player_units(w, p, (int16_t)mid, 1, 1) <=
+                   count_player_units(w, p, (int16_t)mid, 1, 0);
     }
+    case AI_OP_XOR:
+        return eval_node(w, ai, nd->a, depth + 1) !=
+               eval_node(w, ai, (uint16_t)nd->b, depth + 1);
+    case AI_OP_ZERO: return cmp_i32(0, nd->cmp, nd->b);
+    case AI_OP_AGE_TIME: return cmp_i32(ai_age_time(w, p), nd->cmp, nd->b);
+    case AI_OP_TECH_AVAILABLE: return native_tech_status(w, p, (int16_t)nd->b) == 1;
+    case AI_OP_TECH_DONE: return native_tech_status(w, p, (int16_t)nd->b) == 3;
+    case AI_OP_AVAILABLE: return ps2_ai_best_unit(pl, nd->b) >= 0;
+    case AI_OP_AFFORD_UNIT:
+    case AI_OP_AFFORD_BUILDING: { /* 288380, 2881F0: the cost alone */
+        int32_t mid = ai_line(nd->b) != NULL ? ps2_ai_best_unit(pl, nd->b) : nd->b;
+        return mid >= 0 && (size_t)mid < pl->master_count && pl->master[mid] != NULL &&
+               ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 1, 1, 1) > 0;
+    }
+    case AI_OP_START_RESOURCES:
+        return cmp_i32(w->session != NULL ? ai_starting_resources(w->session) : 1, nd->cmp, nd->b);
+    case AI_OP_MAP_TYPE: return w->session != NULL && w->session->map_id == nd->b;
+    case AI_OP_IDLE_FARMS: /* 289F70: farms less farmers of both kinds */
+        return cmp_i32(count_player_units(w, p, 50, 0, 0) - count_player_units(w, p, 259, 0, 1) -
+                       count_player_units(w, p, 214, 0, 1), nd->cmp, nd->b);
+    case AI_OP_BUILDING_OBJECTS: /* 28BC80 */
+        return cmp_i32(count_classes(w, p, UINT64_C(1) << 3 | UINT64_C(1) << 27 |
+                                     UINT64_C(1) << 39 | UINT64_C(1) << 49 | UINT64_C(1) << 52, 1),
+                       nd->cmp, nd->b);
+    case AI_OP_WARBOATS:
+        return cmp_i32(count_classes(w, p, UINT64_C(1) << 22, 0), nd->cmp, nd->b);
     case AI_OP_CAN_RESEARCH: {
         int16_t tid = (int16_t)nd->b;
         if(native_tech_status(w, p, tid) != 1 ||
            count_player_units(w, p, native_tech_location(w, tid), 1, 0) == 0)
+            return 0;
+        if(ai->script != NULL && !ps2_ai_script_can_research(w, p, tid, nd->a))
             return 0;
         /* 2D3EA0 with charge 0 only checks availability and cost. */
         return ps2_func_2D3EA0(pl->technology, tid, 0, NULL, -1) > 0;
@@ -1078,36 +1583,92 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_UNDER_ATTACK: return 0;
     case AI_OP_GAME_TIME: return cmp_i32((int32_t)(w->world_time_ms / 1000u), nd->cmp, nd->b);
     case AI_OP_RANDOM_NUM: return cmp_i32(ai->last_rand, nd->cmp, nd->b);
-    case AI_OP_DIFFICULTY: return cmp_i32(2, nd->cmp, nd->b);
+    case AI_OP_DIFFICULTY: return cmp_i32(w->difficulty, nd->cmp, nd->b);
     case AI_OP_CIV_SELECTED: return nd->b >= 0;
     case AI_OP_SN: return cmp_i32(ai->sn[nd->a & 127u], nd->cmp, nd->b);
-    case AI_OP_DROPSITE_DIST: return cmp_i32(4, nd->cmp, nd->b);
-    default: return 0;
+    case AI_OP_EVENT:
+        return nd->b >= 0 && nd->b < 256 && w->ai_events[nd->b] != 0;
+    case AI_OP_PLAYER_IN_GAME:
+    case AI_OP_PLAYER_COMPUTER:
+    case AI_OP_PLAYER_HUMAN:
+    case AI_OP_PLAYER_CIV:
+    case AI_OP_PLAYER_STANCE:
+    case AI_OP_STANCE_TOWARD:
+    case AI_OP_PLAYER_AGE:
+    case AI_OP_PLAYER_POP:
+    case AI_OP_PLAYER_MIL_POP:
+    case AI_OP_PLAYER_CIV_POP:
+    case AI_OP_PLAYER_UNIT_COUNT:
+    case AI_OP_PLAYER_BLD_COUNT:
+    case AI_OP_PLAYER_BLD_SEEN: return eval_players(w, ai, nd);
+    case AI_OP_SOLDIERS: return cmp_i32(count_soldiers(w, p, -1), nd->cmp, nd->b);
+    case AI_OP_ATTACK_SOLDIERS: return cmp_i32(count_soldiers(w, p, 1), nd->cmp, nd->b);
+    case AI_OP_DEFEND_SOLDIERS: return cmp_i32(count_soldiers(w, p, 0), nd->cmp, nd->b);
+    case AI_OP_DROPSITE_DIST:
+        return nd->a < 4 && cmp_i32(ai_now.distance[nd->a], nd->cmp, nd->b);
+    case AI_OP_FOUND: return nd->b >= 0 && nd->b < 4 && (ai_now.found >> nd->b & 1) != 0;
+    case AI_OP_FOOD_TOO_FAR: return !ai_now.food_near;
+    case AI_OP_CAN_SELL: /* 288BF0 */
+        return nd->b >= 0 && nd->b < 3 && count_player_units(w, p, 84, 1, 0) > 0 &&
+               pl->resources[nd->b] >= 100.0f;
+    case AI_OP_CAN_BUY: { /* 288A20 */
+        int price = nd->b >= 0 && nd->b < 3 && count_player_units(w, p, 84, 1, 0) > 0
+                        ? ps2_live_world_market_price(w, p, nd->b, 1) : -1;
+        return price >= 0 && (float)price <= pl->resources[3];
+    }
+    case AI_OP_SELL_PRICE: /* 2894F0 and 289440 */
+    case AI_OP_BUY_PRICE:
+        return nd->a < 3 &&
+               cmp_i32(ps2_live_world_market_price(w, p, nd->a, nd->op == AI_OP_BUY_PRICE),
+                       nd->cmp, nd->b);
+    case PS2_AI_FACT_TAUNT:
+    case PS2_AI_FACT_TRIBUTE:
+    case PS2_AI_FACT_TRIBUTE_MEMORY: return eval_players(w, ai, nd);
+    default: return nd->op >= PS2_AI_FACT_OP && eval_script(w, ai, nd, nd->c);
     }
 }
 
-static ps2_object_t *find_player_building_for_cmd(const ps2_live_world_t *w, int p,
+/* 2A6540: the buildings that neither research nor train. The next one after the
+ * last that worked takes its turn; an order to a busy one would cancel what it
+ * is doing. */
+static ps2_object_t *find_player_building_for_cmd(ps2_live_world_t *w, int p,
                                                   int16_t loc_master) {
     const ps2_object_list_t *pl = &w->players[p].objects;
-    int16_t i;
-    for(i = 0; i < pl->count; ++i) {
+    const ps2_ai_player_t *ai = w->ai_players[p];
+    const int32_t last = ai != NULL ?
+        ai->native_production_buildings[ps2_func_2A6750(loc_master)] : -1;
+    ps2_object_t *first = NULL, *previous = NULL, *latest = NULL;
+    int count = 0;
+    for(int16_t i = 0; i < pl->count && count < 16; ++i) {
         ps2_object_t *b = pl->items[i];
-        if(b != NULL && b->state == 2 && b->master != NULL &&
-           b->master->type == GENIE_UNIT_BUILDING && b->master->id == loc_master &&
-           b->f158 < 4u)
+        int16_t kind = 0, id, pct;
+        int busy;
+        if(b == NULL || b->state != 2 || b->master == NULL ||
+           b->master->type != GENIE_UNIT_BUILDING || b->master->id != loc_master ||
+           b->fCC == NULL || b->f12C == NULL || b->f14C == NULL)
+            continue;
+        busy = ps2_func_26EC90(b, &kind, &id, &pct, NULL, 0);
+        if(busy < 0 || (busy != 0 && kind == 0x67) || ps2_func_270900(b, &id, &pct) != 0)
+            continue;
+        if(first == NULL)
+            first = b;
+        if(previous != NULL && previous->id == last)
             return b;
+        previous = latest = b;
+        ++count;
     }
-    return NULL;
+    return last == -1 || ps2_func_332E60(&w->registry, last) == NULL ? latest : first;
 }
 
-static int find_build_site(ps2_live_world_t *w, int p, int16_t mid,
+/* `forward`, when there is one, is the middle of the search. */
+static int find_build_site(ps2_live_world_t *w, int p, int16_t mid, const float *forward,
                            float *ox, float *oy) {
     const ps2_object_player_t *pl = &w->players[p];
     const ps2_object_master_t *m;
     const ps2_object_t *anchor = NULL;
     float gap, frac;
     int16_t i;
-    int ring, active, found = -1;
+    int ring, active, kind, found = -1;
     if(mid < 0 || (size_t)mid >= pl->master_count || (m = pl->master[mid]) == NULL)
         return -1;
     gap = m->size_x + 1.0f;
@@ -1124,11 +1685,19 @@ static int find_build_site(ps2_live_world_t *w, int p, int16_t mid,
         anchor = pl->objects.items[0];
     if(anchor == NULL)
         return -1;
+    /* A mill or camp goes next to the closest resource it would take. */
+    kind = mid == 68 ? 0 : mid == 562 ? 1 : mid == 584 ?
+        (ai_now.distance[2] > ai_now.distance[3] ? 2 : 3) : -1;
+    if(kind >= 0 && ai_now.nearest[kind] != NULL && ai_now.distance[kind] > 4)
+        anchor = ai_now.nearest[kind];
+    else
+        kind = -1;
 
     active = w->active_player;
     w->active_player = p;
-    for(ring = 4; ring <= 20 && found != 0; ++ring) {
-        int cx = (int)anchor->x, cy = (int)anchor->y;
+    for(ring = kind >= 0 || forward != NULL ? 1 : 4; ring <= 20 && found != 0; ++ring) {
+        int cx = (int)(forward != NULL ? forward[0] : anchor->x);
+        int cy = (int)(forward != NULL ? forward[1] : anchor->y);
         for(int k = 0; k < ring * 8 && found != 0; ++k) {
             int side = k / (ring * 2), off = k % (ring * 2) - ring;
             int mx = side == 0 ? cx + off : side == 1 ? cx + ring :
@@ -1167,124 +1736,226 @@ static int find_build_site(ps2_live_world_t *w, int p, int16_t mid,
     return found;
 }
 
-/* Computer players (player+00 != 1) keep a targetless kind0x6E gather or
- * kind0x65 build action in its search state (3) until the AI retasks the
- * villager. */
+/* Computer players (player+00 != 1) keep a kind0x6E gather, kind0x65 build or
+ * kind5 action in its waiting state (3) until the AI retasks the villager. A
+ * builder that could not reach its building waits there with it as target. */
 static int ai_villager_needs_task(const ps2_object_t *v) {
     const ps2_action_state_t *a;
     if(v->fCC->head == NULL || (a = v->fCC->head->action) == NULL)
         return 1;
-    return (a->kind == 0x6E || a->kind == 0x65) && a->f0C == 3 && a->target == NULL;
+    return (a->kind == 0x6E || a->kind == 0x65 || a->kind == 5) && a->f0C == 3 &&
+           (a->target == NULL || a->kind == 0x65);
 }
 
-static int ai_farm_taken(const ps2_object_list_t *pl, const ps2_object_t *farm) {
-    for(int16_t i = 0; i < pl->count; ++i) {
-        const ps2_object_t *u = pl->items[i];
-        if(u != NULL && u->state == 2 && u->fCC != NULL && u->fCC->head != NULL &&
-           u->fCC->head->action != NULL && u->fCC->head->action->target == farm)
-            return 1;
+/* 0 food, 1 wood, 2 stone, 3 gold; -1 what the computers do not gather yet. */
+static int ai_resource_kind(const ps2_object_t *o) {
+    if(o == NULL || o->master == NULL)
+        return -1;
+    if(o->master->id == 50)
+        return 0;
+    switch(o->master->unit_class) {
+    case 7: case 9: case 58: return 0;
+    case 15: return 1;
+    case 8: return 2;
+    case 32: return 3;
+    default: return -1;
     }
-    return 0;
 }
 
-/* Nearest gaia resource of the wanted kind (0 food, 1 wood, 3 gold, 2 stone);
- * food also accepts an unworked completed farm of the villager's player. */
-static ps2_object_t *ai_find_resource(ps2_live_world_t *w, ps2_object_list_t *gaia_lists[2],
-                                      const ps2_object_list_t *pl, const ps2_object_t *v,
-                                      int kind) {
+static const ps2_object_t *ai_target(const ps2_object_t *v) {
+    return v->fCC != NULL && v->fCC->head != NULL && v->fCC->head->action != NULL ?
+        v->fCC->head->action->target : NULL;
+}
+
+/* 295A40: twenty points for each tile from the resource to where it is taken,
+ * more or less with the villager's own distance and the kind of food. The
+ * first of the cheapest that has room for another villager. */
+static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                                      const ps2_object_t *v, int kind) {
+    static const uint8_t limits[4] = {SN_MAX_FOOD_DROP, SN_MAX_WOOD_DROP, SN_MAX_STONE_DROP,
+                                      SN_MAX_GOLD_DROP};
+    const int p = ai->player_index;
+    const ps2_object_list_t *own = &w->players[p].objects;
+    /* 263A30 registers live type10 resources in gaia's flag1 list. */
+    const ps2_object_list_t *lists[3] = {&w->players[0].objects, &w->players[0].flag1_objects, own};
+    struct { float x, y; } sites[32];
     ps2_object_t *best = NULL;
-    float best_d2 = 60.0f * 60.0f;
-    (void)w;
-    for(int k = 0; k < 2; ++k)
-    for(int16_t j = 0; j < gaia_lists[k]->count; ++j) {
-        ps2_object_t *g = gaia_lists[k]->items[j];
-        int match = 0;
-        float d2;
-        if(g == NULL || g->master == NULL ||
-           (!(g->state == 2 && g->hitpoints > 0.0f) &&
-            !(g->state == 3 && (g->master->id == 66 || g->master->id == 102) &&
-              g->carried_amount > 0.0f)))
+    int count = 0, best_cost = 0;
+    for(int16_t i = 0; i < own->count && count < 32; ++i) {
+        const ps2_object_t *o = own->items[i];
+        if(o == NULL || o->master == NULL || o->state != 2 ||
+           !(o->master->id == 109 || (kind == 0 && o->master->id == 68) ||
+             (kind == 1 && o->master->id == 562) || (kind >= 2 && o->master->id == 584)))
             continue;
-        if(kind == 0 && (g->master->id == 59 || g->master->id == 594 ||
-                         g->master->unit_class == 9))
-            match = 1;
-        else if(kind == 1 && g->master->unit_class == 15)
-            match = 1;
-        else if(kind == 3 && g->master->id == 66)
-            match = 1;
-        else if(kind == 2 && g->master->id == 102)
-            match = 1;
-        if(!match) continue;
-        d2 = (g->x - v->x) * (g->x - v->x) + (g->y - v->y) * (g->y - v->y);
-        if(d2 < best_d2) {
-            best_d2 = d2;
-            best = g;
-        }
+        sites[count].x = o->x;
+        sites[count++].y = o->y;
     }
-    if(kind == 0 && best == NULL) {
-        best_d2 = 60.0f * 60.0f;
-        for(int16_t j = 0; j < pl->count; ++j) {
-            ps2_object_t *f = pl->items[j];
-            float d2;
-            if(f == NULL || f->state != 2 || f->master == NULL || f->master->id != 50 ||
-               f->carried_amount <= 0.0f || ai_farm_taken(pl, f))
+    for(int k = 0; k < 3; ++k)
+        for(int16_t j = 0; j < lists[k]->count; ++j) {
+            ps2_object_t *g = lists[k]->items[j];
+            float near = 255.0f * 255.0f, far, dx, dy;
+            int cost, room, limit, animal;
+            if(ai_resource_kind(g) != kind || g->carried_amount <= 0.0f ||
+               (g->state != 2 && g->state != 3) ||
+               (g->master->id == 50 && k != 2) ||
+               (ai->units != NULL && !ps2_ai_units_knows(w, p, g)))
                 continue;
-            d2 = (f->x - v->x) * (f->x - v->x) + (f->y - v->y) * (f->y - v->y);
-            if(d2 < best_d2) {
-                best_d2 = d2;
-                best = f;
+            for(int s = 0; s < count; ++s) {
+                dx = sites[s].x - g->x;
+                dy = sites[s].y - g->y;
+                near = fminf(near, dx * dx + dy * dy);
             }
+            near = sqrtf(near);
+            animal = g->master->unit_class == 9;
+            limit = ai->sn[animal ? SN_MAX_HUNT_DROP : limits[kind]];
+            if(limit > 0 && ps2_func_123350(near) > limit)
+                continue;
+            dx = v->x - g->x;
+            dy = v->y - g->y;
+            far = sqrtf(dx * dx + dy * dy);
+            cost = ps2_func_123350(near) * 20 + (far <= 2.0f ? -40 : far > 4.0f ? 40 : 0) -
+                   (g->master->unit_class == 58 ? 100 : g->master->unit_class == 7 ? 75 :
+                    g->master->id == 50 ? 50 : 0);
+            if(best != NULL && cost >= best_cost)
+                continue;
+            room = g->master->id == 50 ? 1 : kind == 1 ? 2 : kind >= 2 ? 5 : 4;
+            for(int16_t i = 0; i < own->count && room > 0; ++i)
+                if(own->items[i] != NULL && own->items[i] != v && own->items[i]->state == 2 &&
+                   ai_target(own->items[i]) == g)
+                    --room;
+            if(room <= 0)
+                continue;
+            best = g;
+            best_cost = cost;
         }
-    }
     return best;
 }
 
-static void ai_task_idle_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
-    ps2_object_list_t *pl = &w->players[ai->player_index].objects;
-    /* 263A30 registers live type10 resources in gaia's flag1 list. */
-    ps2_object_list_t *gaia_lists[2] = {&w->players[0].objects,
-                                        &w->players[0].flag1_objects};
-    int p = ai->player_index;
-    int want_food = ai->sn[SN_FOOD_PCT];
-    int want_wood = ai->sn[SN_WOOD_PCT];
-    int want_gold = ai->sn[SN_GOLD_PCT];
-    int n_vil = 0, assigned = 0;
-    int16_t i;
+/* Inside something. Games started before computers used transports did not ask. */
+static int ai_aboard(const ps2_live_world_t *w, const ps2_object_t *o) {
+    return o->f1C != NULL && w->session->rules >= PS2_RULES_TRANSPORTS;
+}
 
-    for(i = 0; i < pl->count && assigned < 2; ++i) {
-        ps2_object_t *v = pl->items[i];
-        int wants_kind = 0;
-        ps2_object_t *best = NULL;
-        if(v == NULL || v->state != 2 || v->master == NULL || v->fCC == NULL ||
-           v->master->unit_class != 4)
+/* 2B8E30: the villager closest to a building nobody is working on, unless it
+ * farms, builds or carries more than seven. */
+static void ai_task_builders(ps2_live_world_t *w, const ps2_ai_player_t *ai) {
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    for(int16_t i = 0; i < own->count; ++i) {
+        ps2_object_t *b = own->items[i], *best = NULL;
+        float best_d2 = 0.0f;
+        int builders = 0, taken = 0;
+        if(b == NULL || b->master == NULL || b->state != 0 ||
+           b->master->type != GENIE_UNIT_BUILDING)
             continue;
-        ++n_vil;
-        if(!ai_villager_needs_task(v))
+        for(int16_t j = 0; j < own->count; ++j) {
+            ps2_object_t *v = own->items[j];
+            const ps2_object_t *target;
+            float dx, dy, d2;
+            if(v == NULL || v->master == NULL || v->state != 2 || v->fCC == NULL ||
+               v->master->unit_class != 4 || ai_aboard(w, v))
+                continue;
+            target = ai_target(v);
+            if(ai_villager_needs_task(v))
+                target = NULL;
+            taken |= target == b;
+            if(v->fCC->head != NULL && v->fCC->head->action != NULL &&
+               v->fCC->head->action->kind == 0x65 && target != NULL) {
+                ++builders;
+                continue;
+            }
+            if(v->master->id == 259 || v->master->id == 214 || v->carried_amount > 7.0f)
+                continue;
+            dx = v->x - b->x;
+            dy = v->y - b->y;
+            d2 = dx * dx + dy * dy;
+            if(best == NULL || d2 < best_d2) {
+                best = v;
+                best_d2 = d2;
+            }
+        }
+        if(best == NULL || taken || builders >= ai->sn[SN_CAP_BUILDERS])
             continue;
-        {
-            int tot = want_food + want_wood + want_gold + ai->sn[SN_STONE_PCT];
-            int bucket = tot > 0 ? (n_vil * 100 / (n_vil + 1)) % tot : 0;
-            int mod = (n_vil * 23 + p * 7) % (tot > 0 ? tot : 100);
-            (void)bucket;
-            if(mod < want_food) wants_kind = 0;
-            else if(mod < want_food + want_wood) wants_kind = 1;
-            else if(mod < want_food + want_wood + want_gold) wants_kind = 3;
-            else wants_kind = 2;
-        }
-        for(int attempt = 0; attempt < 4 && best == NULL; ++attempt) {
-            static const int order[4] = {0, 1, 3, 2};
-            int kind = attempt == 0 ? wants_kind : order[attempt - 1];
-            if(attempt > 0 && kind == wants_kind)
-                kind = order[3];
-            best = ai_find_resource(w, gaia_lists, pl, v, kind);
-        }
-        if(best != NULL &&
-           ps2_func_13A280(v, best, -1, best->x, best->y, best->z, &w->action_queue_view) >= 0)
-            ++assigned;
+        (void)ps2_func_13A280(best, b, -1, b->x, b->y, b->z, &w->action_queue_view);
+        return;
     }
 }
 
+/* 2B9140 and 2B9B30: the four percentages give how many villagers each
+ * resource should have. One that carries nothing and works where there are too
+ * many goes to the resource that lacks the most, as an idle one does. */
+static void ai_task_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
+    static const uint8_t percent[4] = {SN_FOOD_PCT, SN_WOOD_PCT, SN_STONE_PCT, SN_GOLD_PCT};
+    ps2_object_list_t *pl = &w->players[ai->player_index].objects;
+    int now[4] = {0}, want[4], total = 0, assigned = 0;
+
+    for(int pass = 0; pass < 2; ++pass) {
+        for(int16_t i = 0; i < pl->count && assigned < 2; ++i) {
+            ps2_object_t *v = pl->items[i];
+            const ps2_object_t *target;
+            int idle, kind, tried = 0;
+            if(v == NULL || v->state != 2 || v->master == NULL || v->fCC == NULL ||
+               v->master->unit_class != 4 || ps2_ai_units_explorer(ai, v->id) || ai_aboard(w, v))
+                continue;
+            idle = ai_villager_needs_task(v);
+            target = ai_target(v);
+            kind = ai_resource_kind(target);
+            /* On the way back the target is the building; the load tells the rest. */
+            if(kind < 0 && !idle && target != NULL && v->carried_amount > 0.0f &&
+               v->carried_resource >= 0 && v->carried_resource < 4 && target->owner == v->owner)
+                kind = v->carried_resource;
+            if(pass == 0) {
+                total += idle || kind >= 0;
+                if(kind >= 0 && !idle)
+                    ++now[kind];
+                continue;
+            }
+            if(!idle && (kind < 0 || now[kind] <= want[kind] || v->carried_amount > 0.0f))
+                continue;
+            for(int turn = 0; turn < 4; ++turn) {
+                ps2_object_t *best;
+                int pick = -1, lack = 0;
+                for(int k = 0; k < 4; ++k) {
+                    int part = want[k] < 1 ? -100 : (want[k] - now[k]) * 100 / want[k];
+                    if((tried >> k & 1) == 0 && (pick < 0 || part > lack)) {
+                        pick = k;
+                        lack = part;
+                    }
+                }
+                if(!idle && lack <= 0)
+                    break;
+                tried |= 1 << pick;
+                best = ai_find_resource(w, ai, v, pick);
+                if(best == NULL ||
+                   ps2_func_13A280(v, best, -1, best->x, best->y, best->z,
+                                   &w->action_queue_view) < 0)
+                    continue;
+                if(kind >= 0 && !idle)
+                    --now[kind];
+                ++now[pick];
+                ++assigned;
+                break;
+            }
+        }
+        for(int k = 0; pass == 0 && k < 4; ++k)
+            want[k] = ps2_func_123350((float)(total * ai->sn[percent[k]]) / 100.0f + 0.5f);
+    }
+}
+
+/* 2BC840: class 43 never joins an attack. Class 18 stays out from difficulty 3
+ * (easy) on. */
+static int can_attack(const ps2_live_world_t *w, const ps2_object_t *u) {
+    return is_soldier(u) && u->f1C == NULL && u->fCC != NULL && u->fCC->head == NULL &&
+           u->master->type == GENIE_UNIT_CREATABLE &&
+           u->master->unit_class != 43 &&
+           (u->master->unit_class != 18 || w->difficulty < 3) && u->master->speed > 0.0f;
+}
+
+/* 2BFA60 sends ceil(free soldiers * sn-percent-attack-soldiers / 100). The
+ * original then splits them into groups by distance (1A0F50) and picks each
+ * group's target, as ps2_ai_units_attack_now does; games started before that
+ * send them all to the first enemy object. */
 static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
+    int limit, sent = 0;
     int p = ai->player_index;
     ps2_object_t *target = NULL;
     float tx = 0.0f, ty = 0.0f;
@@ -1293,7 +1964,7 @@ static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
 
     for(q = 1; q < w->registry.player_count; ++q) {
         const ps2_object_list_t *el;
-        if((int)q == p || (w->diplomacy[p][q] != 3 && w->players[p].relations[q] != 0))
+        if((int)q == p || w->diplomacy[p][q] == 0)
             continue;
         el = &w->players[q].objects;
         for(i = 0; i < el->count; ++i) {
@@ -1311,14 +1982,16 @@ static void ai_launch_attack(ps2_live_world_t *w, ps2_ai_player_t *ai) {
     }
     if(target == NULL) return;
 
-    for(i = 0; i < w->players[p].objects.count; ++i) {
+    limit = 0;
+    for(i = 0; i < w->players[p].objects.count; ++i)
+        limit += can_attack(w, w->players[p].objects.items[i]);
+    limit = ai->sn[SN_PCT_ATTACK_SOLDIERS] <= 0 ? 0 :
+        (limit * ai->sn[SN_PCT_ATTACK_SOLDIERS] + 99) / 100;
+    for(i = 0; i < w->players[p].objects.count && sent < limit; ++i) {
         ps2_object_t *u = w->players[p].objects.items[i];
-        if(u == NULL || u->state != 2 || u->master == NULL || u->fCC == NULL ||
-           u->master->type != GENIE_UNIT_CREATABLE || u->master->unit_class == 4 ||
-           u->master->speed <= 0.0f)
+        if(!can_attack(w, u))
             continue;
-        if(u->fCC->head != NULL)
-            continue;
+        ++sent;
         (void)ps2_func_13A280(u, target, -1, tx, ty, target->z, &w->action_queue_view);
     }
 }
@@ -1332,16 +2005,30 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
     if(p <= 0 || p >= PS2_SCN_MAX_PLAYERS)
         return;
 
+    if(ai->script != NULL && ps2_ai_defence_step(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not answer an attack\n", p);
+    if(ai->units != NULL && ps2_ai_units_walk(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not explore\n", p);
     ai->econ_accum_ms += dt_ms;
     if(ai->econ_accum_ms < 2000u)
         return;
     ai->econ_accum_ms = 0u;
+    ai_look(w, ai, &ai_now);
+    ai->sn[AI_RESOURCES_FOUND] = ai_now.found;
+    if(ai->script != NULL) {
+        if(w->players[p].fBA6 == 2) /* it resigned */
+            return;
+        if(ps2_ai_script_turn(w, ai) < 0)
+            fprintf(stderr, "ps2 ai: the turn of player %d failed\n", p);
+    }
+    ai_built = 0;
 
     for(r = 0; r < ai->rule_count; ++r) {
         ps2_ai_rule_t *rule = &ai->rules[r];
         uint16_t a;
         if(rule->disabled)
             continue;
+        memset(ai_matched, 0, sizeof ai_matched);
         if(!eval_node(w, ai, rule->node_root, 0))
             continue;
         for(a = 0; a < rule->action_count; ++a) {
@@ -1352,7 +2039,13 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                 break;
             case AI_ACT_SET_SN:
                 if(act->arg0 >= 0 && act->arg0 < 128)
-                    ai->sn[act->arg0] = act->arg1;
+                    ai_set_sn(w, ai, act->arg0, act->arg1);
+                if(act->pad != 0)
+                    ps2_ai_script_set_number(w, ai, act->pad - 1, act->arg1);
+                break;
+            case AI_ACT_SET_SIGNAL: /* 282AF0 */
+                if(act->arg1 >= 0 && act->arg1 < 256)
+                    w->ai_signals[act->arg1] = 1u;
                 break;
             case AI_ACT_SET_GOAL:
                 ai->goals[act->arg0 & 63] = act->arg1;
@@ -1373,31 +2066,41 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                 break;
             }
             case AI_ACT_TRAIN: {
-                const ps2_object_master_t *m =
-                    (act->arg0 >= 0 && (size_t)act->arg0 < w->players[p].master_count)
-                        ? w->players[p].master[act->arg0] : NULL;
-                if(m != NULL) {
-                    ps2_object_t *b = find_player_building_for_cmd(w, p, m->train_location);
-                    if(b != NULL)
-                        (void)ps2_live_world_train_unit_for(w, p, b, act->arg0);
+                int32_t mid = ps2_ai_best_unit(&w->players[p], act->arg0);
+                if(mid >= 0) { /* 282DF0 */
+                    ps2_object_t *b = find_player_building_for_cmd(
+                        w, p, w->players[p].master[mid]->train_location);
+                    if(b != NULL &&
+                       ps2_live_world_train_unit_for(w, p, b, (int16_t)ps2_ai_base_unit(mid)) > 0)
+                        (void)ps2_func_2A6840(ai, b); /* 2CCCE0 */
                 }
                 break;
             }
             case AI_ACT_BUILD: {
-                float bx = 0.0f, by = 0.0f;
+                float bx = 0.0f, by = 0.0f, middle[2];
                 const ps2_object_player_t *bp = &w->players[p];
-                const ps2_object_master_t *bm =
-                    (act->arg0 >= 0 && (size_t)act->arg0 < bp->master_count)
-                        ? bp->master[act->arg0] : NULL;
-                if(bm == NULL || bm->type != GENIE_UNIT_BUILDING || !bm->f42 ||
-                   ps2_func_2E01E0(bp, act->arg0, 1.0f, NULL, 1, 0, 0) <= 0)
+                const int32_t best = ps2_ai_best_unit(bp, act->arg0);
+                const int16_t mid = (int16_t)ps2_ai_base_unit(best);
+                if(ai->script != NULL) { /* 281A90 */
+                    if(ai_built)
+                        break;
+                    ai_built = 1;
+                }
+                if(best < 0 || bp->master[mid] == NULL ||
+                   bp->master[mid]->type != GENIE_UNIT_BUILDING ||
+                   ps2_func_2E01E0(bp, (int16_t)best, 1.0f, NULL, 1, ai->script != NULL,
+                                   ai->script != NULL) <= 0)
                     break;
                 /* One pending foundation per building type at a time. */
-                if(count_player_units(w, p, act->arg0, 1, 1) >
-                   count_player_units(w, p, act->arg0, 1, 0))
+                if(count_player_units(w, p, (int16_t)best, 1, 1) >
+                   count_player_units(w, p, (int16_t)best, 1, 0))
                     break;
-                if(find_build_site(w, p, act->arg0, &bx, &by) == 0)
-                    (void)ps2_live_world_place_building_for(w, p, act->arg0, bx, by);
+                if(act->pad != 0 && !ps2_ai_script_forward(w, ai, &middle[0], &middle[1]))
+                    break;
+                if(ai->units != NULL && mid == 45 ? ps2_ai_units_dock_site(w, ai, mid, &bx, &by) == 1
+                                                  : find_build_site(w, p, mid, act->pad != 0 ? middle : NULL,
+                                                                    &bx, &by) == 0)
+                    (void)ps2_live_world_place_building_for(w, p, mid, bx, by);
                 break;
             }
             case AI_ACT_RESEARCH: {
@@ -1410,7 +2113,10 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                 break;
             }
             case AI_ACT_ATTACK_NOW:
-                ai_launch_attack(w, ai);
+                if(ai->units == NULL)
+                    ai_launch_attack(w, ai);
+                else if(ps2_ai_units_attack_now(w, ai) < 0)
+                    fprintf(stderr, "ps2 ai: player %d could not attack\n", p);
                 break;
             case AI_ACT_ADD_RES:
                 if(act->arg0 >= 0 && act->arg0 <= 3)
@@ -1418,10 +2124,21 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                 break;
             case AI_ACT_RESIGN:
                 break;
+            case AI_ACT_SELL: /* 2829F0 and 281EF0 */
+            case AI_ACT_BUY:
+                if(act->arg0 >= 0 && act->arg0 < 3 && count_player_units(w, p, 84, 1, 0) > 0)
+                    (void)ps2_live_world_market_trade(w, p, act->arg0, act->kind == AI_ACT_BUY);
+                break;
             default:
+                if(act->kind >= PS2_AI_ACTION_KIND &&
+                   ps2_ai_script_run(w, ai, act, ai_matched) < 0)
+                    fprintf(stderr, "ps2 ai: an action of player %d failed\n", p);
                 break;
             }
         }
     }
-    ai_task_idle_villagers(w, ai);
+    ai_task_builders(w, ai);
+    if(ai->units != NULL && ps2_ai_units_tick(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not order its groups\n", p);
+    ai_task_villagers(w, ai);
 }

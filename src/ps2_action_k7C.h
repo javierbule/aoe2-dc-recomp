@@ -33,6 +33,19 @@ typedef struct ps2_action_k7C_view {
  * 35FF60 (vt+34) sets state1 and returns1. */
 int ps2_func_35FE20(ps2_action_state_t *self, const ps2_action_k7C_view_t *view);
 int ps2_func_35FF60(ps2_action_state_t *self, const ps2_action_queue_view_t *queue);
+/* 35FD50 begins the packing (state6). 35FD80 is its vt+64: the owner folds
+ * and loses its parts. 35FB70, vt+68, tells the end to the owner (0x1FA of
+ * 0x277) and, when it was interrupted, stands it up again. */
+int ps2_func_35FD50(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_queue_view_t *queue);
+int ps2_func_35FD80(ps2_action_state_t *self, int32_t state, const ps2_action_k7C_view_t *view);
+int ps2_func_35FB70(ps2_action_state_t *self, const ps2_action_k7C_view_t *view);
+/* The same three of kind0x7D: 365000 (state0B), 365030, that walks to the
+ * place and changes the owner's master, and 364EF0, that gives it back. */
+int ps2_func_365000(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_queue_view_t *queue);
+int ps2_func_365030(ps2_action_state_t *self, int32_t state, const ps2_action_k7C_view_t *view);
+int ps2_func_364EF0(ps2_action_state_t *self, const ps2_action_k7C_view_t *view);
 /* Complete original kind0x7D virtuals. 365210 (vt+30) retires a stale or
  * dying (state>=3) target, then state0B follows the child list (2690D0 /
  * 269190 against f44), and state6 accumulates work like0x7C; on completion
@@ -58,6 +71,17 @@ int ps2_func_35F8B0(ps2_action_state_t *self, ps2_object_t *target, float x, flo
  * state6 calls target vt+7C, clears the target, posts game vt+44(0x8C) and
  * changes the owner master for target masters0x11D..0x12A (returns1).
  * 35ECE0 (vt+34) sets state2; 35EDA0 (vt+3C) is the 35ED10 body. */
+struct ps2_action_dispatch_view;
+/* Its vt+24 (state4), vt+64 (state4 walks to the relic) and vt+68. */
+int ps2_func_35E680(ps2_action_state_t *self, int32_t mode,
+                    const struct ps2_action_dispatch_view *view);
+int ps2_func_35E6A0(ps2_action_state_t *self, int32_t state,
+                    const struct ps2_action_dispatch_view *view);
+/* 0x88, the relic to a monastery (master0x68): 35D090 and 35D010 are the
+ * bodies of 35E680 and 35E600. */
+int ps2_func_35D0B0(ps2_action_state_t *self, int32_t state,
+                    const struct ps2_action_dispatch_view *view);
+int ps2_func_35E600(ps2_action_state_t *self, const struct ps2_action_dispatch_view *view);
 int ps2_func_35E7C0(ps2_action_state_t *self, const ps2_action_k7C_view_t *view);
 int ps2_func_35ECE0(ps2_action_state_t *self, const ps2_action_queue_view_t *queue);
 int ps2_func_35EDA0(ps2_action_state_t *self, ps2_object_t *target, float x, float y,

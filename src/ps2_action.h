@@ -29,6 +29,11 @@ typedef struct {
     int (*retarget)(ps2_action_state_t *, ps2_object_t *target,
                     float x, float y, float z); /* vt+3C, 0/1 or -1 */
     int (*target_object)(const ps2_action_state_t *, ps2_object_t **target); /* vt+54 */
+    int (*upgrade_master)(ps2_action_state_t *, const ps2_object_master_t *,
+                          const ps2_action_queue_view_t *); /* vt+48 */
+    int (*upgrade_graphics)(ps2_action_state_t *, const ps2_object_master_t *,
+                            const ps2_object_task_t *old_task,
+                            const ps2_object_task_t *new_task); /* vt+4C */
 } ps2_action_methods_t;
 
 /* Live fields used by these bodies; unrelated action payload is not modeled.
@@ -139,7 +144,33 @@ struct ps2_action_queue_view {
                                     const ps2_action_queue_view_t *, ps2_action_state_t **);
     const ps2_object_master_change_view_t *master_change; /* RGE vt+68 139DE0 */
     const struct ps2_action_factory_view *factory; /* borrowed services for 138F90/27FF20 */
+    const ps2_object_neighbor_view_t *neighbors; /* 26EDF0 wall headings 26E560 */
 };
+
+/* Original type upgrade of the running actions. 139920 (list vt+20) calls
+ * every action's vt+48; 139980 (list vt+24) every action's vt+4C with the
+ * same three arguments. 13C0D0 (vt+48) finds the last task of the new master
+ * with the command's id; without a command or task list it only passes
+ * NULL/NULL on. No match leaves the action untouched. A match remaps the
+ * owner graphic from the NEW task through vt+4C of the owner, then its own
+ * vt+4C, the children, and finally the command. */
+int ps2_func_139920(ps2_object_action_list_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
+int ps2_func_139980(ps2_object_action_list_t *, const ps2_object_master_t *,
+                    const ps2_object_task_t *, const ps2_object_task_t *);
+int ps2_func_13C0D0(ps2_action_state_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
+/* Original object vt+6C bodies: 13ABF0 RGE unit, 196A60 combat/TRIBE unit,
+ * 2738A0 building base, 26EDF0 TRIBE building. All end in 267C20 and leave
+ * the object's own master installed. */
+int ps2_func_13ABF0(ps2_object_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
+int ps2_func_196A60(ps2_object_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
+int ps2_func_2738A0(ps2_object_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
+int ps2_func_26EDF0(ps2_object_t *, const ps2_object_master_t *,
+                    const ps2_action_queue_view_t *);
 
 /* Complete original bodies. Native status is1/-1 except366AF0/3669F0,
  * whose genuine pool-lookup miss is0. No heap ownership is transferred.
@@ -284,6 +315,12 @@ int ps2_func_34FBD0(ps2_action_state_t *, const ps2_action_queue_view_t *);
 int ps2_func_350440(const ps2_action_state_t *);
 /* Original first-free node scan; like the PS2 it inspects only nodes
  * 0..999 of the 4200-node pool and zeroes the chosen node. NULL when none. */
+/* 139620 takes the first action out of the list without ending it (NULL when
+ * there is none); 1396A0 puts it back in front. */
+int ps2_func_139620(ps2_object_action_list_t *self, ps2_action_state_t **out,
+                    const ps2_action_queue_view_t *view);
+int ps2_func_1396A0(ps2_object_action_list_t *self, ps2_action_state_t *action,
+                    const ps2_action_queue_view_t *view);
 ps2_action_node_t *ps2_func_138AE0(ps2_action_node_pool_t *nodes);
 /* Original list push: owner state>=3 releases the action (366AF0) and calls
  * its vt+68; otherwise pushes a fresh node at the head and calls vt+24(1).
@@ -295,6 +332,11 @@ int ps2_func_139430(ps2_object_action_list_t *list, ps2_action_state_t *action,
  * 139430(fCC, action). */
 int ps2_func_13A9D0(ps2_object_t *self, ps2_action_state_t *action,
                     const ps2_action_queue_view_t *view);
+/* Original unit vt+AC 139EA0: the kind of task an order would start, -1 for
+ * none, and the range it needs. Unlike 13AE00 it never changes the master. */
+int ps2_func_139EA0(ps2_object_t *self, ps2_object_t *target, float x, float y,
+                    const ps2_action_queue_view_t *view,
+                    int (*range_124)(ps2_object_t *, float *), int32_t *kind, float *range);
 /* Original RGE unit vt+318 13AE00: select a task from the master's task
  * list (kind -1, mode0) for target at x/y; when none matches and master
  * +CE is set, scan the owner's masters with the same class/type/+CE and

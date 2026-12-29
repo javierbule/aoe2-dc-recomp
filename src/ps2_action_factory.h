@@ -123,6 +123,8 @@ int ps2_func_363A00(ps2_action_state_t *self, ps2_object_t *owner,
 int ps2_func_363AE0(ps2_action_state_t *self, ps2_object_t *owner,
                     const ps2_object_task_t *command, float x, float y, float z,
                     const ps2_action_queue_view_t *view);
+int ps2_func_35FAC0(ps2_action_state_t *self, ps2_object_t *owner, int32_t f48_word,
+                    const ps2_action_queue_view_t *view);
 int ps2_func_364E20(ps2_action_state_t *self, ps2_object_t *owner,
                     ps2_object_t *target, int32_t f48_word,
                     float x, float y, const ps2_action_queue_view_t *view);

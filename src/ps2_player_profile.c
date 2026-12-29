@@ -58,7 +58,9 @@ static int profile_valid(const ps2_player_profile_t *p) {
     if(!ps2_player_profile_name_valid(p->name) ||
        p->sound_attenuation > 50 || p->music_attenuation > 50 ||
        p->stereo > 1 || p->taunts > 1 ||
-       p->scroll_delay < 10 || p->scroll_delay > 110)
+       p->scroll_delay < 10 || p->scroll_delay > 110 ||
+       p->speed < -1 || p->speed > 1 || p->screen_x < -32 || p->screen_x > 32 ||
+       p->screen_y < -32 || p->screen_y > 32)
         return 0;
     for(unsigned c = 0; c < PS2_CAMPAIGN_COUNT; ++c) {
         if(p->progress.unlocked[c] >= PS2_CAMPAIGN_MAX_STATUS)
@@ -80,7 +82,7 @@ int ps2_player_profiles_encode(const ps2_player_profiles_t *profiles,
             return profile_error("refusing invalid profile data");
     memset(out, 0, size);
     memcpy(out, "A2PF", 4);
-    write32(out + 4, 1);
+    write32(out + 4, 2);
     write32(out + 8, profiles->generation);
     write32(out + 12, profiles->count);
     for(unsigned i = 0; i < profiles->count; ++i) {
@@ -97,6 +99,10 @@ int ps2_player_profiles_encode(const ps2_player_profiles_t *profiles,
             r[pos] = p->progress.unlocked[c];
             memcpy(r + pos + 1, p->progress.status[c], PS2_CAMPAIGN_MAX_STATUS);
         }
+        r += PS2_PLAYER_PROFILE_RECORD_SIZE - 3;
+        r[0] = (uint8_t)p->speed;
+        r[1] = (uint8_t)p->screen_x;
+        r[2] = (uint8_t)p->screen_y;
     }
     write32(out + size - 4, ps2_save_crc32(out, size - 4));
     *written = size;
@@ -106,12 +112,14 @@ int ps2_player_profiles_encode(const ps2_player_profiles_t *profiles,
 int ps2_player_profiles_decode(const uint8_t *data, size_t size,
                                ps2_player_profiles_t *profiles) {
     ps2_player_profiles_t *parsed;
-    unsigned count;
-    if(data == NULL || profiles == NULL || size < 20 ||
-       memcmp(data, "A2PF", 4) != 0 || read32(data + 4) != 1)
+    unsigned count, version, record = PS2_PLAYER_PROFILE_RECORD_SIZE;
+    if(data == NULL || profiles == NULL || size < 20 || memcmp(data, "A2PF", 4) != 0 ||
+       (version = read32(data + 4)) < 1 || version > 2)
         return profile_error("invalid profile save header");
     count = read32(data + 12);
-    if(ps2_player_profiles_save_size(count) != size ||
+    if(version == 1) /* had no speed nor screen position */
+        record -= 3;
+    if(count > PS2_PLAYER_PROFILE_LIMIT || 16 + count * record + 4 != size ||
        read32(data + size - 4) != ps2_save_crc32(data, size - 4))
         return profile_error("invalid profile save size or checksum");
     parsed = calloc(1, sizeof(*parsed));
@@ -121,7 +129,7 @@ int ps2_player_profiles_decode(const uint8_t *data, size_t size,
     parsed->generation = read32(data + 8);
     for(unsigned i = 0; i < count; ++i) {
         ps2_player_profile_t *p = &parsed->profiles[i];
-        const uint8_t *r = data + 16 + i * PS2_PLAYER_PROFILE_RECORD_SIZE;
+        const uint8_t *r = data + 16 + i * record;
         memcpy(p->name, r, PS2_PLAYER_NAME_CAPACITY);
         p->sound_attenuation = r[16];
         p->music_attenuation = r[17];
@@ -132,6 +140,12 @@ int ps2_player_profiles_decode(const uint8_t *data, size_t size,
             size_t pos = 21 + c * (1 + PS2_CAMPAIGN_MAX_STATUS);
             p->progress.unlocked[c] = r[pos];
             memcpy(p->progress.status[c], r + pos + 1, PS2_CAMPAIGN_MAX_STATUS);
+        }
+        if(version > 1) {
+            r += record - 3;
+            p->speed = (int8_t)r[0];
+            p->screen_x = (int8_t)r[1];
+            p->screen_y = (int8_t)r[2];
         }
         if(!profile_valid(p)) {
             free(parsed);

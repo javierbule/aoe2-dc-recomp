@@ -579,6 +579,11 @@ ps2_behavior_slot_t *ps2_func_2C2D20(ps2_behavior_pool_t *pool, int32_t kind) {
         behavior_error("missing func_2C2D20 common state");
         return NULL;
     }
+    /* 146320 already freed what the previous owner had; clear the rest, so a
+     * saved game does not carry it. */
+    memset(slot->state, 0, sizeof(*slot->state));
+    memset(slot->f20, 0, sizeof(slot->f20));
+    slot->f34 = 0;
     slot->state->f2B = (uint8_t)kind;
     slot->next = NULL;
     pool->available--;

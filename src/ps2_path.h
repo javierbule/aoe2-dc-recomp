@@ -47,10 +47,17 @@ typedef struct {
     int32_t count;                     /* +04 */
     const struct ps2_object_region_view *terrain; /* actual world+08 costs */
     size_t item_count;                 /* native physical pointer-table size */
+    /* DC: builds the grid of a world cost bank on its first lookup. Returns
+     * 1 = built, 0 = costs are not a world bank, -1 = diagnosed. May be NULL. */
+    int (*build)(void *context, const float *costs, int32_t cost_count,
+                 ps2_path_grid_view_t **out);
+    void *build_context;
 } ps2_path_cache_view_t;
 
 typedef struct ps2_path_cache_owned ps2_path_cache_owned_t;
-/* Builds one hierarchy per distinct terrain-cost profile. The map, costs and
+/* Owns one hierarchy per distinct terrain-cost profile, built from the
+ * current obstruction words when 1D7BF0 first asks for it (13 profiles need
+ * 1.4 MB on a 200x200 map, but a game uses only a few). The map, costs and
  * obstruction words remain borrowed and must outlive the cache. NULL on error. */
 ps2_path_cache_owned_t *ps2_path_cache_create(
     const ps2_scn_map_t *map, ps2_obstruction_grid_t *obstructions,

@@ -54,6 +54,20 @@ typedef struct {
     int height;
 } ps2_surface_t;
 
+#ifndef _arch_dreamcast
+/* Host checks of the screens: each line drawn, with the box it was given
+ * (box_w 0 for loose lines). cut: the box had no room for the rest. */
+typedef struct {
+    int font, x, y, w, h;
+    int box_x, box_y, box_w, box_h;
+    int cut;
+    const char *text;
+    size_t length;
+    const ps2_surface_t *surface;
+} ps2_ui_text_probe_t;
+extern void (*ps2_ui_text_probe)(const ps2_ui_text_probe_t *line);
+#endif
+
 /* Draws one line at (x, y) with func_00222E40's advance (w + xadv - overlap)
  * and per-glyph y offset. Glyph value 1 is fg, 3 is shade and 2 blends both;
  * this legacy two-colour path does not emulate GS CLUT modulation. */
@@ -72,9 +86,25 @@ enum { PS2_ALIGN_LEFT = 0, PS2_ALIGN_CENTER = 1, PS2_ALIGN_RIGHT = 2 };
 int ps2_ui_draw_text_box(ps2_surface_t *surface, int font_num, int x, int y,
                          int w, int h, const char *text, int align, int bottom,
                          int wrap, uint16_t fg, uint16_t shade);
+/* Lines the text takes when it wraps at w, and one of them drawn alone. */
+int ps2_ui_text_lines(int font_num, int w, const char *text);
+void ps2_ui_draw_text_line(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                           const char *text, int index, uint16_t fg, uint16_t shade);
+/* How much of a text fits in w with a hyphen after it: up to a consonant that
+ * follows a vowel. And a copy with the words wider than w split like that. */
+size_t ps2_ui_split_text(int font_num, int w, const char *text);
+void ps2_ui_hyphenate(int font_num, int w, const char *text, char *out, size_t size);
 int ps2_ui_draw_black_text_box(ps2_surface_t *surface, int font_num, int x, int y,
                                int w, int h, const char *text, int align,
                                int bottom, int wrap);
+/* A long text line by line: the bytes until the next one, and one drawn. */
+size_t ps2_ui_next_line(int font_num, int w, const char *text);
+void ps2_ui_draw_black_line(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                            const char *text);
+/* 225980: one line with more or less room between its letters; w is its place. */
+int ps2_ui_spaced_width(int font_num, const char *text, int spacing);
+void ps2_ui_draw_black_text_spaced(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                                   const char *text, int spacing);
 /* 225820/225BE0 BGR modulation with the original CLUT; top aligned, no wrap. */
 int ps2_ui_draw_native_text_box(ps2_surface_t *surface, int font_num, int x, int y,
                                 int w, int h, const char *text, int align,

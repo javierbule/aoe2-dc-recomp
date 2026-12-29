@@ -1,4 +1,5 @@
 #include "ps2_technology.h"
+#include "ps2_action.h"
 #include "ps2_tribe.h"
 #include "ps2_visibility.h"
 #include "ps2_sprite.h"
@@ -49,7 +50,7 @@ static const ps2_technology_command_t *command_pointers[8];
 static int16_t command_counts[8];
 static int32_t effect_count = 8;
 static ps2_technology_program_view_t programs[8];
-static const ps2_technology_effect_view_t effects = {programs, &effect_count, 8};
+static const ps2_technology_effect_view_t effects = {programs, &effect_count, 8, NULL, NULL};
 static uint8_t enabled[8], locked[8];
 static ps2_technology_master_view_t masters[8];
 static ps2_technology_view_t view;
@@ -533,7 +534,7 @@ static void effect_programs(void) {
     assert(ps2_func_1AED60(&effects, 0, &player) == 1);
     assert(ps2_func_1AED60(&effects, -1, NULL) == 1);
     {
-        const ps2_technology_effect_view_t empty = {NULL, &effect_count, 0};
+        const ps2_technology_effect_view_t empty = {NULL, &effect_count, 0, NULL, NULL};
         assert(ps2_func_1AED60(&empty, 0, NULL) == 1);
         assert(ps2_func_1AEAE0(&empty, 0, NULL) == 1);
     }
@@ -779,7 +780,7 @@ static void object_and_player_attributes(void) {
         const ps2_technology_command_t command = {.opcode = 5, .unit = 0, .value = 2};
         const ps2_technology_command_t *commands = &command;
         const ps2_technology_program_view_t program = {&count, &commands, 1};
-        const ps2_technology_effect_view_t manager = {&program, &program_count, 1};
+        const ps2_technology_effect_view_t manager = {&program, &program_count, 1, NULL, NULL};
         ps2_technology_player_view_t target = {.self = &owner, .attributes = &attributes};
         assert(ps2_func_1AED60(&manager, 0, &target) == 1 &&
                a.hitpoints == 32 && objects[0].hitpoints == 16);
@@ -919,11 +920,7 @@ static int upgrade_changes;
 static int upgrade_change_master(ps2_object_t *self, const ps2_object_master_t *master,
                                   const struct ps2_action_queue_view *queue) {
     (void)queue;
-    assert(ps2_func_207AB0(self->owner, self->master->id, -1) == 1);
-    assert(ps2_func_207C30(self->owner, self->master->id, -1) == 1);
-    self->master = master;
-    assert(ps2_func_207AB0(self->owner, self->master->id, 1) == 1);
-    assert(ps2_func_207C30(self->owner, self->master->id, 1) == 1);
+    assert(self->master->id == 0 && master->id == 1);
     ++upgrade_changes;
     return 1;
 }
@@ -931,11 +928,14 @@ static int upgrade_change_master(ps2_object_t *self, const ps2_object_master_t *
 static void native_player_upgrade(void) {
     ps2_object_master_table_t *table = calloc(1, sizeof(*table));
     ps2_object_player_t player = {0};
-    ps2_object_vtable_t methods = {.change_master = upgrade_change_master};
+    ps2_object_vtable_t methods = {.upgrade_master = upgrade_change_master};
     ps2_object_t objects[3] = {0};
     ps2_object_t *main[] = {&objects[0]}, *flag1[] = {&objects[1]}, *flag4[] = {&objects[2]};
     ps2_technology_attack_t attacks[6];
     assert(table != NULL);
+    table->entries = calloc(PS2_OBJECT_MASTER_LIMIT, sizeof(*table->entries));
+    assert(table->entries != NULL);
+    table->entry_count = PS2_OBJECT_MASTER_LIMIT;
     table->entries[0] = (ps2_object_master_t){
         .id = 0, .base_id = 0, .f0C = 15, .type = 70, .unit_class = 5,
         .f41 = 9, .f42 = 1, .f43 = 2, .f8C = 88, .train_location = -1,
@@ -961,8 +961,10 @@ static void native_player_upgrade(void) {
     ps2_technology_player_upgrade_view_t view = {.masters = table};
     upgrade_changes = 0;
     assert(ps2_func_2056E0(&player, 0, 1, &view) == 1);
-    assert(upgrade_changes == 2 && objects[0].master == table->master[1] &&
-           objects[1].master == table->master[1] && objects[2].master == table->master[0]);
+    /* Original: every object keeps its type and the type's entry changes,
+     * base id included, so the counts move to the new base id. */
+    assert(upgrade_changes == 2 && objects[0].master == table->master[0] &&
+           objects[1].master == table->master[0] && objects[2].master == table->master[0]);
     assert(player.counts_a.by_id[0] == 0 && player.counts_a.by_id[1] == 3 &&
            player.counts_b.by_id[0] == 0 && player.counts_b.by_id[1] == 3 &&
            player.counts_a.by_class[5] == 3 && player.counts_b.by_class[5] == 3);
@@ -972,11 +974,119 @@ static void native_player_upgrade(void) {
            table->entries[1].f41 == 1 && table->entries[1].f0C == 0);
     assert(table->entries[0].attacks != attacks && table->entries[0].attack_count == 6 &&
            table->entries[0].attacks[5].amount == -105 && table->entries[0].dynamic_attributes);
-    assert(ps2_func_2056E0(&player, 0, 1, &view) == 1 && upgrade_changes == 2 &&
+    assert(ps2_func_2056E0(&player, 0, 1, &view) == 1 && upgrade_changes == 4 &&
            player.counts_a.by_id[1] == 3 && player.counts_b.by_id[1] == 3);
     assert(ps2_func_2056E0(&player, -1, 1, &view) == -1);
     ps2_object_master_table_release(table);
     free(table);
+}
+
+static char upgrade_trace[256];
+static void upgrade_note(const char *text) {
+    assert(strlen(upgrade_trace) + strlen(text) < sizeof(upgrade_trace));
+    strcat(upgrade_trace, text);
+}
+static int upgrade_vision(const ps2_object_t *self, ps2_object_player_t *player,
+                          int32_t rectangle, int32_t range, int32_t mode) {
+    char text[32];
+    assert(player == self->owner && rectangle == 0 && mode == 0);
+    snprintf(text, sizeof(text), "%s%d ", range < 0 ? "hide" : "show", (int)range);
+    upgrade_note(text);
+    return 1;
+}
+static int upgrade_damage(ps2_object_t *self, const struct ps2_object_damage_view *view) {
+    char text[32];
+    (void)view;
+    snprintf(text, sizeof(text), "dmg%d:%g ", self->master->id, (double)self->hitpoints);
+    upgrade_note(text);
+    return 1;
+}
+static int upgrade_graphic(ps2_object_t *self, const struct ps2_object_graphic_view *view,
+                           const ps2_graphic_t *graphic) {
+    char text[32];
+    (void)view;
+    assert(graphic != NULL);
+    snprintf(text, sizeof(text), "gfx:%g ", (double)self->hitpoints);
+    upgrade_note(text);
+    self->graphic = graphic;
+    return 1;
+}
+static int upgrade_action_graphics(ps2_action_state_t *self, const ps2_object_master_t *master,
+                                   const ps2_object_task_t *old_task,
+                                   const ps2_object_task_t *new_task) {
+    char text[32];
+    (void)self;
+    snprintf(text, sizeof(text), "act%d%d%d ", master->id, old_task != NULL, new_task != NULL);
+    upgrade_note(text);
+    return 1;
+}
+
+static void native_type_upgrade(void) {
+    ps2_graphic_t g[10] = {0};
+    ps2_object_task_t old_task = {.data.id = 7, .graphics = {&g[8]}},
+                      new_task = {.data.id = 7, .graphics = {&g[8]}},
+                      other = {.data.id = 9};
+    ps2_object_task_t *tasks[] = {&other, &new_task};
+    ps2_object_task_list_t list = {.tasks = tasks, .count = 2, .capacity = 2};
+    ps2_object_master_t from = {.id = 0, .type = 80, .unit_class = 3, .hitpoints = 30,
+        .los = 4, .standing_graphic = &g[0], .dying_graphic = &g[1],
+        .walking_graphic = &g[2], .attack_graphic = &g[3], .construction_graphic = &g[9]};
+    ps2_object_master_t to = {.id = 1, .type = 80, .unit_class = 3, .hitpoints = 50,
+        .los = 6.75f, .standing_graphic = &g[4], .dying_graphic = &g[5],
+        .walking_graphic = &g[6], .attack_graphic = &g[7], .construction_graphic = &g[9],
+        .tasks = &list};
+    ps2_object_vtable_t methods = {.reveal = upgrade_vision, .remove_vision = upgrade_vision,
+        .update_damage = upgrade_damage, .set_graphic = upgrade_graphic};
+    ps2_action_methods_t action_methods = {.upgrade_master = ps2_func_13C0D0,
+                                           .upgrade_graphics = upgrade_action_graphics};
+    ps2_object_player_t player = {0};
+    ps2_object_action_list_t children = {0}, actions = {0};
+    ps2_action_state_t action = {.methods = &action_methods, .children = &children,
+                                 .command = &old_task};
+    ps2_action_node_t node = {.action = &action};
+    ps2_object_master_change_view_t change = {0};
+    ps2_action_queue_view_t queue = {.master_change = &change};
+    ps2_object_t object = {.master = &from, .owner = &player, .vtable = &methods, .state = 2,
+                           .hitpoints = 20.9f, .graphic = &g[0], .fCC = &actions};
+    static char tile[64];
+    memcpy(&object.tile, &(void *){tile}, sizeof(void *));
+
+    /* 50 * (short)20.9 / 30 = 33 in integers, with the type unchanged. */
+    upgrade_trace[0] = 0;
+    assert(ps2_func_267C20(&object, &to, &change) == 1);
+    assert(!strcmp(upgrade_trace, "hide-1 show6 dmg0:30 gfx:33 dmg1:33 "));
+    assert(object.master == &from && object.hitpoints == 33 && object.graphic == &g[4]);
+    from.hitpoints = 0; object.hitpoints = 1.5f; object.state = 0; upgrade_trace[0] = 0;
+    assert(ps2_func_267C20(&object, &to, &change) == 1);
+    assert(upgrade_trace[0] == 0 && object.hitpoints == 1.5f && object.graphic == &g[4]);
+    from.hitpoints = 30;
+
+    object.graphic = &g[2]; object.hitpoints = 30; upgrade_trace[0] = 0;
+    assert(ps2_func_1DF2C0(&object, &to, &change) == 1);
+    assert(object.graphic == &g[6] && object.hitpoints == 50 &&
+           !strcmp(upgrade_trace, "gfx:30 "));
+
+    /* A running action follows the task with the same id. */
+    object.graphic = &g[3]; actions.head = &node; action.owner = &object;
+    object.hitpoints = 30; upgrade_trace[0] = 0;
+    assert(ps2_func_196A60(&object, &to, &queue) == 1);
+    assert(object.graphic == &g[7] && action.command == &new_task &&
+           !strcmp(upgrade_trace, "gfx:30 act111 "));
+    object.graphic = &g[8]; action.command = &old_task; upgrade_trace[0] = 0;
+    assert(ps2_func_13C0D0(&action, &to, &queue) == 1 && action.command == &new_task &&
+           !strcmp(upgrade_trace, "gfx:50 act111 "));
+    old_task.data.id = 8; action.command = &old_task; upgrade_trace[0] = 0;
+    assert(ps2_func_13C0D0(&action, &to, &queue) == 1 && action.command == &old_task &&
+           upgrade_trace[0] == 0);
+    to.tasks = NULL;
+    assert(ps2_func_13C0D0(&action, &to, &queue) == 1 && action.command == &old_task &&
+           !strcmp(upgrade_trace, "act100 "));
+
+    object.graphic = &g[9]; object.hitpoints = 30; upgrade_trace[0] = 0;
+    assert(ps2_func_26EDF0(&object, &to, &queue) == 1);
+    assert(object.master == &from && object.hitpoints == 50 &&
+           !strcmp(upgrade_trace, "gfx:30 act100 "));
+    assert(ps2_func_26EDF0(&object, NULL, &queue) == -1);
 }
 
 static void native_attribute_damage(void) {
@@ -1291,7 +1401,7 @@ static void real_attribute_vision(void) {
         const int16_t command_count = 1;
         const int32_t program_count = 1;
         ps2_technology_program_view_t program = {&command_count, &commands, 1};
-        ps2_technology_effect_view_t effects = {&program, &program_count, 1};
+        ps2_technology_effect_view_t effects = {&program, &program_count, 1, NULL, NULL};
         ps2_technology_player_view_t player = {.self = &owner, .attributes = &attributes};
         owner.master = masters;
         owner.master_count = 1;
@@ -1362,7 +1472,7 @@ static void civilization_research_adjustments(void) {
         {&command_counts[0], &commands[0], 3},
         {&command_counts[1], &commands[1], 3}
     };
-    ps2_technology_effect_view_t effects = {programs, &effect_count, 2};
+    ps2_technology_effect_view_t effects = {programs, &effect_count, 2, NULL, NULL};
     int16_t count = 2, definition_count = 2;
     ps2_technology_table_view_t definitions_view = {
         definitions, 2, &definition_count, &effects};
@@ -1635,6 +1745,7 @@ int main(void) {
     complete_base_construction();
     complete_derived_construction();
     native_player_upgrade();
+    native_type_upgrade();
     native_attribute_damage();
     complete_base_copy();
     complete_derived_copies();

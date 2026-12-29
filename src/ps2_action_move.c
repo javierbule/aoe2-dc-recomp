@@ -85,6 +85,7 @@ static int move_state3(ps2_action_state_t *self, const ps2_action_update_view_t 
     ps2_behavior_slot_t *slot;
     ps2_behavior_state_t *state;
     int32_t a2 = 0, a3 = 0, t0 = -1, result;
+    int kept = 0;
     int r = ps2_func_350440(self);
     if(r < 0)
         return -1;
@@ -119,10 +120,7 @@ static int move_state3(ps2_action_state_t *self, const ps2_action_update_view_t 
                 if(move_behavior_state(self->owner, &state) < 0)
                     return -1;
                 a3 = ps2_func_151410(state);
-                if(move_behavior_state(self->owner, &state) < 0 ||
-                   ps2_func_151450(state, move_queue(view) != NULL ?
-                                   move_queue(view)->paths : NULL) < 0)
-                    return -1;
+                kept = 1;
             } else {
                 float dx = self->x - self->owner->x;
                 float dy = self->y - self->owner->y;
@@ -138,6 +136,12 @@ static int move_state3(ps2_action_state_t *self, const ps2_action_update_view_t 
         return move_error("missing owner vt+2F4");
     if(view->owner_path_2F4(self->owner, self->target != NULL ? self->target->id : -1,
                             self->x, self->y, self->z, self->f44, a2, a3, t0, &result) < 0)
+        return -1;
+    /* DC: the original frees the kept patrol route before vt+2F4, because its
+     * points are in the object by then; here vt+2F4 reads them from it. */
+    if(kept && (move_behavior_state(self->owner, &state) < 0 ||
+                ps2_func_151450(state, move_queue(view) != NULL ?
+                                move_queue(view)->paths : NULL) < 0))
         return -1;
     return move_set_state(self, result == 1 ? 4 : 0xD, view);
 }

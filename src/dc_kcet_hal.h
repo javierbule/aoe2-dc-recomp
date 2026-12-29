@@ -13,7 +13,7 @@ typedef enum {
     DC_SCREEN_CAM_GENGHIS,   /* cam3 */
     DC_SCREEN_CAM_BARBAROSSA,/* cam4 */
     DC_SCREEN_TUTORIAL,      /* cam8, William Wallace */
-    DC_SCREEN_HISTORY,       /* scr_hist background only (not ported) */
+    DC_SCREEN_HISTORY,       /* scr_hist (.sin 50062), 1D98820 */
     DC_SCREEN_GAME_SETTINGS, /* original FUN_003752D0 random-game setup */
     DC_SCREEN_SETTINGS_DIALOG, /* scr3_2: Game Settings popup */
     DC_SCREEN_OPTIONS,       /* main1 Options: sound, music, scroll, taunts */
@@ -60,6 +60,9 @@ dc_display_viewport_t dc_display_viewport(void);
 #define DC_OPTIONS_SLIDER_LINE 5
 #define DC_OPTIONS_SLIDER_PAGE 10
 
+enum { DC_GAME_SPEED_SLOW = -1, DC_GAME_SPEED_NORMAL, DC_GAME_SPEED_FAST };
+#define DC_OPTIONS_SCREEN_LIMIT 32
+
 /* Options chosen on the Options screen; persist across menu visits. */
 typedef struct {
     int sound_volume;  /* 0..50; native attenuation zero precedes slider clamping */
@@ -67,6 +70,8 @@ typedef struct {
     int stereo;        /* 0: mono */
     int scroll_speed;  /* 0..100 slider position */
     int audio_taunts;
+    int game_speed;    /* DC_GAME_SPEED_, 0: normal */
+    int screen_x, screen_y; /* -32..32, 1D9EEC0 Adjust Screen */
 } dc_options_t;
 const dc_options_t *dc_options_get(void);
 /* Replaces validated live options; -1 on invalid values (diagnosed). */

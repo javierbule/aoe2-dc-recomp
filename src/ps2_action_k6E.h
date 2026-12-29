@@ -66,6 +66,17 @@ int ps2_func_35C580(ps2_action_state_t *self, ps2_object_t *target,
  * 0, returns4). Otherwise runs states 0xD/1/2/0x65/8/6/4/0xB. Uses queue,
  * step and object_2E4 only. Returns 0/1/3/4 or diagnosed -1. */
 int ps2_func_364490(ps2_action_state_t *self, const ps2_action_k6E_view_t *view);
+/* Kind0x6F vt+24 363C00: state 4 with a target, 8 with a home, else 2; 3 for
+ * mode 0. vt+64 363C90: 4 goes to the target, 6 arrives, 0x64 takes the goods,
+ * 8 brings them home (271A30 says what they are worth), 0x65 sells them to
+ * resources 3 and 0x65. vt+68 363B60 drops the goods. */
+int ps2_func_363C00(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_k6E_view_t *view);
+int ps2_func_363C90(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_k6E_view_t *view);
+int ps2_func_363B60(ps2_action_state_t *self);
+/* Building vt+21C 271A30: gold for goods brought from x, y. */
+float ps2_func_271A30(const ps2_object_t *self, float x, float y, float rate, float speed);
 /* Kind0x6F vt+34: vt+64(2), returns1 (or diagnosed -1). */
 int ps2_func_364B30(ps2_action_state_t *self, const ps2_action_queue_view_t *view);
 /* Kind0x6F vt+3C retarget 364C40: always1 unless diagnosed -1. Kind0x6F

@@ -49,8 +49,8 @@ struct ps2_object_update_view {
     int (*game_38)(void *game, void **panel);
     int (*flare_31A160)(void *panel, int16_t id, int32_t a2, int32_t a3, int32_t t0);
     int (*behavior_1471F0)(ps2_behavior_state_t *state, uint32_t time);
-    int (*object_32C)(ps2_object_t *self, ps2_object_t *arg1, int32_t arg2,
-                      int32_t arg3, float x, float y, float z);
+    int (*object_32C)(ps2_object_t *self, ps2_object_t *source, ps2_object_t *skip,
+                      ps2_object_t *target, float x, float y, float z);
     int (*gate_271640)(ps2_object_t *self);
     const ps2_building_terrain_view_t *building_terrain;
     int (*eject_26F590)(ps2_object_t *self, ps2_object_t *unit, float x, float y);
@@ -66,6 +66,7 @@ struct ps2_object_update_view {
 int ps2_func_331990(const ps2_object_registry_t *registry, int32_t player);
 int ps2_func_3319B0(const ps2_object_registry_t *registry, int32_t player,
                     uint32_t *time);
+int ps2_object_refresh_sight_mask(ps2_object_t *self);
 int ps2_func_196610(ps2_object_t *self, const ps2_object_update_view_t *view);
 int ps2_func_2734F0(ps2_object_t *self, const ps2_object_update_view_t *view);
 int ps2_func_280680(ps2_object_action_list_t *list, const ps2_action_queue_view_t *view);

@@ -29,8 +29,18 @@ int ps2_triggers_init(struct ps2_live_world *w);
 int ps2_triggers_save(const struct ps2_live_world *w, uint8_t **data, size_t *size);
 int ps2_triggers_restore(struct ps2_live_world *w, const uint8_t *data, size_t size);
 
+/* DC: the index-th chat or instructions text of the scenario exactly as its
+ * effect shows it, so saved games can refer to it. 0 past the last one. */
+int ps2_triggers_text(const struct ps2_live_world *w, int index, char *out, size_t size);
+
+/* DC: after loading a game, gives its messages on screen their time again. */
+void ps2_triggers_restart_texts(struct ps2_live_world *w);
+
 /* Releases trigger runtime buffers owned by w. */
 void ps2_triggers_release(struct ps2_live_world *w);
+
+/* Whether some objective is no longer as the scenario had it. */
+int ps2_triggers_objective_touched(const struct ps2_live_world *w);
 
 /* Advances trigger evaluation/effects for w (evaluated every ~250 ms).
  * Returns count of triggers fired in this tick, or -1 on error. */

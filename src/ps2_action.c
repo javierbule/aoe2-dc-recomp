@@ -2,6 +2,7 @@
 #include "ps2_tribe.h"
 #include "ps2_math.h"
 #include "ps2_technology.h"
+#include "ps2_sprite.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -137,7 +138,14 @@ int ps2_func_366AA0(ps2_action_pool_t *pool) {
 
 ps2_action_state_t *ps2_func_366B70(ps2_action_pool_t *pool) {
     int32_t index = ps2_func_366AA0(pool);
-    return index < 0 ? NULL : &pool->actions[index];
+    ps2_action_state_t *action;
+    if(index < 0)
+        return NULL;
+    /* The constructors skip the fields their kind does not use. Clear what
+     * the previous owner left, so a saved game does not carry it. */
+    action = &pool->actions[index];
+    *action = (ps2_action_state_t){.methods = action->methods, .pool_flag = 1};
+    return action;
 }
 
 ps2_action_state_t *ps2_func_366C30(ps2_action_pool_t *pool) {
@@ -1079,6 +1087,47 @@ int ps2_func_139430(ps2_object_action_list_t *list, ps2_action_state_t *action,
     return action->methods->begin(action, 1, view);
 }
 
+int ps2_func_139620(ps2_object_action_list_t *self, ps2_action_state_t **out,
+                    const ps2_action_queue_view_t *view) {
+    ps2_action_node_t *node;
+    ps2_action_state_t *next;
+    if(self == NULL || self->owner == NULL || out == NULL || view == NULL)
+        return action_error("invalid func_139620 action list");
+    *out = NULL;
+    if((node = self->head) == NULL)
+        return 1;
+    self->head = node->next;
+    *out = node->action;
+    if(ps2_func_138B50(view->nodes, node) < 0)
+        return -1;
+    if(self->head == NULL || self->owner->state >= 3)
+        return 1;
+    next = self->head->action;
+    if(next == NULL || next->methods == NULL || next->methods->begin == NULL)
+        return action_error("missing func_139620 next action vt+24");
+    return next->methods->begin(next, 0, view) < 0 ? -1 : 1;
+}
+
+int ps2_func_1396A0(ps2_object_action_list_t *self, ps2_action_state_t *action,
+                    const ps2_action_queue_view_t *view) {
+    ps2_action_node_t *node;
+    if(self == NULL || self->owner == NULL || action == NULL || view == NULL)
+        return action_error("invalid func_1396A0 action list");
+    if(self->owner->state >= 3) {
+        if(ps2_func_366AF0(view->actions, action) < 0)
+            return -1;
+        if(action->methods == NULL || action->methods->cleanup == NULL)
+            return action_error("missing func_1396A0 action vt+68");
+        return action->methods->cleanup(action, view) < 0 ? -1 : 1;
+    }
+    if((node = ps2_func_138AE0(view->nodes)) == NULL)
+        return action_error("func_1396A0 node scan exhausted");
+    node->action = action;
+    node->next = self->head;
+    self->head = node;
+    return 1;
+}
+
 int ps2_func_13A9D0(ps2_object_t *self, ps2_action_state_t *action,
                     const ps2_action_queue_view_t *view) {
     if(self == NULL)
@@ -1287,6 +1336,43 @@ int ps2_func_13AE00(ps2_object_t *self, ps2_object_t *target, float x, float y,
                 return action_error("unbound func_13AE00 object vt+68");
             return self->vtable->change_master(self, other, view) < 0 ? -1 : 1;
         }
+    }
+    return 1;
+}
+
+int ps2_func_139EA0(ps2_object_t *self, ps2_object_t *target, float x, float y,
+                    const ps2_action_queue_view_t *view,
+                    int (*range_124)(ps2_object_t *, float *), int32_t *kind, float *range) {
+    ps2_object_task_t *task = NULL;
+    *kind = -1;
+    *range = 0.0f;
+    if(self == NULL || self->master == NULL || self->owner == NULL)
+        return action_error("missing func_139EA0 original object/master/owner");
+    if(target == self)
+        return 1;
+    if(order_select(self->master, self, target, -1, x, y, view, &task) < 0)
+        return -1;
+    if(task == NULL && self->master->fCE != 0)
+        for(size_t i = 0; i < self->owner->master_count && task == NULL; ++i) {
+            const ps2_object_master_t *other = self->owner->master[i];
+            if(other == NULL || other->unit_class != self->master->unit_class ||
+               other->type != self->master->type || other->fCE != self->master->fCE)
+                continue;
+            if(order_select(other, self, target, -1, x, y, view, &task) < 0)
+                return -1;
+        }
+    if(task == NULL)
+        return 1;
+    *kind = task->data.f06;
+    *range = task->data.f24;
+    if(*kind == 0x68) {
+        if(target == NULL || target->master == NULL || self->owner->resources == NULL ||
+           self->owner->resource_count <= 28)
+            return action_error("missing func_139EA0 original target/resources");
+        *range = 1.0f;
+        if((target->master->unit_class != 3 && target->master->unit_class != 0x34) ||
+           self->owner->resources[28] > 1.0f)
+            return range_124(self, range) < 0 ? -1 : 1;
     }
     return 1;
 }
@@ -1506,4 +1592,143 @@ int ps2_func_279910(ps2_object_t *self, int16_t kind, ps2_object_t *target,
     default: return ps2_func_13B0B0(self, kind, target, x, y, z, view);
     }
     return order_state_apply(self, code0, code1, target, x, y, z, 1, view);
+}
+
+int ps2_func_139920(ps2_object_action_list_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    if(self == NULL)
+        return action_error("missing func_139920 action list");
+    for(ps2_action_node_t *node = self->head; node != NULL; node = node->next) {
+        ps2_action_state_t *action = node->action;
+        if(action == NULL || action->methods == NULL || action->methods->upgrade_master == NULL)
+            return action_error("unbound func_139920 action vt+48");
+        if(action->methods->upgrade_master(action, master, view) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+int ps2_func_139980(ps2_object_action_list_t *self, const ps2_object_master_t *master,
+                    const ps2_object_task_t *old_task, const ps2_object_task_t *new_task) {
+    if(self == NULL)
+        return action_error("missing func_139980 action list");
+    for(ps2_action_node_t *node = self->head; node != NULL; node = node->next) {
+        ps2_action_state_t *action = node->action;
+        if(action == NULL || action->methods == NULL ||
+           action->methods->upgrade_graphics == NULL)
+            return action_error("unbound func_139980 action vt+4C");
+        if(action->methods->upgrade_graphics(action, master, old_task, new_task) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+static int action_upgrade_object_graphic(ps2_object_t *self, const ps2_graphic_t *graphic,
+                                         const ps2_action_queue_view_t *view) {
+    if(self->vtable == NULL || self->vtable->set_graphic == NULL)
+        return action_error("unbound type upgrade object vt+4C");
+    return self->vtable->set_graphic(self, view != NULL && view->master_change != NULL ?
+        view->master_change->graphics : NULL, graphic) < 0 ? -1 : 1;
+}
+
+int ps2_func_13C0D0(ps2_action_state_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    const ps2_object_task_t *task = NULL;
+    const ps2_graphic_t *graphic = NULL;
+    if(self == NULL || master == NULL)
+        return action_error("invalid func_13C0D0 action/new master");
+    if(self->methods == NULL || self->methods->upgrade_graphics == NULL)
+        return action_error("unbound func_13C0D0 action vt+4C");
+    if(self->command != NULL && master->tasks != NULL) {
+        const ps2_object_task_list_t *list = master->tasks;
+        int index = list->count - 1;
+        if(list->count > 0 && (list->tasks == NULL || (size_t)list->count > list->capacity))
+            return action_error("invalid func_13C0D0 new task list");
+        for(; index >= 0; --index) {
+            if(list->tasks[index] == NULL)
+                return action_error("missing func_13C0D0 new task");
+            if(list->tasks[index]->data.id == self->command->data.id)
+                break;
+        }
+        if(index < 0)
+            return 1;
+        task = list->tasks[index];
+        if(self->owner == NULL)
+            return action_error("missing func_13C0D0 owner");
+        for(int i = 0; i < 4 && graphic == NULL; ++i)
+            if(self->owner->graphic == task->graphics[i])
+                graphic = task->graphics[i];
+        if(graphic != NULL && action_upgrade_object_graphic(self->owner, graphic, view) < 0)
+            return -1;
+    }
+    if(self->methods->upgrade_graphics(self, master, task != NULL ? self->command : NULL,
+                                       task) < 0 ||
+       ps2_func_139980(self->children, master, task != NULL ? self->command : NULL, task) < 0)
+        return -1;
+    if(task != NULL)
+        self->command = task;
+    return 1;
+}
+
+int ps2_func_13ABF0(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    if(self == NULL)
+        return action_error("invalid func_13ABF0 object");
+    if(ps2_func_139920(self->fCC, master, view) < 0)
+        return -1;
+    return ps2_func_1DF2C0(self, master, view != NULL ? view->master_change : NULL);
+}
+
+int ps2_func_196A60(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    if(self == NULL || self->master == NULL || master == NULL)
+        return action_error("invalid func_196A60 object/current/new master");
+    if(self->graphic == self->master->attack_graphic && master->attack_graphic != NULL &&
+       action_upgrade_object_graphic(self, master->attack_graphic, view) < 0)
+        return -1;
+    return ps2_func_13ABF0(self, master, view);
+}
+
+int ps2_func_2738A0(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    if(self == NULL || self->master == NULL || master == NULL)
+        return action_error("invalid func_2738A0 object/current/new master");
+    if(self->master->f164 != NULL) {
+        int count = ps2_func_268530(self);
+        if(count < 0)
+            return -1;
+        if(count > 0) {
+            const ps2_sprite_creation_view_t *sprites =
+                view != NULL && view->master_change != NULL ? view->master_change->sprites : NULL;
+            const ps2_object_master_t *old = self->master;
+            int result;
+            if(sprites == NULL || self->sprites == NULL)
+                return action_error("missing func_2738A0 sprite services");
+            if(ps2_func_1827B0(self->sprites, sprites->nodes, old->f164) < 0)
+                return -1;
+            self->master = master;
+            result = ps2_func_182610(self->sprites, sprites, master->f164, 90, 0, 0, 0);
+            self->master = old;
+            if(result < 0)
+                return -1;
+        }
+    }
+    if(self->master->unit_class == 0x2F && master->unit_class != 0x2F && self->fC8 != NULL &&
+       ps2_func_14C7F0(((ps2_behavior_slot_t *)self->fC8)->state, 0, view != NULL ? view->behavior_vt5C : NULL) < 0)
+        return -1;
+    return ps2_func_196A60(self, master, view);
+}
+
+int ps2_func_26EDF0(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_action_queue_view_t *view) {
+    if(self == NULL || self->master == NULL || master == NULL)
+        return action_error("invalid func_26EDF0 object/current/new master");
+    if(self->graphic == self->master->construction_graphic &&
+       action_upgrade_object_graphic(self, master->construction_graphic, view) < 0)
+        return -1;
+    if(ps2_func_2738A0(self, master, view) < 0)
+        return -1;
+    if(self->master->f1B0 != 0)
+        return ps2_func_26E560(self, view != NULL ? view->neighbors : NULL, 1) < 0 ? -1 : 1;
+    return 1;
 }

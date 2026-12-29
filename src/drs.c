@@ -24,13 +24,6 @@ static int32_t read_les32(const uint8_t *p) {
     return (int32_t)read_le32(p);
 }
 
-static uint16_t next_pow2(uint16_t v) {
-    uint16_t p = 8u;
-    while(p < v && p < 1024u)
-        p = (uint16_t)(p << 1);
-    return p;
-}
-
 static uint16_t pack_argb1555(const uint8_t rgb[3]) {
     return (uint16_t)(0x8000u | ((rgb[0] >> 3) << 10) | ((rgb[1] >> 3) << 5) | (rgb[2] >> 3));
 }
@@ -339,8 +332,8 @@ static int decode_slp_packed(const uint8_t *blob, size_t size, uint32_t cmd_off,
     else
         return -1;
 
-    tex_w = next_pow2(w);
-    tex_h = next_pow2(h);
+    tex_w = w;
+    tex_h = h;
     out->pixels = calloc((size_t)tex_w * tex_h, sizeof(uint16_t));
     if(out->pixels == NULL)
         return -1;
@@ -462,8 +455,8 @@ int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
        off + (uint32_t)stride * h > next_off - 16u)
         return -1;
 
-    tex_w = next_pow2(w);
-    tex_h = next_pow2(h);
+    tex_w = w;
+    tex_h = h;
     out->pixels = calloc((size_t)tex_w * tex_h, sizeof(uint16_t));
     if(out->pixels == NULL)
         return -1;
@@ -489,12 +482,26 @@ int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
     return 0;
 }
 
+int drs_k4_rows(const uint8_t *blob, size_t size, unsigned frame_idx,
+                unsigned *y, unsigned *h) {
+    const uint8_t *rec;
+    if(blob == NULL || y == NULL || h == NULL || size < 24u ||
+       read_le32(blob) != 0u || read_le16(blob + 6) != 4u ||
+       frame_idx >= read_le16(blob + 4) ||
+       8u + ((size_t)frame_idx + 1u) * 16u > size)
+        return -1;
+    rec = blob + 8u + (size_t)frame_idx * 16u;
+    *y = read_le16(rec + 2);
+    *h = read_le16(rec + 10);
+    return *h == 0 || *y + *h > 1024u ? -1 : 0;
+}
+
 int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
-                  const uint8_t *atlas, size_t atlas_size,
+                  const uint8_t *const *bands, size_t atlas_size,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out) {
     const uint8_t *rec, *lut;
     uint16_t count, w, h, x0, y0, lut_off;
-    if(blob == NULL || atlas == NULL || pal == NULL || out == NULL ||
+    if(blob == NULL || bands == NULL || pal == NULL || out == NULL ||
        size < 24u || read_le32(blob) != 0u || read_le16(blob + 6) != 4u ||
        atlas_size > 512u * 1024u || team_base > 248u)
         return -1;
@@ -513,8 +520,12 @@ int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
        (size_t)lut_off + 16u > size ||
        ((size_t)y0 + h - 1u) * 512u + ((size_t)x0 + w + 1u) / 2u > atlas_size)
         return -1;
-    out->tex_w = next_pow2(w);
-    out->tex_h = next_pow2(h);
+    for(unsigned y = y0 / DRS_ATLAS_BAND_ROWS;
+        y <= ((unsigned)y0 + h - 1u) / DRS_ATLAS_BAND_ROWS; ++y)
+        if(bands[y] == NULL)
+            return -1;
+    out->tex_w = w;
+    out->tex_h = h;
     out->pixels = calloc((size_t)out->tex_w * out->tex_h, sizeof(uint16_t));
     if(out->pixels == NULL)
         return -1;
@@ -524,7 +535,8 @@ int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
     out->hy = read_les16(rec + 14);
     lut = blob + lut_off;
     for(unsigned y = 0; y < h; ++y) {
-        const uint8_t *row = atlas + ((size_t)y0 + y) * 512u;
+        const uint8_t *row = bands[(y0 + y) / DRS_ATLAS_BAND_ROWS] +
+                             ((y0 + y) % DRS_ATLAS_BAND_ROWS) * 512u;
         uint16_t *dst = out->pixels + (size_t)y * out->tex_w;
         for(unsigned x = 0; x < w; ++x) {
             unsigned column = x0 + x;

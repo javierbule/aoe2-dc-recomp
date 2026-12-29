@@ -38,6 +38,8 @@ static void check_kind4(void) {
         5, 0, 2, 0, 254, 255, 253, 255
     };
     uint8_t atlas[1027] = {0}, pal[256][3] = {{0}};
+    const uint8_t *bands[32] = {atlas};
+    unsigned y = 0, h = 0;
     drs_bitmap_t bm;
     pal[16][2] = 255;
     pal[32][0] = 255;
@@ -49,31 +51,47 @@ static void check_kind4(void) {
     atlas[514] = 0xF9;
     atlas[1024] = 0xE0;
     atlas[1025] = 0x98;
-    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, sizeof atlas,
                           pal, DRS_TEAM_RED, &bm) == 0);
     assert(bm.w == 5 && bm.h == 2 && bm.hx == -2 && bm.hy == -3);
-    const uint16_t expected[16] = {
-        0xFF00, 0xF00F, 0, 0xF0F0, 0, 0, 0, 0,
-        0, 0xFF00, 0xF0F0, 0xF00F, 0xF00F, 0, 0, 0
+    const uint16_t expected[10] = {
+        0xFF00, 0xF00F, 0, 0xF0F0, 0,
+        0, 0xFF00, 0xF0F0, 0xF00F, 0xF00F
     };
-    assert(bm.tex_w == 8 && bm.tex_h == 8 &&
+    assert(bm.tex_w == 5 && bm.tex_h == 2 &&
            memcmp(bm.pixels, expected, sizeof expected) == 0);
-    for(unsigned i = 16; i < 64; ++i)
-        assert(bm.pixels[i] == 0);
     drs_bitmap_free(&bm);
-    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, sizeof atlas,
                           pal, 0, &bm) == 0);
     assert(bm.pixels[0] == 0xF00F && bm.pixels[1] == 0xF00F);
     drs_bitmap_free(&bm);
-    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas - 1,
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, sizeof atlas - 1,
                           pal, DRS_TEAM_RED, &bm) == -1);
-    assert(drs_decode_k4(blob, sizeof blob - 1, 0, atlas, sizeof atlas,
+    assert(drs_decode_k4(blob, sizeof blob - 1, 0, bands, sizeof atlas,
                           pal, DRS_TEAM_RED, &bm) == -1);
-    assert(drs_decode_k4(blob, sizeof blob, 1, atlas, sizeof atlas,
+    assert(drs_decode_k4(blob, sizeof blob, 1, bands, sizeof atlas,
                           pal, DRS_TEAM_RED, &bm) == -1);
+    /* Rows 31 and 32 come from two separate bands; the others are not read. */
+    static uint8_t split[2][DRS_ATLAS_BAND_ROWS * 512u];
+    assert(drs_k4_rows(blob, sizeof blob, 0, &y, &h) == 0 && y == 1 && h == 2);
+    assert(drs_k4_rows(blob, sizeof blob, 1, &y, &h) == -1);
+    memcpy(split[0] + 31u * 512u, atlas + 512, 512);
+    memcpy(split[1], atlas + 1024, 3);
+    blob[10] = 31 + 64;
+    bands[0] = NULL;
+    bands[2] = split[0];
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, 128u * 512u,
+                          pal, DRS_TEAM_RED, &bm) == -1);
+    bands[3] = split[1];
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, 128u * 512u,
+                          pal, DRS_TEAM_RED, &bm) == 0);
+    assert(memcmp(bm.pixels, expected, sizeof expected) == 0);
+    drs_bitmap_free(&bm);
+    blob[10] = 1;
+    bands[0] = atlas;
     blob[8] = 255;
     blob[9] = 3;
-    assert(drs_decode_k4(blob, sizeof blob, 0, atlas, sizeof atlas,
+    assert(drs_decode_k4(blob, sizeof blob, 0, bands, sizeof atlas,
                           pal, DRS_TEAM_RED, &bm) == -1);
 }
 
@@ -108,7 +126,7 @@ int main(int argc, char **argv) {
         assert(drs_read_blob(f, off, sz, &blob) == 0);
         assert(drs_frame_count(blob, sz) > 0);
         assert(drs_decode_41k(blob, sz, 0, pal, &bm) == 0);
-        assert(bm.w == 61u && bm.h == 31u && bm.tex_w == 64u && bm.tex_h == 32u);
+        assert(bm.w == 61u && bm.h == 31u && bm.tex_w == 61u && bm.tex_h == 31u);
         assert(count_nonzero(&bm, NULL) >= 900u);
         drs_bitmap_free(&bm);
         free(blob);

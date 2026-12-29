@@ -50,7 +50,7 @@ static int missile_338(ps2_object_t *self, ps2_object_t *target, ps2_object_t *a
 static int missile_32C(ps2_object_t *self, const ps2_object_t *at) {
     if(self->vtable == NULL || self->vtable->attack_32C == NULL)
         return missile_error("func_34EF30 object vt+32C not bound");
-    return self->vtable->attack_32C(self, self, 0, 0, at->x, at->y, at->z) < 0 ? -1 : 1;
+    return self->vtable->attack_32C(self, self, NULL, NULL, at->x, at->y, at->z) < 0 ? -1 : 1;
 }
 
 static int missile_lookup(const ps2_action_state_t *self, int32_t id, int *missing) {

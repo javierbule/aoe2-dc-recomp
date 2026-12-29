@@ -2,6 +2,7 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 #include "ps2_rms.h"
+#include "ps2_rms_gen.h"
 #include "ps2_object.h"
 #include "ps2_random.h"
 #include "ps2_scenario.h"
@@ -285,6 +286,31 @@ static int near_any_player(const rms_ctx_t *ctx, float x, float y, float min_d) 
     return 0;
 }
 
+static int rms_team(const ps2_rms_config_t *cfg, int p) {
+    return p >= 1 && p <= 4 && cfg->player_team[p - 1] >= 1 && cfg->player_team[p - 1] <= 4 ?
+        cfg->player_team[p - 1] : 0;
+}
+
+/* 2FC950: a computer whose colour is taken gets the first free one. */
+static uint8_t rms_color(const ps2_rms_config_t *cfg, int player) {
+    unsigned used = 0;
+    int color = 0;
+    for(int p = 1; p <= player && p <= 4; ++p) {
+        color = cfg->player_color[p - 1] & 7;
+        if((used & 1u << color) != 0)
+            for(color = 0; (used & 1u << color) != 0; ++color) {}
+        used |= 1u << color;
+    }
+    return (uint8_t)(color + 1);
+}
+
+/* 330950: the same team, or two computers without one. */
+static int rms_allies(const ps2_rms_config_t *cfg, int a, int b) {
+    int team = rms_team(cfg, a);
+    return cfg->rules >= PS2_RULES_START && a >= 1 && b >= 1 && a != b &&
+           rms_team(cfg, b) == team && (team != 0 || (a != 1 && b != 1));
+}
+
 static void paint_blob(ps2_scn_map_t *map, int cx, int cy, int target_tiles,
                        uint8_t terrain, int base_filter, int avoid_players,
                        const rms_ctx_t *ctx) {
@@ -306,16 +332,43 @@ static void paint_blob(ps2_scn_map_t *map, int cx, int cy, int target_tiles,
     }
 }
 
+/* 230530 takes the players in random order; 238A60 (team together) follows
+ * each one with its allies. The port keeps its circle instead of the band. */
+static void player_land_order(const rms_ctx_t *ctx, int order[PS2_SCN_MAX_PLAYERS]) {
+    int n = ctx->world->player_count - 1, count = 0;
+    int mixed[PS2_SCN_MAX_PLAYERS], used[PS2_SCN_MAX_PLAYERS] = {0};
+    for(int i = 0; i < n; ++i)
+        order[i] = mixed[i] = i + 1;
+    if(ctx->cfg->rules < PS2_RULES_START)
+        return;
+    for(int i = n - 1; i > 0; --i) {
+        int j = (int)rms_rand_u((uint32_t)i + 1u), t = mixed[i];
+        mixed[i] = mixed[j];
+        mixed[j] = t;
+    }
+    for(int i = 0; i < n; ++i)
+        for(int j = i; j < n; ++j) {
+            int a = mixed[i], b = mixed[j];
+            if(used[b] || (a != b && (!ctx->cfg->team_together || !rms_allies(ctx->cfg, a, b))))
+                continue;
+            used[b] = 1;
+            order[count++] = b;
+        }
+}
+
 static void place_player_lands(rms_ctx_t *ctx, uint8_t ter, int base_sz, int land_pct) {
     int mw = ctx->world->map.width, mh = ctx->world->map.height;
     int n = ctx->world->player_count - 1;
     float base_a = (float)rms_rand_u(360) * (3.1415926f / 180.0f);
     float ring = (float)mw * 0.31f;
+    int order[PS2_SCN_MAX_PLAYERS];
     int per_tiles = (mw * mh * (land_pct > 0 ? land_pct : 30)) / (100 * (n > 0 ? n : 1));
-    int p;
+    int i;
     if(per_tiles < base_sz * base_sz * 3) per_tiles = base_sz * base_sz * 3;
-    for(p = 1; p < ctx->world->player_count; ++p) {
-        float ang = base_a + (2.0f * 3.1415926f * (float)(p - 1)) / (float)n;
+    player_land_order(ctx, order);
+    for(i = 0; i < n; ++i) {
+        const int p = order[i];
+        float ang = base_a + (2.0f * 3.1415926f * (float)i) / (float)n;
         float cx = (float)mw * 0.5f + cosf(ang) * ring;
         float cy = (float)mh * 0.5f + sinf(ang) * ring;
         if(cx < 14.0f) cx = 14.0f;
@@ -401,6 +454,46 @@ static int next_rms(const rms_arc_t *arc, rms_stream_t *st, char *out, size_t ca
     if(st->pos >= st->count) return 0;
     rms_tok(arc, st->toks[st->pos++], out, cap);
     return 1;
+}
+
+/* 22D930, objects without grouping: every tile in random order, far enough
+ * from each start (22D650) and, with 22D840, from the ones already placed. */
+static void spread_relics(rms_ctx_t *ctx, int16_t id, int count, int from_players, int apart) {
+    const ps2_scn_map_t *map = &ctx->world->map;
+    int tiles = map->width * map->height, placed = 0;
+    int spot[16][2];
+    uint16_t *order = malloc((size_t)tiles * sizeof *order);
+    if(order == NULL)
+        return;
+    for(int i = 0; i < tiles; ++i)
+        order[i] = (uint16_t)i;
+    if(count > 16)
+        count = 16;
+    for(int left = tiles; left > 0 && placed < count; --left) {
+        int pick = (int)rms_rand_u((uint32_t)left);
+        int x = order[pick] % map->width, y = order[pick] / map->width, ok;
+        uint8_t ter = map->tiles[order[pick]].terrain;
+        order[pick] = order[left - 1];
+        ok = x >= 3 && y >= 3 && x < map->width - 3 && y < map->height - 3 &&
+             !is_water_terrain(ter) && ter != 10 && ter != 13 && ter != 18 && ter != 19;
+        for(int p = 1; p < ctx->world->player_count && ok; ++p)
+            ok = abs(x - (int)ctx->px[p]) >= from_players ||
+                 abs(y - (int)ctx->py[p]) >= from_players;
+        for(int i = 0; i < placed && ok; ++i)
+            ok = abs(x - spot[i][0]) > apart || abs(y - spot[i][1]) > apart;
+        for(int p = 0; p < ctx->world->player_count && ok; ++p)
+            for(int i = 0; i < ctx->world->player[p].unit_count && ok; ++i) {
+                const ps2_scn_unit_t *u = &ctx->world->player[p].units[i];
+                ok = fabsf(u->x - (float)x - 0.5f) > 1.5f || fabsf(u->y - (float)y - 0.5f) > 1.5f;
+            }
+        if(!ok)
+            continue;
+        spot[placed][0] = x;
+        spot[placed][1] = y;
+        ++placed;
+        add_scn_unit(ctx, 0, id, (float)x + 0.5f, (float)y + 0.5f, 0.0f);
+    }
+    free(order);
 }
 
 static void execute_rms_tokens(rms_ctx_t *ctx, rms_stream_t *st) {
@@ -583,7 +676,7 @@ static void execute_rms_tokens(rms_ctx_t *ctx, rms_stream_t *st) {
             char on[64];
             int32_t oid = next_rms(&ctx->arc, st, on, sizeof on) ? rms_val(ctx, on) : -1;
             int per_player = 0, gaia_only = 0, num_obj = 1, num_grp = 1;
-            int min_d = 4, max_d = 18;
+            int min_d = 4, max_d = 18, apart = 0;
             if(next_rms(&ctx->arc, st, tok, sizeof tok) && strcmp(tok, "{") == 0) {
                 while(next_rms(&ctx->arc, st, tok, sizeof tok)) {
                     if(strcmp(tok, "}") == 0) break;
@@ -597,9 +690,15 @@ static void execute_rms_tokens(rms_ctx_t *ctx, rms_stream_t *st) {
                         min_d = rms_val(ctx, tok);
                     else if(strcmp(tok, "max_distance_to_players") == 0 && next_rms(&ctx->arc, st, tok, sizeof tok))
                         max_d = rms_val(ctx, tok);
+                    else if(strcmp(tok, "temp_min_distance_group_placement") == 0 && next_rms(&ctx->arc, st, tok, sizeof tok))
+                        apart = rms_val(ctx, tok);
                 }
             }
             if(oid < 0) continue;
+            if(oid == 285 && ctx->cfg->rules >= PS2_RULES_SPREAD_RELICS) {
+                spread_relics(ctx, (int16_t)oid, num_obj, min_d, apart);
+                continue;
+            }
             if(per_player) {
                 int p;
                 for(p = 1; p < ctx->world->player_count; ++p) {
@@ -701,6 +800,37 @@ static void ensure_starting_core_units(rms_ctx_t *ctx) {
     }
 }
 
+typedef struct {
+    const rms_arc_t *arc;
+    const rms_stream_t *stream;
+} rms_words_t;
+
+static void script_word(const void *context, int index, char *out, size_t room) {
+    const rms_words_t *words = context;
+    rms_tok(words->arc, words->stream->toks[index], out, room);
+}
+
+static ps2_rms_gen_t *start_original_map(const rms_ctx_t *ctx, const rms_stream_t *stream) {
+    const ps2_rms_config_t *cfg = ctx->cfg;
+    const rms_words_t words = {&ctx->arc, stream};
+    ps2_rms_gen_input_t in = {.size = ctx->world->map.width, .players = cfg->player_count,
+                              .teams_together = cfg->team_together != 0,
+                              .regicide = cfg->game_mode == PS2_RMS_MODE_REGICIDE,
+                              .deathmatch = cfg->game_mode == PS2_RMS_MODE_DEATHMATCH,
+                              .word = script_word, .context = &words, .words = stream->count};
+    ps2_rms_gen_t *gen;
+    for(int p = 1; p <= in.players; ++p)
+        for(int q = 1; q <= in.players; ++q)
+            if(rms_allies(cfg, p, q))
+                in.allies[p] |= (uint8_t)(1u << q);
+    if((gen = ps2_rms_gen_parse(&in)) != NULL &&
+       ps2_rms_gen_land(gen, &ctx->world->map) < 0) {
+        ps2_rms_gen_release(gen);
+        gen = NULL;
+    }
+    return gen;
+}
+
 ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
                                                  const ps2_los_tables_t *los_tables,
                                                  char *msg, size_t msg_size) {
@@ -709,7 +839,8 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     size_t esz = 0;
     rms_ctx_t ctx;
     rms_stream_t stream;
-    int map_idx, size, pcount, pciv, aciv, p, q;
+    ps2_rms_gen_t *gen = NULL;
+    int map_idx, size, pcount, pciv, aciv, population, p, q;
 
     if(msg == NULL || msg_size == 0 || los_tables == NULL || cfg == NULL)
         return NULL;
@@ -738,6 +869,17 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         return NULL;
     }
     session->all_techs = cfg->all_techs;
+    session->rules = cfg->rules;
+    session->random_map = 1;
+    if(cfg->rules >= PS2_RULES_START) {
+        /* The original's list has Black Forest (12), which the port leaves out. */
+        session->map_id = map_idx + (map_idx < 3 ? 9 : 10);
+        session->lock_teams = cfg->lock_teams;
+        session->resources = cfg->resources;
+        session->deathmatch = cfg->game_mode == PS2_RMS_MODE_DEATHMATCH;
+        session->starting_age = cfg->starting_age;
+        session->reveal_map = cfg->reveal_map;
+    }
     session->world = calloc(1, sizeof *session->world);
     if(session->world == NULL) {
         free(ebuf);
@@ -793,19 +935,34 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         snprintf(msg, msg_size, "Script RMS no encontrado");
         return NULL;
     }
-    execute_rms_tokens(&ctx, &stream);
+    if(cfg->rules >= PS2_RULES_BEACHES)
+        gen = start_original_map(&ctx, &stream);
+    else
+        execute_rms_tokens(&ctx, &stream);
     free(stream.toks);
     free(ebuf);
 
-    smooth_elevation(&session->world->map);
-    populate_forest_trees(&ctx);
-    ensure_starting_core_units(&ctx);
-    ps2_scn_map_rebuild_geometry(&session->world->map);
+    if(cfg->rules >= PS2_RULES_BEACHES) {
+        if(gen == NULL) {
+            ps2_campaign_session_release(session);
+            snprintf(msg, msg_size, "Error al generar el mapa RMS");
+            return NULL;
+        }
+    } else {
+        smooth_elevation(&session->world->map);
+        populate_forest_trees(&ctx);
+        ensure_starting_core_units(&ctx);
+        ps2_scn_map_rebuild_geometry(&session->world->map);
+    }
 
-    /* scenario+0x08 enables the 3319E0 conquest check; random maps end by
-     * conquest in every victory mode the port simulates. */
+    /* 310960 enables the 3319E0 conquest check in all four victory modes. */
     session->world->scenario.f0008 = 1;
+    session->victory = cfg->victory;
+    session->victory_amount = cfg->victory == 7 ? cfg->victory_time : cfg->victory_score;
+    session->regicide = cfg->game_mode == PS2_RMS_MODE_REGICIDE;
+    session->difficulty = cfg->difficulty < 0 ? 0 : cfg->difficulty > 4 ? 4 : cfg->difficulty;
 
+    population = cfg->rules >= PS2_RULES_START && cfg->population > 0 ? cfg->population : 75;
     /* Configure scenario player slots & resources (0=Gaia, 1=Human, 2..=AI). */
     for(p = 0; p < session->world->player_count; ++p) {
         ps2_scn_player_t *sp = &session->world->player[p];
@@ -813,7 +970,7 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         sp->view_x = (p > 0) ? ctx.px[p] : (float)size * 0.5f;
         sp->view_y = (p > 0) ? ctx.py[p] : (float)size * 0.5f;
         for(q = 0; q < PS2_SCN_MAX_PLAYERS; ++q)
-            sp->relation[q] = (p == q || p == 0 || q == 0) ? 0 : 3;
+            sp->relation[q] = (p == q || p == 0 || q == 0 || rms_allies(cfg, p, q)) ? 0 : 3;
         if(p > 0) {
             int civ = p == 1 ? pciv : aciv;
             if(p >= 3 && p <= 4 && cfg->ai_civ_extra[p - 3] >= 1 &&
@@ -821,7 +978,14 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
                 civ = cfg->ai_civ_extra[p - 3];
             session->world->scenario.f19B0[p - 1] = 1;
             session->world->scenario.f1970[p - 1] = civ;
-            session->world->scenario.f1B74[p - 1] = 75;
+            session->world->scenario.f1B74[p - 1] = population;
+            if(cfg->rules >= PS2_RULES_START) {
+                for(q = 1; q < session->world->player_count; ++q)
+                    if(rms_allies(cfg, p, q))
+                        sp->fC58 = 1;
+                session->team[p] = (uint8_t)(rms_team(cfg, p) + 1);
+                session->color[p] = rms_color(cfg, p);
+            }
             if(cfg->game_mode == PS2_RMS_MODE_DEATHMATCH) {
                 session->world->scenario.resources[p - 1][0] = 20000;
                 session->world->scenario.resources[p - 1][1] = 20000;
@@ -843,10 +1007,10 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
 
     for(p = 0; p < session->world->player_count; ++p) {
         int civ = (p == 0) ? 0 : session->world->scenario.f1970[p - 1];
-        session->unit_count += (unsigned)session->world->player[p].unit_count;
         if(session->civilizations[civ] == NULL) {
             session->civilizations[civ] = ps2_object_civ_load_archive(civ);
             if(session->civilizations[civ] == NULL) {
+                ps2_rms_gen_release(gen);
                 ps2_campaign_session_release(session);
                 snprintf(msg, msg_size, "Error civ %d", civ);
                 return NULL;
@@ -861,10 +1025,29 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
             sp->attr[1] = (float)session->world->scenario.resources[p - 1][1];
             sp->attr[2] = (float)session->world->scenario.resources[p - 1][2];
             sp->attr[3] = (float)session->world->scenario.resources[p - 1][3];
-            sp->attr[32] = 75.0f;
+            sp->attr[32] = (float)population;
             sp->attr_mask = UINT64_C(0x0F) | (UINT64_C(1) << 32);
         }
     }
+
+    session->terrain_tables = ps2_object_terrain_tables_load_archive();
+    if(session->terrain_tables == NULL) {
+        ps2_rms_gen_release(gen);
+        ps2_campaign_session_release(session);
+        snprintf(msg, msg_size, "Error terreno RMS");
+        return NULL;
+    }
+    if(gen != NULL) {
+        const int placed = ps2_rms_gen_objects(gen, session);
+        ps2_rms_gen_release(gen);
+        if(placed < 0) {
+            ps2_campaign_session_release(session);
+            snprintf(msg, msg_size, "Error al colocar los objetos RMS");
+            return NULL;
+        }
+    }
+    for(p = 0; p < session->world->player_count; ++p)
+        session->unit_count += (unsigned)session->world->player[p].unit_count;
 
     session->graphics = ps2_graphic_table_load_archive();
     if(session->graphics == NULL) {
@@ -893,12 +1076,6 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
                 return NULL;
             }
         }
-    }
-    session->terrain_tables = ps2_object_terrain_tables_load_archive();
-    if(session->terrain_tables == NULL) {
-        ps2_campaign_session_release(session);
-        snprintf(msg, msg_size, "Error terreno RMS");
-        return NULL;
     }
     session->los_tables = los_tables;
     session->campaign_resource = 0; /* Triggers the E[4] RandomGame script in ps2_ai */

@@ -54,6 +54,10 @@ typedef struct {
     const ps2_technology_program_view_t *programs; /* manager+00 */
     const int32_t *count;              /* manager+04 */
     size_t capacity;
+    /* DC: tells saved games which effects were applied; may be NULL. */
+    void (*applied)(void *context, int16_t id,
+                    const struct ps2_technology_player_view *player);
+    void *context;
 } ps2_technology_effect_view_t;
 typedef struct {
     uint8_t *enabled;                  /* actual master+42 */

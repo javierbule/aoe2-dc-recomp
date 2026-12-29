@@ -765,6 +765,28 @@ int ps2_func_363AE0(ps2_action_state_t *self, ps2_object_t *owner,
     return 1;
 }
 
+int ps2_func_35FAC0(ps2_action_state_t *self, ps2_object_t *owner, int32_t f48_word,
+                    const ps2_action_queue_view_t *view) {
+    ps2_behavior_slot_t *slot = NULL;
+    if(self == NULL || owner == NULL)
+        return factory_error("invalid func_35FAC0 action/owner");
+    if(ps2_func_13B740(self, owner, 1, view) < 0)
+        return -1;
+    self->make_f48 = f48_word;
+    self->kind = 0x7C;
+    self->transform_f58 = 0u;
+    self->f2C = 0u;
+    if(owner->vtable == NULL || owner->vtable->get_behavior == NULL)
+        return factory_error("missing func_35FAC0 owner vt+164");
+    if(owner->vtable->get_behavior(owner, &slot) < 0)
+        return -1;
+    if(slot != NULL && slot->state != NULL) {
+        ps2_func_147180(slot->state, 0x2DB);
+        ps2_func_1471B0(slot->state, 0x277);
+    }
+    return 1;
+}
+
 int ps2_func_364E20(ps2_action_state_t *self, ps2_object_t *owner,
                     ps2_object_t *target, int32_t f48_word,
                     float x, float y, const ps2_action_queue_view_t *view) {

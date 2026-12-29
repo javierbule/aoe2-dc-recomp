@@ -1,4 +1,6 @@
 #include "ps2_action_core_b.h"
+#include "ps2_action_k67.h"
+#include "ps2_action_k6A.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -674,4 +676,341 @@ int ps2_func_35DB90(ps2_action_state_t *self, int32_t state,
             return 1;
     }
     return cb_set_state(self, 1, view);
+}
+
+/* ---- monks (68 convert, 69 heal) and repair (6A) ------------------------- */
+
+static int cb_sound(const ps2_action_state_t *self, const ps2_action_dispatch_view_t *view) {
+    const ps2_action_core_b_view_t *cbv = cb_view(view);
+    if(cbv == NULL)
+        return -1;
+    if(self->command->sounds[0] == NULL)
+        return 1;
+    if(cbv->func_25F6E0 == NULL)
+        return cb_error("missing original 25F6E0 sound");
+    return cbv->func_25F6E0(self->command->sounds[0], 0, 0, -1, -1) < 0 ? -1 : 1;
+}
+
+static int cb_copy_target(ps2_action_state_t *self) {
+    const ps2_object_t *target = self->target;
+    if(target == NULL)
+        return cb_error("missing action target");
+    self->x = target->x;
+    self->y = target->y;
+    self->z = target->z;
+    return 1;
+}
+
+/* Walk to the target, within range; NULL target walks to x/y/z. */
+static int cb_walk(ps2_action_state_t *self, ps2_object_t *target, float range, int32_t failed,
+                   const ps2_action_dispatch_view_t *view, ps2_action_state_t **walk) {
+    ps2_action_state_t *child = cb_alloc(view);
+    int r;
+    if(walk != NULL)
+        *walk = child;
+    if(child != NULL) {
+        if(cb_task(self) < 0)
+            return -1;
+        r = target != NULL
+            ? ps2_func_34FB10(child, self->owner, target, self->command->graphics[0], range,
+                              view->queue)
+            : ps2_func_34FA60(child, self->owner, self->command->graphics[0], self->x, self->y,
+                              self->z, range, view->queue);
+        if(r < 0)
+            return -1;
+    }
+    return cb_child(self, child, failed, 0, view);
+}
+
+static int cb_resource(const ps2_object_player_t *player, size_t index, float *value) {
+    if(player == NULL || player->resources == NULL || index >= player->resource_count)
+        return cb_error("missing player resource");
+    *value = player->resources[index];
+    return 1;
+}
+
+static int cb_game(const ps2_action_state_t *self, int32_t message, int32_t a4,
+                   const ps2_action_dispatch_view_t *view) {
+    const ps2_action_core_b_view_t *cbv = cb_view(view);
+    if(cbv == NULL || cbv->game_vt44 == NULL)
+        return cb_error("missing original game vt+44");
+    return cbv->game_vt44(cbv->game, message, self->owner->owner->number, a4, 0, 0) < 0 ? -1 : 1;
+}
+
+/* This unit cannot be converted: computers walk there, players stop. */
+static int k68_refuse(ps2_action_state_t *self, int32_t message, int32_t a4,
+                      const ps2_action_dispatch_view_t *view) {
+    const int computer = self->owner->owner->resource_f00 == 1; /* 202B10 */
+    if(cb_set_state(self, computer ? 0xB : 0xD, view) < 0)
+        return -1;
+    return cb_game(self, message, a4, view);
+}
+
+int ps2_func_354D20(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_dispatch_view_t *view) {
+    ps2_object_t *target, *owner;
+    ps2_object_player_t *player;
+    float redemption, atonement, monks, ships;
+    int c, id;
+    if(cb_entry(self, view) < 0)
+        return -1;
+    owner = self->owner;
+    target = self->target;
+    if(target == NULL)
+        return cb_set_state(self, 3, view);
+    if(owner == NULL || owner->master == NULL || (player = owner->owner) == NULL ||
+       target->master == NULL)
+        return cb_error("missing kind68 owner or target");
+    c = target->master->unit_class;
+    id = target->master->id;
+    self->attack_f4C = target->owner == player;
+    if(c == 0x3A)
+        return cb_set_state(self, 0xD, view);
+    if(id == 0x6D || (id >= 0x26A && id <= 0x26D) || c == 0x1B || c == 0x27 || id == 0x9F ||
+       id == 0x114 || id == 0x52 || id == 0x68 || id == 0x32 || id == 0xC7)
+        return k68_refuse(self, 0x79, 0, view);
+    if(owner->carried_amount < 100.0f) {
+        if(cb_set_state(self, 0xD, view) < 0)
+            return -1;
+        return cb_game(self, owner->master->unit_class == 0x35 ? 0x81 : 0x76, 0, view);
+    }
+    if(cb_resource(player, 0x43, &monks) < 0 || cb_resource(player, 0x1B, &atonement) < 0 ||
+       cb_resource(player, 0x1C, &redemption) < 0 || cb_resource(player, 0x57, &ships) < 0)
+        return -1;
+    self->convert_f64 = (c != 3 && c != 0xB && c != 0x27 && c != 0x36 && c != 0x33 &&
+                         c != 0x34 && id != 0x23 && id != 0x1A6 && id != 0x224) ||
+                        1.0f < redemption ? owner->master->fF8 : 0.5f;
+    if(c == 0x1E)
+        return cb_set_state(self, 0xD, view);
+    if(monks <= 0.0f)
+        return k68_refuse(self, 0x77, 1, view);
+    if(id == 0x1AE || id == 0x275)
+        return k68_refuse(self, 0x77, 2, view);
+    if((c == 0x12 || c == 0x2B) && atonement <= 0.0f)
+        return k68_refuse(self, 0x77, 0, view);
+    if((c == 0x36 || c == 0x33 || id == 0x117 || id == 0x21E || c == 0xD) && redemption <= 0.0f)
+        return k68_refuse(self, 0x87, 0, view);
+    if((c == 3 || c == 0xB || c == 0x27 || c == 0x34) && redemption <= 0.0f)
+        return k68_refuse(self, 0x78, 0, view);
+    if(owner->master->unit_class == 0x12 && ships <= 0.0f &&
+       (c == 2 || c == 0x14 || c == 0x15 || c == 0x16 || c == 0x35))
+        return k68_refuse(self, 0x77, 0, view);
+    if(c == 0x3B)
+        return k68_refuse(self, 0x77, 0, view);
+    return cb_set_state(self, mode == 0 ? 3 : 4, view);
+}
+
+/* 356620: the target knows that somebody is converting it. */
+static int k68_mark(ps2_action_state_t *self) {
+    if(self->convert_f7C != 0)
+        return 1;
+    if(self->target == NULL)
+        return 0;
+    ++self->target->f124; /* 279650, vt+210 */
+    self->convert_f7C = 1;
+    return 1;
+}
+
+int ps2_func_355540(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_dispatch_view_t *view) {
+    ps2_action_state_t *walk;
+    ps2_object_t *owner, *target;
+    int r;
+    if(cb_entry(self, view) < 0 || ps2_func_138D10(self->children, view->queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    owner = self->owner;
+    switch(self->f0C) {
+    case 1:
+    case 0xD:
+    case 0xE:
+        if(ps2_func_356680(self, view->k67) < 0 || cb_standing(owner, view) < 0)
+            return -1;
+        if(owner->vtable->leave_group == NULL)
+            return cb_error("missing original owner vt+23C");
+        return owner->vtable->leave_group(owner) < 0 ? -1 : 1;
+    case 7:
+        if(cb_task(self) < 0 || cb_graphic(owner, self->command->graphics[1], view) < 0 ||
+           cb_sound(self, view) < 0)
+            return -1;
+        target = self->target;
+        if(target != NULL && target->owner != NULL && target->owner->number > 0) {
+            if(view->k67 == NULL || view->k67->player_vtA4 == NULL)
+                return cb_error("missing target player vt+A4");
+            if(view->k67->player_vtA4(target->owner, 0x70, 0, owner->x, owner->y, owner->z) < 0)
+                return -1;
+        }
+        self->f2C = cb_bits(owner->master->f100);
+        if(self->convert_f68 < 0.0f)
+            self->convert_f68 = 0.0f;
+        return 1;
+    case 6:
+        if(cb_task(self) < 0 || cb_graphic(owner, self->command->graphics[0], view) < 0)
+            return -1;
+        if(owner->master->unit_class == 0x35 && k68_mark(self) == 0)
+            return cb_set_state(self, 0xD, view);
+        return 1;
+    case 4:
+        if(cb_copy_target(self) < 0)
+            return -1;
+        r = cb_walk(self, self->target, self->convert_f64, 0xD, view, &walk);
+        if(r > 0 && walk != NULL)
+            walk->f3D = 2;
+        return r;
+    case 0xB:
+        if(ps2_func_356680(self, view->k67) < 0)
+            return -1;
+        return cb_walk(self, NULL, self->convert_f64, 0xD, view, NULL);
+    case 2:
+        return ps2_func_356680(self, view->k67) < 0 ? -1 : cb_standing(owner, view);
+    case 3:
+        if(ps2_func_356680(self, view->k67) < 0 || cb_notify(owner, 0x202, 0x25C) < 0)
+            return -1;
+        return cb_standing(owner, view);
+    default:
+        return 1;
+    }
+}
+
+int ps2_func_354C30(ps2_action_state_t *self, const ps2_action_dispatch_view_t *view) {
+    if(cb_entry(self, view) < 0 || ps2_func_356680(self, view->k67) < 0)
+        return -1;
+    return ps2_func_13B820(self, view->queue);
+}
+
+int ps2_func_359760(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_dispatch_view_t *view) {
+    int c;
+    (void)mode;
+    if(cb_entry(self, view) < 0)
+        return -1;
+    if(self->target == NULL)
+        return cb_set_state(self, 3, view);
+    if(self->target->master == NULL)
+        return cb_error("missing kind69 target master");
+    c = self->target->master->unit_class;
+    if(c != 0x15 && c != 2 && c != 0x14 && c != 0x16 && c != 0x35)
+        return cb_set_state(self, 4, view);
+    return 1;
+}
+
+int ps2_func_3597F0(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_dispatch_view_t *view) {
+    float range;
+    if(cb_entry(self, view) < 0 || ps2_func_138D10(self->children, view->queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    switch(self->f0C) {
+    case 7:
+        if(cb_task(self) < 0 || cb_graphic(self->owner, self->command->graphics[1], view) < 0)
+            return -1;
+        return cb_sound(self, view);
+    case 6:
+        if(cb_copy_target(self) < 0 || cb_task(self) < 0)
+            return -1;
+        return cb_graphic(self->owner, self->command->graphics[0], view);
+    case 4:
+        if(cb_copy_target(self) < 0 || cb_resource(cb_player(self), 0x5A, &range) < 0)
+            return -1;
+        return cb_walk(self, self->target, range != 0.0f ? range : 0.1f, 0xD, view, NULL);
+    case 0xB:
+        return cb_walk(self, NULL, 0.0f, 0xD, view, NULL);
+    case 3:
+        if(cb_notify(self->owner, 0x202, 0x25B) < 0)
+            return -1;
+        return cb_standing(self->owner, view);
+    case 2:
+        return cb_standing(self->owner, view);
+    default:
+        return 1;
+    }
+}
+
+int ps2_func_3602D0(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_dispatch_view_t *view) {
+    if(cb_entry(self, view) < 0)
+        return -1;
+    return cb_set_state(self, mode == 0 || self->target == NULL ? 3 : 4, view);
+}
+
+int ps2_func_360320(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_dispatch_view_t *view) {
+    const ps2_action_core_b_view_t *cbv;
+    ps2_object_t *resolved, *target;
+    int c;
+    if(cb_entry(self, view) < 0 || cb_release(self, view) < 0 ||
+       ps2_func_138D10(self->children, view->queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    switch(self->f0C) {
+    case 1:
+        if(self->methods == NULL || self->methods->set_target == NULL)
+            return cb_error("missing original action vt+5C");
+        if(self->methods->set_target(self, NULL) < 0 ||
+           (self->f3C == 0 && cb_notify(self->owner, 0x1FA, 0x26A) < 0))
+            return -1;
+        return cb_standing(self->owner, view);
+    case 2:
+        return cb_standing(self->owner, view);
+    case 3:
+        if(cb_notify(self->owner, 0x202, 0x26A) < 0)
+            return -1;
+        return cb_standing(self->owner, view);
+    case 4: {
+        ps2_action_state_t *child;
+        if(self->target != NULL && cb_copy_target(self) < 0)
+            return -1;
+        if(self->owner == NULL || self->owner->master == NULL || cb_task(self) < 0)
+            return cb_error("missing kind6A owner master");
+        child = cb_alloc(view);
+        if(child != NULL && ps2_func_34FB10(child, self->owner, self->target,
+                                            self->command->graphics[0],
+                                            self->owner->master->fF8, view->queue) < 0)
+            return -1;
+        return cb_child(self, child, 0xD, 0, view);
+    }
+    case 6:
+        if(cb_copy_target(self) < 0 || cb_task(self) < 0)
+            return -1;
+        return cb_graphic(self->owner, self->command->graphics[0], view);
+    case 7:
+        if(cb_task(self) < 0 || cb_graphic(self->owner, self->command->graphics[1], view) < 0 ||
+           cb_sound(self, view) < 0 || (cbv = cb_view(view)) == NULL)
+            return -1;
+        if(self->f54 != 0)
+            return 1;
+        if(ps2_func_347BD0(self, cbv->game_world, &resolved) < 0)
+            return -1;
+        if(resolved != NULL) {
+            ++resolved->f119;
+            self->f54 = 1;
+        }
+        return 1;
+    case 0xA:
+        if(cb_standing(self->owner, view) < 0)
+            return -1;
+        self->f2C = cb_bits(1.0f);
+        target = self->target;
+        if(target == NULL)
+            return 1;
+        c = target->master->unit_class;
+        if((c == 0x14 || c == 0x15 || c == 0x16 || c == 2 || c == 0x35) &&
+           target->fC5 == (uint8_t)self->f64) {
+            if(view->k6A == NULL || view->k6A->target_vt17C == NULL)
+                return cb_error("missing target vt+17C");
+            return view->k6A->target_vt17C(target, 1, 0, self->owner->x, self->owner->y,
+                                           self->owner->z, 0.0f) < 0 ? -1 : 1;
+        }
+        return 1;
+    case 0xB:
+        return cb_walk(self, NULL, 0.0f, 0xD, view, NULL);
+    default:
+        return 1;
+    }
+}
+
+int ps2_func_360190(ps2_action_state_t *self, const ps2_action_dispatch_view_t *view) {
+    if(cb_entry(self, view) < 0 || cb_release(self, view) < 0)
+        return -1;
+    return ps2_func_13B820(self, view->queue);
 }

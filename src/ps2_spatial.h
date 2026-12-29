@@ -66,30 +66,24 @@ typedef struct ps2_obstruction_record {
     float geometry[8];              /* +0x20..+0x3C */
 } ps2_obstruction_record_t;
 
-#ifdef _arch_dreamcast
-enum { PS2_OBSTRUCTION_RECORD_CAPACITY = 4096, PS2_OBSTRUCTION_BLOCK_SLOTS = 2 };
-#else
-enum { PS2_OBSTRUCTION_RECORD_CAPACITY = 20000, PS2_OBSTRUCTION_BLOCK_SLOTS = 2 };
-#endif
+enum { PS2_OBSTRUCTION_RECORD_CAPACITY = 20000, PS2_OBSTRUCTION_BLOCK_SLOTS = 40 };
 
 typedef struct {
-    ps2_obstruction_record_t *records; /* native owned storage for original self+10 */
+    ps2_obstruction_record_t *records; /* blocks[0] */
     ps2_obstruction_record_t *blocks[PS2_OBSTRUCTION_BLOCK_SLOTS]; /* original self+00 */
     int32_t block_sizes[PS2_OBSTRUCTION_BLOCK_SLOTS]; /* original self+08 */
-    int32_t block_count, capacity;  /* +138818/+13881C */
+    int32_t block_count;            /* +138818 */
     ps2_obstruction_record_t *free_head; /* +138820 */
     int32_t current_block, offset;  /* +138824/+138828 */
     int32_t total, available, grow_count; /* +13882C/+138830/+138834 */
 } ps2_obstruction_pool_t;
 
 /* Original 1F1ED0 setup, 1F20E0/1F21E0 bookkeeping, 1F2320 allocation and
- * 1F24A0 LIFO return. Not a manager/world constructor. The original does
- * NOT malloc new chunks: both physical table slots alias the same embedded
- * 20000-record buffer, and adding a chunk clears that ENTIRE buffer, even
- * live records. Preserve that behavior; do not treat growth as independent
- * storage. capacity remains the original logical value 1.
- * Counts must be 1..20000. A third chunk would overwrite the inline tables;
- * native code diagnoses it instead. Foreign pointers/count corruption fail
+ * 1F24A0 LIFO return. Not a manager/world constructor. The original holds
+ * all 20000 records in one buffer; here they come in blocks, the first of
+ * `initial` records and the rest of `grow`, allocated when needed. Records
+ * never move. Past 20000 the original would clear the live ones: here it is
+ * an error. Foreign pointers/count corruption fail
  * explicitly. Return each allocated record exactly once to its own pool;
  * return only overwrites next, and allocation preserves the remaining data.
  * All records/references are borrowed from the immovable owning pool.
@@ -101,6 +95,10 @@ int ps2_func_1F24A0(ps2_obstruction_pool_t *self, ps2_obstruction_record_t *reco
  * detach payload objects: callers must discard their borrowed references.
  * NULL is accepted. */
 void ps2_obstruction_pool_release(ps2_obstruction_pool_t *self);
+
+/* DC: goes up whenever obstruction bit 4000 or the terrain of a map tile
+ * changes, the only things that the navigation grids are made from. */
+extern uint32_t ps2_navigation_source_version;
 
 typedef int (*ps2_obstruction_changed_t)(void *context, int32_t x0, int32_t y0,
                                           int32_t x1, int32_t y1);
@@ -154,11 +152,10 @@ typedef struct {
     ps2_obstruction_cell_t *cells;     /* original level stride20 */
 } ps2_obstruction_level_t;
 
-#ifdef _arch_dreamcast
-enum { PS2_OBSTRUCTION_CELL_COUNT = 1365, PS2_OBSTRUCTION_CELL_CHUNK = 64 };
-#else
-enum { PS2_OBSTRUCTION_CELL_COUNT = 1365, PS2_OBSTRUCTION_CELL_CHUNK = 192 };
-#endif
+/* The original backs every cell with a fixed 192-pointer slice; a fuller cell
+ * spills over its neighbours. DC: each cell owns a list that starts at
+ * CELL_CHUNK pointers and doubles, so no crowd can corrupt another cell. */
+enum { PS2_OBSTRUCTION_CELL_COUNT = 1365, PS2_OBSTRUCTION_CELL_CHUNK = 8 };
 
 typedef struct {
     ps2_obstruction_record_t *record; /* original entry+00 */
@@ -178,7 +175,7 @@ typedef struct {
     int32_t lookup[32];                /* manager+12B450 */
     ps2_obstruction_level_t levels[8];  /* manager+12B4D0 */
     ps2_obstruction_cell_t *cells;      /* original headers at self+27420 */
-    ps2_obstruction_record_t **storage; /* original backing at self+2B41C */
+    ps2_obstruction_record_t ***storage; /* owned per-cell lists (original self+2B41C) */
     int32_t special_count;             /* manager+12B440, f07==ED records */
     uint8_t query_enabled;             /* manager+12B584 */
     int32_t query_id_count;            /* manager+12B588 */
@@ -305,6 +302,8 @@ int ps2_func_1EE070(ps2_obstruction_view_t *self);
  * -1=diagnosed missing view/storage, corrupt record/cell, invalid geometry
  * or callback failure; preceding mutations are not rolled back.
  * Does not move the object or install an object/world class. */
+/* Tiles that object marks in the obstruction grid: x0, y0, x1, y1. */
+void ps2_obstruction_tile_bounds(const struct ps2_object *object, int32_t bounds[4]);
 int ps2_func_1EDA80(ps2_obstruction_view_t *self, struct ps2_object *object);
 /* Complete original removal. Unlike insertion, category zero does NOT skip,
  * and object+50 is read AFTER the grid callback. Kind1 only clears grid bits;

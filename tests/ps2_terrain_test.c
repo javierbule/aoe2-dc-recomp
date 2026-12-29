@@ -303,18 +303,19 @@ static void check_real_population_creation_and_removal(void) {
     world->initialization = &initialization;
     ps2_func_366F90(pool);
     for(unsigned i = 0; i < 4; ++i)
-        pool->normal[i].vtable = &population_methods;
+        ps2_object_pool_normal_slot(pool, i)->vtable = &population_methods;
     ps2_func_119858(1);
     assert(ps2_func_1CDF30(&updates, &owner, 2, 2, -1, 0, -1, -1) == 1);
     assert(owner.objects.count >= 2 && owner.objects.count <= 3);
     assert(world->count == owner.objects.count && pool->next == owner.objects.count);
     assert(tiles[18].f0D == owner.objects.count);
     for(int i = 0; i < owner.objects.count; ++i) {
-        assert(registered[i] == &pool->normal[i] && world->objects[registered[i]->id] == registered[i]);
+        assert(registered[i] == ps2_object_pool_normal_slot(pool, (size_t)i) && world->objects[registered[i]->id] == registered[i]);
         assert(registered[i]->x == 2.5f && registered[i]->y == 2.5f);
         assert(registered[i]->hitpoints == 123.0f && registered[i]->tile == &tiles[18]);
     }
     ps2_map_objects_release(spatial);
+    ps2_object_pool_release(pool);
     free(pool);
 
     spatial = ps2_map_objects_create(&map);

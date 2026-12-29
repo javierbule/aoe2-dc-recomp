@@ -548,9 +548,9 @@ int ps2_func_2056E0(ps2_object_player_t *self, int16_t from_id, int16_t to_id,
         return technology_error("invalid native player upgrade binding");
     if(self->master[from_id] == NULL || self->master[to_id] == NULL)
         return 1;
-    from = &view->masters->entries[from_id];
-    to = &view->masters->entries[to_id];
-    if(self->master[from_id] != from || self->master[to_id] != to || from == to ||
+    from = ps2_object_master_table_entry(view->masters, from_id);
+    to = ps2_object_master_table_entry(view->masters, to_id);
+    if(from == NULL || to == NULL || self->master[from_id] != from || self->master[to_id] != to || from == to ||
        (from->type != to->type && !(from->type == 20 && to->type == 25) &&
         !(from->type == 25 && to->type == 20)))
         return technology_error("mismatched native player upgrade identities/families");
@@ -565,9 +565,11 @@ int ps2_func_2056E0(ps2_object_player_t *self, int16_t from_id, int16_t to_id,
                 return technology_error("missing native player upgrade object");
             if(object->master != from)
                 continue;
-            if(object->vtable == NULL || object->vtable->change_master == NULL)
-                return technology_error("unbound native object master-change method");
-            if(object->vtable->change_master(object, to, view->queue) < 0)
+            /* vt+6C, not vt+68: the object keeps `from`, whose table entry
+             * receives the data of `to` below. */
+            if(object->vtable == NULL || object->vtable->upgrade_master == NULL)
+                return technology_error("unbound native object type-upgrade method");
+            if(object->vtable->upgrade_master(object, to, view->queue) < 0)
                 return -1;
         }
     }
@@ -1080,10 +1082,12 @@ static ps2_object_master_t *native_master_fields(
         ps2_object_master_table_t *table, const ps2_object_master_t *identity) {
     uintptr_t address = (uintptr_t)identity;
     uintptr_t base = table != NULL ? (uintptr_t)table->entries : 0;
-    if(table != NULL && identity != NULL && address >= base &&
+    if(table != NULL && table->entries != NULL && identity != NULL && address >= base &&
        (address - base) % sizeof(*identity) == 0) {
         size_t slot = (address - base) / sizeof(*identity);
-        if(slot < PS2_OBJECT_MASTER_LIMIT && table->master[slot] == identity)
+        /* Every entry of a packed clone is present; a loaded table has holes. */
+        if(slot < table->entry_count &&
+           (table->entry_count < PS2_OBJECT_MASTER_LIMIT || table->master[slot] == identity))
             return &table->entries[slot];
     }
     technology_error("attribute master identity outside native owner table");
@@ -1097,9 +1101,12 @@ static const ps2_technology_cargo_master_t *cargo_master(
         const ps2_technology_attack_t **attacks) {
     size_t i;
     if(view != NULL && view->native_table != NULL) {
-        ps2_object_master_t *native = native_master_fields(view->native_table, master);
-        if(native == NULL)
+        /* An ally inside keeps the master of its own player: read it as it is. */
+        const ps2_object_master_t *native = master;
+        if(native == NULL) {
+            technology_error("missing attached-unit master");
             return NULL;
+        }
         *attacks = native->attacks;
         *fields = (ps2_technology_cargo_master_t){
             native, &native->fF8, &native->f100, &native->f158,
@@ -2166,6 +2173,8 @@ int ps2_func_1AED60(const ps2_technology_effect_view_t *self, int16_t id,
                 return -1;
         }
     }
+    if(self->applied != NULL)
+        self->applied(self->context, id, player);
     return ps2_func_1AEAE0(self, id, player);
 }
 

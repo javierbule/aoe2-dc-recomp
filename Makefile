@@ -11,14 +11,14 @@ PORT_OBJS = \
 	src/drs.o src/ps2_campaign.o src/ps2_scenario.o src/ps2_trigger_save.o src/ps2_object.o src/ps2_object_update.o \
 	src/ps2_action.o src/ps2_action_dispatch.o src/ps2_action_factory.o \
 	src/ps2_action_core_a.o src/ps2_action_core_b.o src/ps2_event.o src/ps2_command_buffer.o src/ps2_technology.o \
-	src/ps2_group.o src/ps2_tribe.o src/ps2_tracker.o src/ps2_action_attack.o \
+	src/ps2_group.o src/ps2_formation.o src/ps2_group_move.o src/ps2_group_order.o src/ps2_tribe.o src/ps2_tracker.o src/ps2_action_attack.o \
 	src/ps2_action_build.o src/ps2_action_gather.o src/ps2_action_k3.o src/ps2_action_k67.o \
 	src/ps2_action_k6A.o src/ps2_action_k6E.o src/ps2_action_k7A.o src/ps2_action_k7C.o \
 	src/ps2_action_k87.o src/ps2_action_make.o src/ps2_action_missile.o src/ps2_action_move.o \
 	src/ps2_terrain.o src/ps2_random.o src/ps2_math.o src/ps2_sprite.o src/ps2_spatial.o \
 	src/ps2_path.o src/ps2_behavior.o src/ps2_visibility.o src/ps2_sound.o src/ps2_combat.o \
-	src/ps2_triggers.o src/ps2_ai.o src/ps2_rms.o src/ps2_audio.o src/ps2_live_world.o src/ps2_score.o \
- src/ps2_live_terrain_save.o src/ps2_live_object_manifest.o src/ps2_live_visibility_save.o src/ps2_live_clock_save.o src/ps2_live_ai_save.o src/ps2_live_ui_save.o src/ps2_live_vitals_save.o src/ps2_live_index_save.o src/ps2_live_player_lists_save.o src/ps2_live_rally_save.o src/ps2_live_selection_save.o \
+	src/ps2_triggers.o src/ps2_ai.o src/ps2_ai_units.o src/ps2_ai_transport.o src/ps2_ai_script.o src/ps2_ai_walls.o src/ps2_ai_defence.o src/ps2_rms.o src/ps2_rms_gen.o src/ps2_audio.o src/ps2_live_world.o src/ps2_score.o \
+ src/ps2_live_save.o src/ps2_live_help.o src/dc_live_help.o src/dc_saves.o src/ps2_tech_tree.o src/dc_tech_tree.o src/ps2_history.o src/dc_history.o src/dc_instructions.o src/ps2_live_terrain_save.o src/ps2_live_object_manifest.o src/ps2_live_visibility_save.o src/ps2_live_clock_save.o src/ps2_live_ai_save.o src/ps2_live_ui_save.o src/ps2_live_vitals_save.o src/ps2_live_index_save.o src/ps2_live_player_lists_save.o src/ps2_live_rally_save.o src/ps2_live_selection_save.o \
 	src/dc_kcet_hal.o src/ps2_live_economy.o src/ps2_multimedia.o src/ps2_player_profile.o \
 	src/ps2_abi_bridge.o src/ps2_app_data.o
 OBJS = $(addprefix build/obj/,$(PORT_OBJS)) build/obj/elf_globals.o
@@ -94,15 +94,17 @@ build/obj/elf_globals.o: build/generated/elf_globals.c src/elf_globals.h src/dis
 build/obj/src/main.o: src/elf_globals.h src/probe.h src/player.h src/genie_data.h src/dc_kcet_hal.h src/decomp_manifest_info.h
 build/obj/src/genie_data.o: src/genie_data.h
 build/obj/src/drs.o: src/drs.h
-build/obj/src/dc_kcet_hal.o: src/dc_kcet_hal.h src/decomp_manifest_info.h src/player.h src/drs.h src/genie_data.h src/menu_layout.h src/ps2_campaign.h src/ps2_object.h src/ps2_sprite.h src/ps2_visibility.h src/ps2_random.h src/ps2_ui.h src/ps2_combat.h src/ps2_live_world.h src/ps2_scenario.h src/dc_live_play.h src/dc_pad_art.h src/dc_instructions_text.h build/decomp_inc/.stamp
+build/obj/src/dc_kcet_hal.o: src/dc_kcet_hal.h src/decomp_manifest_info.h src/player.h src/drs.h src/genie_data.h src/menu_layout.h src/ps2_campaign.h src/ps2_object.h src/ps2_sprite.h src/ps2_visibility.h src/ps2_random.h src/ps2_ui.h src/ps2_combat.h src/ps2_live_world.h src/ps2_scenario.h src/dc_live_play.h src/dc_instructions.h src/dc_instructions_text.h src/ps2_history.h src/dc_history.h build/decomp_inc/.stamp
 build/obj/src/dc_kcet_hal.o: CFLAGS += -O2 -Ibuild/decomp_inc -I$(DECOMP_DIR)/include
 build/obj/src/ps2_combat.o: src/ps2_combat.h src/ps2_object.h src/ps2_behavior.h src/ps2_spatial.h src/ps2_path.h src/ps2_math.h src/ps2_random.h src/genie_data.h
 build/obj/src/ps2_score.o: src/ps2_score.h src/ps2_math.h
 build/obj/src/ps2_triggers.o: src/ps2_triggers.h src/ps2_live_world.h src/ps2_combat.h src/ps2_scenario.h src/ps2_object.h src/ps2_math.h
-build/obj/src/ps2_live_world.o: src/ps2_score.h src/ps2_live_world.h src/ps2_ai.h src/ps2_triggers.h src/ps2_combat.h src/ps2_object.h src/ps2_object_update.h src/ps2_action.h src/ps2_action_dispatch.h src/ps2_action_factory.h src/ps2_campaign.h src/ps2_scenario.h src/ps2_tribe.h src/ps2_tracker.h src/ps2_group.h src/ps2_spatial.h src/ps2_visibility.h src/ps2_path.h src/ps2_behavior.h src/ps2_terrain.h src/ps2_math.h src/ps2_random.h src/genie_data.h
-build/obj/src/ps2_ai.o: src/ps2_ai.h src/ps2_live_world.h src/ps2_random.h src/genie_data.h
-build/obj/src/ps2_rms.o: src/ps2_rms.h src/ps2_campaign.h src/ps2_object.h src/ps2_random.h src/ps2_scenario.h src/ps2_visibility.h src/genie_data.h
-build/obj/src/dc_live_play.o: src/dc_live_play.h src/ps2_live_world.h src/ps2_combat.h src/ps2_campaign.h src/ps2_scenario.h src/ps2_object.h src/ps2_visibility.h src/ps2_ui.h src/drs.h src/genie_data.h
+build/obj/src/ps2_live_world.o: src/ps2_ai_script.h src/ps2_score.h src/ps2_live_world.h src/ps2_group_order.h src/ps2_group_move.h src/ps2_formation.h src/ps2_ai.h src/ps2_triggers.h src/ps2_combat.h src/ps2_object.h src/ps2_object_update.h src/ps2_action.h src/ps2_action_dispatch.h src/ps2_action_factory.h src/ps2_campaign.h src/ps2_scenario.h src/ps2_tribe.h src/ps2_tracker.h src/ps2_group.h src/ps2_spatial.h src/ps2_visibility.h src/ps2_path.h src/ps2_behavior.h src/ps2_terrain.h src/ps2_math.h src/ps2_random.h src/genie_data.h
+build/obj/src/ps2_ai_script.o build/obj/src/ps2_ai_walls.o build/obj/src/ps2_ai_defence.o: src/ps2_ai_walls.h src/ps2_ai_units.h src/ps2_ai_script.h src/ps2_ai.h src/ps2_live_world.h src/ps2_campaign.h src/ps2_object.h
+build/obj/src/ps2_ai_units.o build/obj/src/ps2_ai_transport.o: src/ps2_ai_transport.h src/ps2_ai_units.h src/ps2_ai_script.h src/ps2_ai.h src/ps2_live_world.h src/ps2_group_order.h src/ps2_object.h src/ps2_behavior.h src/ps2_visibility.h src/ps2_random.h src/genie_data.h
+build/obj/src/ps2_ai.o: src/ps2_ai_units.h src/ps2_ai_script.h src/ps2_ai.h src/ps2_live_world.h src/ps2_random.h src/genie_data.h
+build/obj/src/ps2_rms.o build/obj/src/ps2_rms_gen.o: src/ps2_rms.h src/ps2_rms_gen.h src/ps2_ai_walls.h src/ps2_ai_script.h src/ps2_campaign.h src/ps2_object.h src/ps2_random.h src/ps2_scenario.h src/ps2_visibility.h src/genie_data.h
+build/obj/src/dc_live_play.o: src/dc_live_play.h src/dc_instructions.h src/menu_layout.h src/ps2_live_world.h src/ps2_combat.h src/ps2_campaign.h src/ps2_scenario.h src/ps2_object.h src/ps2_visibility.h src/ps2_ui.h src/drs.h src/genie_data.h
 build/obj/src/dc_live_play.o: CFLAGS += -O3
 build/obj/src/ps2_ui.o build/obj/src/dc_kcet_hal.o: src/disc_read.h
 build/obj/src/ps2_ui.o: src/ps2_ui.h
@@ -113,6 +115,9 @@ build/obj/src/ps2_object.o: src/ps2_object.h src/ps2_action.h src/ps2_group.h sr
 build/obj/src/ps2_action.o: src/ps2_action.h src/ps2_object.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h src/ps2_path.h src/ps2_behavior.h src/ps2_tribe.h
 build/obj/src/ps2_event.o: src/ps2_event.h
 build/obj/src/ps2_technology.o: src/ps2_technology.h src/ps2_event.h src/ps2_tribe.h src/ps2_object.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h src/ps2_path.h src/ps2_behavior.h src/ps2_math.h
+build/obj/src/ps2_formation.o: src/ps2_group_move.h src/ps2_formation.h src/ps2_group.h src/ps2_object.h src/ps2_path.h src/ps2_behavior.h src/ps2_combat.h src/ps2_tribe.h src/ps2_math.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h
+build/obj/src/ps2_group_move.o: src/ps2_group_move.h src/ps2_formation.h src/ps2_group.h src/ps2_object.h src/ps2_path.h src/ps2_behavior.h src/ps2_combat.h src/ps2_tribe.h src/ps2_math.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h
+build/obj/src/ps2_group_order.o: src/ps2_group_order.h src/ps2_group_move.h src/ps2_formation.h src/ps2_group.h src/ps2_object.h src/ps2_path.h src/ps2_behavior.h src/ps2_combat.h src/ps2_tribe.h src/ps2_math.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h
 build/obj/src/ps2_group.o: src/ps2_group.h src/ps2_object.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h src/ps2_path.h src/ps2_behavior.h
 build/obj/src/ps2_tribe.o: src/ps2_tribe.h src/ps2_tracker.h src/ps2_object.h src/genie_data.h src/ps2_scenario.h src/ps2_spatial.h src/ps2_path.h src/ps2_behavior.h
 build/obj/src/ps2_tracker.o: src/ps2_tracker.h src/ps2_object.h

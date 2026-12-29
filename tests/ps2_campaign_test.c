@@ -396,13 +396,12 @@ static void check_obstruction_pool(void) {
     assert(b->kind == 5 && b->directions[3] == 7);
     assert(ps2_func_1F2320(pool) == a);
     assert(a->object == &object && a->geometry[7] == 3.5f);
-    pool->records[PS2_OBSTRUCTION_RECORD_CAPACITY - 1].shape = 123;
+    /* A new block leaves the records in use as they were. */
     c = ps2_func_1F2320(pool);
-    assert(c == a && pool->blocks[0] == pool->blocks[1]);
-    assert(a->object == NULL && a->geometry[7] == 0.0f);
-    assert(b->kind == 0 && b->directions[3] == 0);
-    assert(pool->records[PS2_OBSTRUCTION_RECORD_CAPACITY - 1].shape == 0);
-    assert(ps2_func_1F2320(pool) == NULL);
+    assert(c != NULL && c != a && c != b && pool->blocks[0] != pool->blocks[1]);
+    assert(a->object == &object && a->geometry[7] == 3.5f);
+    assert(b->kind == 5 && b->directions[3] == 7);
+    assert(ps2_func_1F24A0(pool, c) == 1 && ps2_func_1F2320(pool) == c);
     assert(ps2_func_1F24A0(pool, &foreign) == -1);
     ps2_obstruction_pool_release(pool);
     assert(ps2_obstruction_pool_create(0, 1) == NULL);
@@ -502,12 +501,19 @@ static void check_object_obstruction(void) {
             assert(ps2_func_1EDA80(view, &objects[i]) == 1);
         }
         old_cell = objects[0].obstruction->cell;
-        assert(view->cells[old_cell].count == 194 && view->cells[old_cell].capacity == 384);
+        assert(view->cells[old_cell].count == 194 && view->cells[old_cell].capacity == 256);
         assert(objects[194].obstruction->cell == old_cell + 1);
-        assert(view->cells[old_cell].records[192] == objects[194].obstruction);
-        assert(view->cells[old_cell].records[193] == NULL);
+        /* The original's 193rd record spilled into the next cell's slice; each
+         * native cell owns its list, so neither cell is damaged. */
+        assert(view->cells[old_cell + 1].count == 1 &&
+               view->cells[old_cell + 1].records[0] == objects[194].obstruction);
+        for(int i = 0; i < 194; ++i)
+            assert(view->cells[old_cell].records[i] == objects[i].obstruction);
         objects[0].x = 18.0f;
-        assert(ps2_func_1EDA80(view, &objects[0]) == -1);
+        assert(ps2_func_1EDA80(view, &objects[0]) == 1);
+        assert(view->cells[old_cell].count == 193 &&
+               view->cells[old_cell].records[0] == objects[193].obstruction &&
+               objects[193].obstruction->slot == 0);
     }
     ps2_obstruction_view_release(view);
     ps2_obstruction_pool_release(pool);
@@ -820,7 +826,9 @@ static void check_region_cost_compatibility(void) {
     ps2_path_grid_view_t *items[] = {&grids[0], &grids[1], &grids[2]};
     const float *banks[] = {query, stored};
     ps2_object_region_view_t terrain = {.costs = banks, .cost_bank_count = 2, .cost_count = 4};
-    ps2_path_cache_view_t cache = {items, 3, &terrain, 3};
+    ps2_path_cache_view_t cache = {
+        .items = items, .count = 3, .terrain = &terrain, .item_count = 3
+    };
     ps2_object_master_t master = {.terrain_effect_id = 1};
     assert(ps2_func_1D7BF0(&cache, stored, 4, &result) == 1 && result == &grids[1]);
     assert(ps2_func_1D7BB0(&cache, &master, &result) == 1 && result == &grids[1]);
@@ -861,7 +869,8 @@ static void check_path_cache_lifecycle(void) {
     cache = ps2_path_cache_create(&map, &obstructions, &terrain);
     assert(cache != NULL);
     view = ps2_path_cache_view(cache);
-    assert(view != NULL && view->count == 2);
+    /* Grids are built by the first lookup that needs them. */
+    assert(view != NULL && view->count == 0);
     assert(ps2_func_1D7BF0(view, land, 2, &dry) == 1 && dry != NULL);
     assert(ps2_func_1D7BF0(view, duplicate, 2, &found) == 1 && found == dry);
     assert(ps2_func_1D7BB0(view, &master, &wet) == 1 && wet != dry);
@@ -910,6 +919,76 @@ static void check_path_cache_lifecycle(void) {
     assert(ps2_func_1EE700(&obstructions, NULL, NULL) == 1);
     ps2_path_cache_release(cache);
     ps2_path_cache_release(NULL);
+}
+
+static int32_t path_cache_random(uint32_t *seed, int32_t count) {
+    *seed = *seed * 1103515245u + 12345u;
+    return (int32_t)(*seed >> 16) % count;
+}
+
+/* Leaving out the rebuilds that cannot change a cell gives the grids that the
+ * original gets by rebuilding after every single change. */
+static void check_path_cache_skips(void) {
+    enum { WIDTH = 37, HEIGHT = 29, BANKS = 2 };
+    static ps2_scn_tile_t tiles[WIDTH * HEIGHT];
+    static uint32_t words[WIDTH * HEIGHT];
+    ps2_scn_map_t map = {.width = WIDTH, .height = HEIGHT, .tiles = tiles};
+    ps2_obstruction_grid_t obstructions = {
+        .width = WIDTH, .height = HEIGHT, .tiles = words, .tile_count = WIDTH * HEIGHT
+    };
+    float land[3] = {1.0f, 0.0f, 1.0f}, amphibious[3] = {1.0f, 1.0f, 0.0f};
+    const float *banks[BANKS] = {land, amphibious};
+    ps2_object_region_view_t terrain = {
+        .costs = banks, .cost_bank_count = BANKS, .cost_count = 3
+    };
+    ps2_path_cache_owned_t *cache[2];
+    ps2_path_grid_view_t *grids[2][BANKS] = {{0}};
+    uint32_t seed = 1;
+    for(size_t i = 0; i < WIDTH * HEIGHT; ++i)
+        tiles[i].terrain = (uint8_t)path_cache_random(&seed, 3);
+    for(int c = 0; c < 2; ++c) {
+        cache[c] = ps2_path_cache_create(&map, &obstructions, &terrain);
+        assert(cache[c] != NULL);
+    }
+    for(int step = 0; step < 4000; ++step) {
+        int32_t x0 = path_cache_random(&seed, WIDTH), y0 = path_cache_random(&seed, HEIGHT);
+        int32_t x1 = x0 + path_cache_random(&seed, 3), y1 = y0 + path_cache_random(&seed, 3), what = path_cache_random(&seed, 8);
+        /* The second kind of grid is built in the middle of the game. */
+        int kinds = step < 500 ? 1 : BANKS;
+        if(x1 >= WIDTH) x1 = WIDTH - 1;
+        if(y1 >= HEIGHT) y1 = HEIGHT - 1;
+        for(int c = 0; c < 2; ++c)
+            for(int bank = 0; bank < kinds; ++bank)
+                if(grids[c][bank] == NULL)
+                    assert(ps2_func_1D7BF0(ps2_path_cache_view(cache[c]), banks[bank], 3,
+                                           &grids[c][bank]) == 1);
+        /* Terrain may change some time before the grids hear of it. */
+        if(path_cache_random(&seed, 40) == 0)
+            tiles[path_cache_random(&seed, WIDTH * HEIGHT)].terrain = (uint8_t)path_cache_random(&seed, 3);
+        for(int32_t y = y0; y <= y1; ++y)
+            for(int32_t x = x0; x <= x1; ++x) {
+                uint32_t *word = &words[y * WIDTH + x];
+                if(what < 2)
+                    *word ^= UINT32_C(0x4000);
+                else if(what < 4) /* another owner on the same tiles */
+                    *word = (*word & UINT32_C(0x4000)) | ((uint32_t)what << 16);
+            }
+        assert(ps2_path_cache_changed(cache[0], x0, y0, x1, y1) == 1);
+        for(int bank = 0; bank < kinds; ++bank) {
+            assert(ps2_func_1D2320(grids[1][bank], &obstructions, x0, y0, x1, y1) == 1);
+            for(int l = 0; l < 4; ++l) {
+                const ps2_path_grid_level_t *a = &grids[0][bank]->levels[l];
+                const ps2_path_grid_level_t *b = &grids[1][bank]->levels[l];
+                /* Every original rebuild also adds bit 20 again to the cells off
+                 * the map, which no search or marking reaches. */
+                for(int32_t x = 0; x << l < WIDTH; ++x)
+                    assert(memcmp(a->columns[x], b->columns[x],
+                                  (size_t)((HEIGHT + (1 << l) - 1) >> l) * 2) == 0);
+            }
+        }
+    }
+    for(int c = 0; c < 2; ++c)
+        ps2_path_cache_release(cache[c]);
 }
 
 static void check_region_work_pool(void) {
@@ -3101,14 +3180,14 @@ static void check_pooled_factories(ps2_object_pool_t *pool) {
     ps2_object_t *a, *b;
     ps2_func_366F90(pool);
     memset(&object_fixture, 0, sizeof(object_fixture));
-    pool->normal[0].vtable = pool->normal[1].vtable = &pool_vtable;
+    ps2_object_pool_normal_slot(pool, (size_t)(0))->vtable = ps2_object_pool_normal_slot(pool, (size_t)(1))->vtable = &pool_vtable;
     a = ps2_func_1C2DC0(&master, &player, 1.25f, 2.5f, 0.75f);
-    assert(a == &pool->normal[0] && pool_last_object == a && a->pool_type == 20);
+    assert(a == ps2_object_pool_normal_slot(pool, (size_t)(0)) && pool_last_object == a && a->pool_type == 20);
     assert(a->master == &master && a->owner == &player && object_fixture.calls == 1);
     assert(object_fixture.x == 1.25f && object_fixture.y == 2.5f && object_fixture.z == 0.75f);
     master.type = 80;
     b = ps2_func_2D5E60(&master, &player, 4.0f, 5.0f, 0.0f);
-    assert(b == &pool->normal[1] && pool_last_object == b && b->pool_type == 80);
+    assert(b == ps2_object_pool_normal_slot(pool, (size_t)(1)) && pool_last_object == b && b->pool_type == 80);
     assert(object_fixture.calls == 2 && pool->next == 2 && pool->remaining == 3798);
     player.objects.count = 1;
     assert(ps2_func_2D5E60(&master, &player, 0, 0, 0) == NULL);
@@ -3116,14 +3195,14 @@ static void check_pooled_factories(ps2_object_pool_t *pool) {
     assert(ps2_func_1C2DC0(&master, &player, 0, 0, 0) == NULL);
     assert(pool->next == 2 && object_fixture.calls == 2);
     player.objects.count = 0;
-    pool->normal[2].vtable = NULL;
+    ps2_object_pool_normal_slot(pool, (size_t)(2))->vtable = NULL;
     assert(ps2_func_2D5E60(&master, &player, 0, 0, 0) == NULL);
-    assert(pool->next == 2 && pool->remaining == 3798 && pool->normal[2].pool_type == 0);
-    pool->normal[2].vtable = &pool_vtable;
+    assert(pool->next == 2 && pool->remaining == 3798 && ps2_object_pool_normal_slot(pool, (size_t)(2))->pool_type == 0);
+    ps2_object_pool_normal_slot(pool, (size_t)(2))->vtable = &pool_vtable;
     masters[83] = &master;
     master.create = ps2_func_2D5E60;
     b = ps2_func_2DCC30(&player, 83, 2, 1, 2, 0, 1.25f);
-    assert(b == &pool->normal[2] && object_fixture.calls == 3);
+    assert(b == ps2_object_pool_normal_slot(pool, (size_t)(2)) && object_fixture.calls == 3);
     assert(b->hitpoints == 100.0f && b->construction == 20.0f && b->state == 2);
     assert(object_fixture.angle == 1.25f);
     assert(ps2_func_367470(pool, a) == 0);
@@ -3139,12 +3218,12 @@ static void check_object_pools(void) {
     ps2_object_t foreign = {.vtable = &pool_vtable, .pool_type = 80};
     int i, destroyed, recycled;
     assert(pool != NULL);
-    pool->normal[0].hitpoints = 123.0f;
-    pool->normal[0].vtable = &pool_vtable;
+    ps2_object_pool_normal_slot(pool, (size_t)(0))->hitpoints = 123.0f;
+    ps2_object_pool_normal_slot(pool, (size_t)(0))->vtable = &pool_vtable;
     ps2_func_366F90(pool);
     a = ps2_func_367230(pool, 80);
     b = ps2_func_367230(pool, 20);
-    assert(a == &pool->normal[0] && b == &pool->normal[1]);
+    assert(a == ps2_object_pool_normal_slot(pool, (size_t)(0)) && b == ps2_object_pool_normal_slot(pool, (size_t)(1)));
     assert(a->hitpoints == 123.0f && a->vtable == &pool_vtable);
     assert(a->pool_type == 80 && b->pool_type == 20);
     b->vtable = &pool_vtable;
@@ -3161,9 +3240,9 @@ static void check_object_pools(void) {
     assert(a->hitpoints == 123.0f && a->vtable == &pool_vtable);
     assert(pool_recycled == 2); /* reset is not shutdown/destruction */
     for(i = 0; i < PS2_POOL_NORMAL_COUNT; ++i)
-        assert(ps2_func_367230(pool, 80) == &pool->normal[i]);
+        assert(ps2_func_367230(pool, 80) == ps2_object_pool_normal_slot(pool, (size_t)(i)));
     assert(ps2_func_367230(pool, 80) == NULL && pool->remaining == 0);
-    a = &pool->normal[PS2_POOL_NORMAL_COUNT - 1];
+    a = ps2_object_pool_normal_slot(pool, (size_t)(PS2_POOL_NORMAL_COUNT - 1));
     a->vtable = &pool_vtable;
     assert(ps2_func_367470(pool, a) == 0);
     assert(pool->next == 3800 && pool->remaining == 1 && pool->recycled == 1);
@@ -3172,16 +3251,16 @@ static void check_object_pools(void) {
 
     ps2_func_366F90(pool);
     for(i = 0; i < PS2_POOL_TYPE10_COUNT; ++i)
-        assert(ps2_func_367230(pool, 10) == &pool->type10[i]);
+        assert(ps2_func_367230(pool, 10) == ps2_object_pool_type10_slot(pool, (size_t)(i)));
     assert(pool->next == 0 && pool->remaining == 3800);
     a = ps2_func_367230(pool, 10);
-    assert(a == &pool->normal[0] && a->pool_type == 10);
+    assert(a == ps2_object_pool_normal_slot(pool, (size_t)(0)) && a->pool_type == 10);
     a->vtable = &pool_vtable;
     destroyed = pool_destroyed;
     recycled = pool_recycled;
     assert(ps2_func_367470(pool, a) == 0 && pool_recycled == recycled + 1);
     assert(pool_destroyed == destroyed); /* overflow type 10 uses vt+0x398 */
-    b = &pool->type10[123];
+    b = ps2_object_pool_type10_slot(pool, (size_t)(123));
     b->vtable = &pool_vtable;
     assert(ps2_func_367470(pool, b) == 0 && pool_destroyed == destroyed + 1);
     assert(ps2_func_367230(pool, 10) == b && pool->recycled == 1);
@@ -3213,6 +3292,7 @@ static void check_object_pools(void) {
     assert(a->pool_type == 80 && pool->next == 1 && pool->remaining == 3799);
     assert(pool->recycled == 0);
     check_pooled_factories(pool);
+    ps2_object_pool_release(pool);
     free(pool);
 }
 
@@ -3343,8 +3423,8 @@ static ps2_object_t *dead_unit_create(const ps2_object_master_t *self,
 }
 
 static void check_dead_unit_reservation(void) {
-    ps2_object_master_t trail = {.trail_master_id = -1, .create = dead_unit_create};
-    ps2_object_master_t corpse = {.trail_master_id = 0};
+    ps2_object_master_t trail = {.f3C = -1, .create = dead_unit_create};
+    ps2_object_master_t corpse = {.f3C = 0};
     const ps2_object_master_t *table[1] = {&trail};
     ps2_object_player_t player = {.number = 2, .master = table, .master_count = 1,
                                   .f1B2E = 49};
@@ -3885,7 +3965,7 @@ static int load_body(void *self, int fd, int arg) {
     copy = malloc(size);
     assert(copy != NULL);
     memcpy(copy, original, size);
-    ctx->loaded = ps2_func_314710(ctx->world, fd, NULL, PS2_SCN_MAX_PLAYERS, ctx->version, NULL);
+    ctx->loaded = ps2_func_314710(ctx->world, fd, NULL, ctx->version, NULL);
     if(ctx->loaded) {
         assert(ps2_scn_triggers_encode(&ctx->world->triggers, &encoded, &encoded_size) == 0);
         assert(encoded_size <= size);
@@ -3898,7 +3978,7 @@ static int load_body(void *self, int fd, int arg) {
             ps2_scn_world_t *rejected = calloc(1, sizeof *rejected);
             int truncated_fd = ps2_func_219FB0(copy, (uint32_t)(size - 1), 0, 0);
             assert(rejected != NULL && truncated_fd >= 0);
-            assert(ps2_func_314710(rejected, truncated_fd, NULL, PS2_SCN_MAX_PLAYERS,
+            assert(ps2_func_314710(rejected, truncated_fd, NULL,
                                    ctx->version, NULL) == 0);
             assert(rejected->triggers.triggers == NULL && rejected->map.tiles == NULL);
             ps2_scn_world_release(rejected);
@@ -4083,7 +4163,12 @@ static void check_scenario_load(ps2_campaign_record_t *rec, const char *name, ui
         assert(t->screen_x == (x + y) * 30);
         assert(t->screen_y == (y - x) * 15 - (t->elevation + raised) * 15);
     }
-    assert(world.player_count == 9);
+    /* Every shipped mission packs its players into the first slots. */
+    for(i = 1; i < PS2_SCN_MAX_PLAYERS; ++i)
+        assert((world.scenario.f19B0[i - 1] != 0) == (i < world.player_count));
+    assert(world.player_count >= 2 && world.player_count <= 5);
+    for(i = world.player_count; i < PS2_SCN_MAX_PLAYERS; ++i)
+        assert(!world.player[i].present && world.player[i].unit_count == 0);
     for(i = 0; i < PS2_SCN_MAX_PLAYERS; ++i)
         units += world.player[i].unit_count;
     assert(units > 0);
@@ -5115,11 +5200,12 @@ static void check_behavior_pool(void) {
         assert(ps2_func_276D50(&owner, pool, NULL, &points) == 1 &&
                owner.fC8 == first && first->state->f2B == 3 && first->state->owner == &owner &&
                first->state->f33 == 2 && signbit(first->f20[0]) &&
-               isinf(first->f20[1]) && first->f20[2] == owner.z && first->f34 == 0x5C5C5C5C);
+               isinf(first->f20[1]) && first->f20[2] == owner.z && first->f34 == 0);
         master.unit_class = 10;
         assert(ps2_func_276D50(&owner, pool, NULL, &points) == 1 &&
                owner.fC8 == first && first->state->f2B == 4 && first->f34 == 0 &&
-               signbit(first->f20[0]) && isinf(first->f20[1]) && first->f20[2] == owner.z);
+               !signbit(first->f20[0]) && first->f20[0] == 0.0f && first->f20[1] == 0.0f &&
+               first->f20[2] == 0.0f);
         master.unit_class = 1;
         assert(ps2_func_276D50(&owner, pool, NULL, &points) == 1 &&
                owner.fC8 == NULL && pool->free_head == first && first->state->f3C == NULL);
@@ -5492,7 +5578,8 @@ static void check_ghost_lifecycle(void) {
     ps2_group_workspace_t scratch = {0};
     ps2_group_member_t member = {0};
     int32_t group_id;
-    ps2_group_view_t groups = {world, &sentinel, &scratch, ps2_group_leave_object};
+    ps2_group_view_t groups = {.registry = world, .sentinel = &sentinel, .workspace = &scratch,
+                               .leave_group = ps2_group_leave_object};
     ps2_object_destruction_view_t destruction = {&world, NULL, &sprites, &methods};
     uint32_t words[32] = {0};
     ps2_sprite_list_t source_sprites = {0};
@@ -5635,6 +5722,7 @@ static void check_ghost_lifecycle(void) {
     free(nodes);
     free(visibility);
     free(world);
+    ps2_object_pool_release(pool);
     free(pool);
 }
 
@@ -6863,7 +6951,8 @@ static ps2_campaign_session_t *check_native_session(ps2_campaign_record_t *rec,
             int source = slots[target];
             const ps2_scn_player_t *original = &world->player[source];
             const ps2_scn_player_t *remapped = &mapped->world->player[target];
-            assert(mapped->world->player_map[source] == target &&
+            assert(mapped->world->player_map[source] ==
+                       (target < world->player_count ? target : -1) &&
                    remapped->present == original->present &&
                    remapped->unit_count == original->unit_count &&
                    remapped->view_x == original->view_x &&
@@ -7096,6 +7185,7 @@ int main(int argc, char **argv) {
     check_terrain_table_data();
     check_region_cost_compatibility();
     check_path_cache_lifecycle();
+    check_path_cache_skips();
     check_region_work_pool();
     check_region_generation();
     check_region_graph();

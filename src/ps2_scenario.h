@@ -357,8 +357,7 @@ typedef struct {
  * Terrain geometry is rebuilt; engine object creation, full map
  * manager construction and game setup are not supplied. */
 int ps2_func_314710(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
-                    int world_players, const char version_word[4],
-                    ps2_string_lookup_t lookup);
+                    const char version_word[4], ps2_string_lookup_t lookup);
 void ps2_scn_world_release(ps2_scn_world_t *w);
 
 #endif

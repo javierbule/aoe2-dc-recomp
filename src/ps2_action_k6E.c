@@ -1139,6 +1139,8 @@ int ps2_func_364490(ps2_action_state_t *self, const ps2_action_k6E_view_t *view)
         }
     }
     switch(self->f0C) {
+        case 0: /* not in the original: saves of before this kind was ported */
+            return k6e_set(self, self->target != NULL ? 4 : self->secondary != NULL ? 8 : 2, view);
         case 0xD:
             if(k6e_notify(self, 0x1F9, 0x267, 0, 0) < 0 || k6e_state(self, 2, view->queue) < 0)
                 return -1;
@@ -1204,6 +1206,158 @@ int ps2_func_364490(ps2_action_state_t *self, const ps2_action_k6E_view_t *view)
         default:
             return 0;
     }
+}
+
+float ps2_func_271A30(const ps2_object_t *self, float x, float y, float rate, float speed) {
+    float dx = fabsf(x - self->x) - 2.0f * self->master->size_x - 1.0f;
+    float dy = fabsf(y - self->y) - 2.0f * self->master->size_y - 1.0f;
+    float d;
+    if(dx < 0.0f)
+        dx = 0.0f;
+    if(dy < 0.0f)
+        dy = 0.0f;
+    d = sqrtf(dx * dx + dy * dy);
+    if(d < 0.1f)
+        d = 0.1f;
+    return (0.3f + d / (float)self->owner->registry->map->width) * (2.0f * d * rate) / speed;
+}
+
+static int k6e_6F_empty(ps2_object_t *owner) {
+    owner->carried_amount = 0.0f;
+    owner->carried_resource = -1;
+    return 1;
+}
+
+/* Where the goods come from; 0 when nobody knows. */
+static int k6e_6F_origin(ps2_action_state_t *self) {
+    if(self->target != NULL && (self->k6F_f68 < 0.0f || self->k6F_f64 < 0.0f)) {
+        self->k6F_f68 = self->target->y;
+        self->k6F_f64 = self->target->x;
+    }
+    return !(self->k6F_f68 < 0.0f) && !(self->k6F_f64 < 0.0f);
+}
+
+int ps2_func_363C00(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_k6E_view_t *view) {
+    if(self == NULL || view == NULL)
+        return k6e_error("invalid func_363C00 action/view");
+    return k6e_state(self, mode == 0 ? 3 : self->target != NULL ? 4 :
+                     self->secondary != NULL ? 8 : 2, view->queue);
+}
+
+int ps2_func_363C90(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_k6E_view_t *view) {
+    ps2_object_t *owner, *target, *home = NULL;
+    const ps2_object_master_t *master;
+    const struct ps2_graphic *graphic;
+    float gold;
+    if(self == NULL || view == NULL || view->queue == NULL || self->command == NULL)
+        return k6e_error("invalid func_363C90 action/view/command");
+    if(ps2_func_138D10(self->children, view->queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    if((owner = k6e_owner(self)) == NULL || (master = k6e_master(owner)) == NULL ||
+       k6e_player(self) == NULL)
+        return -1;
+    target = self->target;
+    switch(self->f0C) {
+    case 2: case 3:
+        if(self->f0C == 3 && k6e_notify(self, 0x202, 0x267, 0, 0) < 0)
+            return -1;
+        if(ps2_action_gather_graphic(self, 0, &graphic) < 0 ||
+           k6e_graphic(owner, graphic, view) < 0)
+            return -1;
+        if(self->f0C == 3)
+            return 1;
+        if(k6e_target(self, NULL, 0) < 0 || k6e_target(self, NULL, 1) < 0)
+            return -1;
+        self->x = self->y = self->z = -1.0f;
+        return 1;
+    case 0xB:
+        return k6e_add_child(self, NULL, 0.0f, 0, view);
+    case 4:
+        if(target == NULL)
+            return k6e_state(self, 8, view->queue);
+        self->x = target->x;
+        self->y = target->y;
+        self->z = target->z;
+        return k6e_add_child(self, target, self->command->data.f24, 0, view);
+    case 6:
+        if(target == NULL || target->owner->number == owner->owner->number) {
+            if(k6e_target(self, NULL, 0) < 0)
+                return -1;
+            return k6e_state(self, 8, view->queue);
+        }
+        if(ps2_action_gather_graphic(self, 1, &graphic) < 0)
+            return -1;
+        return k6e_graphic(owner, graphic, view);
+    case 0x64:
+        if(target == NULL)
+            return k6e_error("trade without a market");
+        self->k6F_f64 = target->x;
+        self->k6F_f68 = target->y;
+        if(k6e_graphic(owner, self->command->graphics[1], view) < 0 ||
+           (self->command->sounds[0] != NULL &&
+            ps2_func_25F6E0(self->command->sounds[0], view->sounds, 0, 0, -1, -1) < 0))
+            return -1;
+        owner->carried_resource = 3;
+        owner->carried_amount = 1.0f;
+        return k6e_state(self, 8, view->queue);
+    case 8:
+        home = self->secondary;
+        if(home == NULL || home->master->id != master->fD8 || home->owner != owner->owner) {
+            home = NULL;
+            if(master->fD8 != -1) {
+                if(view->find_1EC080 == NULL)
+                    return k6e_error("missing object search 1EC080");
+                if(view->find_1EC080(&owner->owner->objects, master->fD8, master->fDA, 1, 2,
+                                     owner, owner->x, owner->y, &home) < 0)
+                    return -1;
+            }
+            if(k6e_target(self, home, 1) < 0)
+                return -1;
+        }
+        if(self->secondary == NULL) {
+            if(k6e_notify(self, 0x203, 0x267, 0, 0) < 0)
+                return -1;
+            return k6e_state(self, 0xD, view->queue);
+        }
+        if(k6e_add_child(self, self->secondary, 0.0f, 0, view) < 0)
+            return -1;
+        if(self->f0C != 8) /* no action left in the pool */
+            return 1;
+        if(!k6e_6F_origin(self))
+            return k6e_6F_empty(owner);
+        if(owner->carried_amount <= 0.0f)
+            return 1;
+        owner->carried_amount = ps2_func_271A30(self->secondary, self->k6F_f64, self->k6F_f68,
+                                                master->fD4, master->speed);
+        owner->carried_resource = 3;
+        return 1;
+    case 0x65:
+        if(owner->carried_amount <= 0.0f)
+            return 1;
+        if(k6e_6F_origin(self)) {
+            if(self->secondary == NULL)
+                return k6e_error("trade without a home");
+            if(owner->owner->vtable == NULL || owner->owner->vtable->add_resource == NULL)
+                return k6e_error("missing player vt+7C");
+            gold = ps2_func_271A30(self->secondary, self->k6F_f64, self->k6F_f68, master->fD4,
+                                   master->speed);
+            if(owner->owner->vtable->add_resource(owner->owner, 3, gold, 1) < 0 ||
+               owner->owner->vtable->add_resource(owner->owner, 0x65, gold, 0) < 0)
+                return -1;
+        }
+        return k6e_6F_empty(owner);
+    default:
+        return 1;
+    }
+}
+
+int ps2_func_363B60(ps2_action_state_t *self) {
+    if(self == NULL || self->owner == NULL)
+        return k6e_error("invalid func_363B60 action");
+    return k6e_6F_empty(self->owner);
 }
 
 int ps2_func_364B30(ps2_action_state_t *self, const ps2_action_queue_view_t *view) {

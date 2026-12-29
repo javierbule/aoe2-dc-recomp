@@ -1,4 +1,5 @@
 #include "ps2_ui.h"
+#include "dc_labels.h"
 #include "disc_read.h"
 
 #include <stdio.h>
@@ -7,6 +8,12 @@
 
 #define UI_BASE 0x38CEE0u
 #define UI_END 0x4CB000u
+/* Glyph data of the Shift-JIS fonts (FONT_ENTRIES 0..3), which get_font never
+ * selects in any of the five languages: 840 KB that need not stay resident. */
+#define UI_SKIP_BASE 0x3A9F40u
+#define UI_SKIP_END 0x47BDE0u
+#define UI_LOW_SIZE (UI_SKIP_BASE - UI_BASE)
+#define UI_HIGH_SIZE (UI_END - UI_SKIP_END)
 
 #define STRING_IDS 0x47BF80u
 #define STRING_PTRS 0x47E7C0u
@@ -136,10 +143,12 @@ int ps2_ui_load(const char *elf_path) {
     filesz = rd32(phdr + 16);
     if(rd32(phdr) != 1u || vaddr > UI_BASE || UI_END - vaddr > filesz)
         goto fail;
-    data = malloc(UI_END - UI_BASE);
+    data = malloc(UI_LOW_SIZE + UI_HIGH_SIZE);
     if(data == NULL)
         goto fail;
-    if(disc_read_exact(f, offset + (UI_BASE - vaddr), data, UI_END - UI_BASE) != 0) {
+    if(disc_read_exact(f, offset + (UI_BASE - vaddr), data, UI_LOW_SIZE) != 0 ||
+       disc_read_exact(f, offset + (UI_SKIP_END - vaddr), data + UI_LOW_SIZE,
+                       UI_HIGH_SIZE) != 0) {
         free(data);
         goto fail;
     }
@@ -302,6 +311,13 @@ done:
 const uint8_t *ps2_ui_ptr(uint32_t vaddr, size_t len) {
     if(ui_data == NULL || vaddr < UI_BASE || vaddr >= UI_END || len > UI_END - vaddr)
         return NULL;
+    if(vaddr >= UI_SKIP_END)
+        return ui_data + UI_LOW_SIZE + (vaddr - UI_SKIP_END);
+    if(vaddr >= UI_SKIP_BASE || len > UI_SKIP_BASE - vaddr) {
+        fprintf(stderr, "ps2 UI: unloaded Shift-JIS glyph range at 0x%lx\n",
+                (unsigned long)vaddr);
+        return NULL;
+    }
     return ui_data + (vaddr - UI_BASE);
 }
 
@@ -310,7 +326,7 @@ static const char *c_string(uint32_t vaddr) {
     size_t room;
     if(p == NULL)
         return "";
-    room = UI_END - vaddr;
+    room = (vaddr < UI_SKIP_BASE ? UI_SKIP_BASE : UI_END) - vaddr;
     return memchr(p, 0, room) != NULL ? (const char *)p : "";
 }
 
@@ -321,10 +337,13 @@ const char *ps2_ui_string(unsigned id) {
     const uint8_t *ptrs = language_data != NULL
         ? language_data + language_tables[current_language].pointers - base
         : ps2_ui_ptr(STRING_PTRS, STRING_COUNT * 4u);
+    const char *label = dc_label_text(id, current_language);
     int lo = 0, hi = (int)(language_data != NULL
         ? language_tables[current_language].count : STRING_COUNT) - 1;
     if(ids == NULL || ptrs == NULL)
         return "";
+    if(label != NULL)
+        return label;
     while(lo <= hi) {
         int mid = (lo + hi) >> 1;
         unsigned v = rd16(ids + mid * 2);
@@ -419,6 +438,8 @@ static int text_code(unsigned char c, int *special) {
         *special ^= 1;
         return -1;
     }
+    if(*special && dc_label_symbol(c) != 0)
+        return dc_label_symbol(c);
     return c | (*special ? 0x100 : 0);
 }
 
@@ -513,12 +534,27 @@ static void draw_n(ps2_surface_t *s, const font_t *font, int x, int y, const cha
     }
 }
 
+#ifndef _arch_dreamcast
+void (*ps2_ui_text_probe)(const ps2_ui_text_probe_t *line);
+
+static void probe_line(const ps2_surface_t *surface, const font_t *font, int font_num, int x, int y, int w, const char *text,
+                       size_t length, int bx, int by, int bw, int bh, int cut) {
+    ps2_ui_text_probe_t line = {font_num, x, y, w, font->h, bx, by, bw, bh, cut, text, length, surface};
+    if(ps2_ui_text_probe != NULL && length > 0)
+        ps2_ui_text_probe(&line);
+}
+#else
+#define probe_line(...) ((void)0)
+#endif
+
 void ps2_ui_draw_text(ps2_surface_t *surface, int font_num, int x, int y, const char *text,
                       uint16_t fg, uint16_t shade) {
     font_t font;
     if(text == NULL || get_font(font_num, &font) != 0)
         return;
     draw_n(surface, &font, x, y, text, strlen(text), 0, fg, shade, UINT32_MAX);
+    probe_line(surface, &font, font_num, x, y, width_n(&font, text, strlen(text), 0), text, strlen(text),
+               0, 0, 0, 0, 0);
 }
 
 void ps2_ui_draw_black_text(ps2_surface_t *surface, int font_num, int x, int y,
@@ -527,6 +563,8 @@ void ps2_ui_draw_black_text(ps2_surface_t *surface, int font_num, int x, int y,
     if(text == NULL || get_font(font_num, &font) != 0)
         return;
     draw_n(surface, &font, x, y, text, strlen(text), 0, 0, 0, 0);
+    probe_line(surface, &font, font_num, x, y, width_n(&font, text, strlen(text), 0), text, strlen(text),
+               0, 0, 0, 0, 0);
 }
 
 /* Length of the next line: up to a newline, or the last space that fits. */
@@ -555,7 +593,7 @@ static size_t line_length(const font_t *font, const char *text, int w, int wrap,
     return n;
 }
 
-int ps2_ui_text_box_fits(int font_num, int w, int h, const char *text) {
+int ps2_ui_text_lines(int font_num, int w, const char *text) {
     font_t font;
     const char *p;
     int total = 0, special = 0;
@@ -569,7 +607,127 @@ int ps2_ui_text_box_fits(int font_num, int w, int h, const char *text) {
         if(*p == '\n')
             ++p;
     }
-    return total * font.h <= h + font.h / 2;
+    return total;
+}
+
+void ps2_ui_draw_text_line(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                           const char *text, int index, uint16_t fg, uint16_t shade) {
+    font_t font;
+    const char *p;
+    int special = 0;
+    if(text == NULL || get_font(font_num, &font) != 0)
+        return;
+    for(p = text; *p != '\0';) {
+        int mode = special;
+        size_t n = line_length(&font, p, w, 1, &special);
+        if(index-- == 0) {
+            draw_n(surface, &font, x, y, p, n, mode, fg, shade, UINT32_MAX);
+            probe_line(surface, &font, font_num, x, y, width_n(&font, p, n, mode), p, n, x, y, w, font.h, 0);
+            return;
+        }
+        p += n;
+        while(*p == ' ')
+            ++p;
+        if(*p == '\n')
+            ++p;
+    }
+}
+
+size_t ps2_ui_next_line(int font_num, int w, const char *text) {
+    font_t font;
+    int special = 0;
+    size_t n;
+    if(get_font(font_num, &font) != 0)
+        return strlen(text);
+    n = line_length(&font, text, w, 1, &special);
+    while(text[n] == ' ')
+        ++n;
+    return n + (text[n] == '\n');
+}
+
+void ps2_ui_draw_black_line(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                            const char *text) {
+    font_t font;
+    int special = 0;
+    size_t n;
+    if(get_font(font_num, &font) != 0)
+        return;
+    n = line_length(&font, text, w, 1, &special);
+    draw_n(surface, &font, x, y, text, n, 0, 0, 0, 0);
+    probe_line(surface, &font, font_num, x, y, width_n(&font, text, n, 0), text, n, x, y, w,
+               font.h, 0);
+}
+
+int ps2_ui_spaced_width(int font_num, const char *text, int spacing) {
+    return ps2_ui_text_width(font_num, text) + spacing * (int)strlen(text);
+}
+
+void ps2_ui_draw_black_text_spaced(ps2_surface_t *surface, int font_num, int x, int y, int w,
+                                   const char *text, int spacing) {
+    font_t font;
+    int at = x;
+    if(get_font(font_num, &font) != 0)
+        return;
+    for(const char *p = text; *p != '\0'; ++p) {
+        draw_n(surface, &font, at, y, p, 1, 0, 0, 0, 0);
+        at += advance(&font, (unsigned char)*p) + spacing;
+    }
+    probe_line(surface, &font, font_num, x, y, at - x, text, strlen(text), x, y, w, font.h, 0);
+    (void)w;
+}
+
+size_t ps2_ui_split_text(int font_num, int w, const char *text) {
+    static const char vowels[] = "aeiouyAEIOUY\xE0\xE1\xE4\xE8\xE9\xEA\xEC\xED"
+                                 "\xF2\xF3\xF4\xF6\xF9\xFA\xFB\xFC";
+    char part[96];
+    size_t n = 0, best = 0;
+    while(text[n] != '\0' && n + 2 < sizeof part) {
+        part[n] = text[n];
+        part[n + 1] = '-';
+        part[n + 2] = '\0';
+        if(ps2_ui_text_width(font_num, part) > w)
+            break;
+        ++n;
+        if(text[n] == ' ' || (n > 1 && strchr(vowels, text[n - 1]) != NULL && text[n] != '\0' &&
+                              strchr(vowels, text[n]) == NULL))
+            best = n;
+    }
+    return best > 0 ? best : n > 0 ? n : 1;
+}
+
+void ps2_ui_hyphenate(int font_num, int w, const char *text, char *out, size_t size) {
+    char word[64];
+    size_t n = 0;
+    while(*text != '\0' && n + sizeof word + 3 < size) {
+        const size_t length = strcspn(text, " \n");
+        size_t part = length;
+        if(length == 0) {
+            out[n++] = *text++;
+            continue;
+        }
+        if(length < sizeof word) {
+            memcpy(word, text, length);
+            word[length] = '\0';
+            if(ps2_ui_text_width(font_num, word) > w)
+                part = ps2_ui_split_text(font_num, w, word);
+        } else
+            part = sizeof word - 1;
+        memcpy(out + n, text, part);
+        n += part;
+        text += part;
+        if(part < length) {
+            out[n++] = '-';
+            out[n++] = '\n';
+        }
+    }
+    out[n] = '\0';
+}
+
+int ps2_ui_text_box_fits(int font_num, int w, int h, const char *text) {
+    const int height = ps2_ui_font_height(font_num);
+    if(text == NULL || height <= 0)
+        return 0;
+    return ps2_ui_text_lines(font_num, w, text) * height <= h + height / 2;
 }
 
 static int draw_text_box(ps2_surface_t *surface, int font_num, int x, int y, int w, int h,
@@ -599,6 +757,8 @@ static int draw_text_box(ps2_surface_t *surface, int font_num, int x, int y, int
                  : align == PS2_ALIGN_RIGHT ? x + w - lw
                                             : x;
         draw_n(surface, &font, lx, line_y, p, n, start_mode, fg, shade, color);
+        probe_line(surface, &font, font_num, lx, line_y, lw, p, n, x, y, w, h,
+                   n < strlen(p) && line_y + 2 * font.h > y + h + font.h / 2);
         ++lines;
         line_y += font.h;
         p += n;

@@ -164,7 +164,7 @@ typedef struct ps2_behavior_slot {
 } ps2_behavior_slot_t;
 
 #ifdef _arch_dreamcast
-enum { PS2_BEHAVIOR_SLOT_COUNT = 320 };
+enum { PS2_BEHAVIOR_SLOT_COUNT = 640 };
 #else
 enum { PS2_BEHAVIOR_SLOT_COUNT = 1260 };
 #endif

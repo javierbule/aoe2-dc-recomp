@@ -205,6 +205,8 @@ typedef struct {
     int (*set_motion_flag)(ps2_object_t *self, int32_t enabled); /* vt+0x144, full-word flag 0x40 */
     int (*change_master)(ps2_object_t *self, const ps2_object_master_t *master,
                          const struct ps2_action_queue_view *view); /* vt+0x68 */
+    int (*upgrade_master)(ps2_object_t *self, const ps2_object_master_t *master,
+                          const struct ps2_action_queue_view *view); /* vt+0x6C */
     int (*set_order)(ps2_object_t *self, int16_t kind, ps2_object_t *target,
                      float x, float y, float z,
                      const struct ps2_action_queue_view *view); /* vt+0x31C */
@@ -258,11 +260,11 @@ typedef struct {
     int (*work_state)(ps2_object_t *self, int16_t *task, int16_t *a2, int16_t *a3,
                       uint8_t *flag, int32_t mode);
     /* vt+0x338 (a2 = original attacker register, f15 = factor) and
-     * vt+0x32C (a2/a3 full words), as dispatched by34EF30. */
+     * vt+0x32C (area damage), as dispatched by34EF30. */
     int (*attack_338)(ps2_object_t *self, ps2_object_t *target, ps2_object_t *a2,
                       float x, float y, float z, float factor);
-    int (*attack_32C)(ps2_object_t *self, ps2_object_t *a1, int32_t a2, int32_t a3,
-                      float x, float y, float z);
+    int (*attack_32C)(ps2_object_t *self, ps2_object_t *source, ps2_object_t *skip,
+                      ps2_object_t *target, float x, float y, float z);
 } ps2_object_vtable_t;
 
 /* Complete original vt148/14C queries, not installed class bindings.
@@ -593,7 +595,11 @@ int ps2_func_1E3650(ps2_object_t *self, const struct ps2_object_graphic_view *vi
 int ps2_func_1E3690(ps2_object_t *self, const struct ps2_object_graphic_view *view);
 
 typedef struct ps2_object_master_table {
-    ps2_object_master_t entries[PS2_OBJECT_MASTER_LIMIT];
+    /* DC: entries owned by this table, NULL while empty. A loaded table has one
+     * per id; a clone packs the present ones, so look entries up by id with
+     * ps2_object_master_table_entry. */
+    ps2_object_master_t *entries;
+    unsigned entry_count;
     const ps2_object_master_t *master[PS2_OBJECT_MASTER_LIMIT];
     unsigned present;
     /* Owns every damage entry allocated by this table, independently of
@@ -604,9 +610,19 @@ typedef struct ps2_object_master_table {
     size_t attribute_storage_count;
 } ps2_object_master_table_t;
 
+/* The table's own, writable entry of an id; NULL when absent. */
+static inline ps2_object_master_t *ps2_object_master_table_entry(
+    const ps2_object_master_table_t *table, int id) {
+    if(table == NULL || id < 0 || id >= PS2_OBJECT_MASTER_LIMIT ||
+       table->master[id] == NULL)
+        return NULL;
+    return &table->entries[table->master[id] - table->entries];
+}
+
 /* Loads complete base/type20/type25/type30/type40 metadata and ported higher fields
  * from an archive civ. Damage storage belongs to this table, not a master.
- * The table owns entries; its pointers remain valid only at this address.
+ * The table owns its separately allocated entries, so moving the struct
+ * keeps every borrowed master pointer valid.
  * Only the verified type-20/25 and type-80 factories are installed. Other
  * factories stay NULL, and no object/class/world initialization is implied.
  * Initialize table to zero before its first load. Successful reload releases
@@ -657,6 +673,16 @@ typedef struct {
  * Archive loading uses the installed sector source and a private buffer,
  * without disturbing an active scenario memory file/staging area.
  * Failure returns NULL with diagnostics. Release accepts NULL. */
+/* DC memory: one bounded hook that frees re-readable caches (decoded
+ * graphics) when an allocation fails. It returns nonzero after freeing
+ * something; NULL uninstalls it. Not original PS2 code. */
+typedef int (*ps2_memory_reclaim_t)(void *context);
+void ps2_memory_set_reclaim(ps2_memory_reclaim_t reclaim, void *context);
+void *ps2_memory_calloc(size_t count, size_t size);
+/* Heap bytes still available on the Dreamcast, possibly not contiguous; 0 on
+ * the host. For diagnostics. */
+size_t ps2_memory_free_bytes(void);
+
 ps2_object_civ_t *ps2_object_civ_load(const uint8_t *buf, size_t size);
 ps2_object_civ_t *ps2_object_civ_load_archive(int index);
 void ps2_object_civ_release(ps2_object_civ_t *civ);
@@ -843,7 +869,7 @@ struct ps2_object_action_list {
 };
 
 #ifdef _arch_dreamcast
-enum { PS2_OBJECT_ACTION_LIST_COUNT = 1700 };
+enum { PS2_OBJECT_ACTION_LIST_COUNT = 4200 };
 #else
 enum { PS2_OBJECT_ACTION_LIST_COUNT = 4200 };
 #endif
@@ -1209,6 +1235,7 @@ int ps2_func_197E40(ps2_object_t *self, const ps2_object_derived_motion_view_t *
  * marks/records the new footprint when tile!=NULL and f130==NULL.
  * The dispatcher selects the original <30/<50/<80/>=80 bodies.
  * Both retain the same partial-mutation/error contract; no class install. */
+int ps2_object_mark_region(ps2_object_t *self, ps2_scn_region_table_t *regions);
 int ps2_func_26F9E0(ps2_object_t *self, const ps2_object_derived_motion_view_t *view,
                     float x, float y, float z, float *terrain_height);
 int ps2_func_367EE0(ps2_object_t *self, const ps2_object_derived_motion_view_t *view,
@@ -1426,6 +1453,12 @@ int ps2_func_26FCC0(ps2_object_t *, int16_t, int32_t,
  * pending research f154!=-1 sends game vt+44(0x7D, number, f154) and
  * resets it; then f157=0, 138D10(f14C), f158=0, f159++ and26FF60. */
 int ps2_func_270530(ps2_object_t *self, const ps2_object_production_cancel_view_t *view);
+/* Original26FFB0: takes up to `quantity` units of that id out of its last
+ * queue run and refunds them; the first run gone also stops the training. */
+int ps2_func_26FFB0(ps2_object_t *self, int16_t id, int32_t quantity,
+                    const ps2_object_production_cancel_view_t *view);
+/* Original 26A300: one more object that the searches of self may cross. */
+int ps2_func_26A300(ps2_object_t *self, int32_t id);
 /* Original type70 vt+B8 1950D0: base13AA40 on the action list, then for a
  * live behavior slot its state vt+5C(0) and target cancellation14BCE0. */
 int ps2_func_1950D0(ps2_object_t *self, ps2_object_player_t *owner,
@@ -1595,8 +1628,8 @@ int ps2_func_26EAB0(ps2_object_t *self, float amount);
 
 #ifdef _arch_dreamcast
 enum {
-    PS2_POOL_NORMAL_COUNT = 1200,
-    PS2_POOL_TYPE10_COUNT = 1650,
+    PS2_POOL_NORMAL_COUNT = 3800,
+    PS2_POOL_TYPE10_COUNT = 3000,
     PS2_POOL_TYPE60_COUNT = 80,
     PS2_POOL_TYPE25_COUNT = 120
 };
@@ -1609,9 +1642,20 @@ enum {
 };
 #endif
 
+/* DC: the two large pools keep the original limits but get their storage in
+ * immovable blocks on first use; a map with few objects does not pay for the
+ * rest. Blocks stay allocated until ps2_object_pool_release. */
+enum {
+    PS2_POOL_BLOCK_OBJECTS = 32,
+    PS2_POOL_NORMAL_BLOCKS = (PS2_POOL_NORMAL_COUNT + PS2_POOL_BLOCK_OBJECTS - 1) /
+                             PS2_POOL_BLOCK_OBJECTS,
+    PS2_POOL_TYPE10_BLOCKS = (PS2_POOL_TYPE10_COUNT + PS2_POOL_BLOCK_OBJECTS - 1) /
+                             PS2_POOL_BLOCK_OBJECTS
+};
+
 struct ps2_object_pool {
-    ps2_object_t normal[PS2_POOL_NORMAL_COUNT];
-    ps2_object_t type10[PS2_POOL_TYPE10_COUNT];
+    ps2_object_t *normal[PS2_POOL_NORMAL_BLOCKS];
+    ps2_object_t *type10[PS2_POOL_TYPE10_BLOCKS];
     ps2_object_t type60[PS2_POOL_TYPE60_COUNT];
     ps2_object_t type25[PS2_POOL_TYPE25_COUNT];
     int32_t recycled, next, remaining; /* gp-0x71D4, -0x71D0, -0x71CC */
@@ -1621,6 +1665,12 @@ struct ps2_object_pool {
  * the original native constructors/vtables before factories use these slots.
  * Reset only clears pool_type and counters; it does not destroy live objects. */
 void ps2_func_366F90(ps2_object_pool_t *pool);
+/* Native storage helpers. Slot access allocates the zeroed block on demand;
+ * NULL is a diagnosed bad index or out of memory. Release frees the blocks,
+ * not the pool itself, and does not destroy live objects. */
+ps2_object_t *ps2_object_pool_normal_slot(ps2_object_pool_t *pool, size_t index);
+ps2_object_t *ps2_object_pool_type10_slot(ps2_object_pool_t *pool, size_t index);
+void ps2_object_pool_release(ps2_object_pool_t *pool);
 ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type);
 
 /* Native result: 0 = released (or NULL), -1 = invalid/missing native service.
@@ -1790,6 +1840,20 @@ int ps2_func_267A80(ps2_object_t *self, const ps2_object_master_t *master,
 /* Original 1DCAA0: 267A80, then f70/f74/f78/f84/f80 = 0 (also after the
  * state>=3 no-op) and the live vt+2E8. */
 int ps2_func_1DCAA0(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_object_master_change_view_t *view);
+/* Original vt+6C family: a type upgrade (2056E0), NOT a master change. The
+ * object keeps its own master, whose table entry then receives the new data;
+ * only the vision, hitpoints, damage graphics and current graphic follow.
+ * 267C20: placed state2 objects vt+F8(owner,0,-1,0) then vt+F4(owner,0,
+ * (int)new los,0); hp = new max*(short)hp/old max in integers (unchanged
+ * when the old max is0); state2 vt+34 with hp at the OLD maximum; standing/
+ * dying graphic remap through vt+4C with the final hp; state2 vt+34 again
+ * while the new master is installed; the old master is restored.
+ * 1DF2C0: walking/secondary walking graphic remap first (absent new graphic
+ * is skipped), then 267C20. 1 = completed, -1 = diagnosed missing service. */
+int ps2_func_267C20(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_object_master_change_view_t *view);
+int ps2_func_1DF2C0(ps2_object_t *self, const ps2_object_master_t *master,
                     const ps2_object_master_change_view_t *view);
 /* Original RGE unit vt+68 139DE0: 1DCAA0 with view->master_change, then
  * 138D10(fCC). */

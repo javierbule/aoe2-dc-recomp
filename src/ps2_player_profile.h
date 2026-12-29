@@ -8,7 +8,7 @@
 #define PS2_PLAYER_KEYBOARD_LIMIT 8
 #define PS2_PLAYER_PROFILE_LIMIT 100
 #define PS2_PLAYER_PROFILE_RECORD_SIZE \
-    (PS2_PLAYER_NAME_CAPACITY + 5 + PS2_CAMPAIGN_COUNT * (1 + PS2_CAMPAIGN_MAX_STATUS))
+    (PS2_PLAYER_NAME_CAPACITY + 5 + PS2_CAMPAIGN_COUNT * (1 + PS2_CAMPAIGN_MAX_STATUS) + 3)
 #define PS2_PLAYER_PROFILE_SAVE_MAX \
     (16 + PS2_PLAYER_PROFILE_LIMIT * PS2_PLAYER_PROFILE_RECORD_SIZE + 4)
 
@@ -17,6 +17,8 @@
 typedef struct {
     char name[PS2_PLAYER_NAME_CAPACITY];
     uint8_t sound_attenuation, music_attenuation, stereo, scroll_delay, taunts;
+    int8_t speed;              /* +BCC, as DC_GAME_SPEED_ */
+    int8_t screen_x, screen_y; /* +BBC, +BC0: -32..32 */
     ps2_campaign_progress_t progress;
 } ps2_player_profile_t;
 

@@ -26,7 +26,7 @@
 #include "ps2_behavior.h"
 #include "ps2_campaign.h"
 #include "ps2_combat.h"
-#include "ps2_group.h"
+#include "ps2_group_order.h"
 #include "ps2_object.h"
 #include "ps2_object_update.h"
 #include "ps2_path.h"
@@ -58,7 +58,31 @@ enum {
     PS2_LIVE_CMD_NONE = 0,
     PS2_LIVE_CMD_TRAIN = 1,
     PS2_LIVE_CMD_BUILD = 2,
-    PS2_LIVE_CMD_TECH = 3
+    PS2_LIVE_CMD_TECH = 3,
+    PS2_LIVE_CMD_GARRISON = 4,     /* then the building or transport */
+    PS2_LIVE_CMD_UNLOAD = 5,       /* everybody out of the selected buildings */
+    PS2_LIVE_CMD_UNLOAD_SHIP = 6,  /* then the place to unload at */
+    PS2_LIVE_CMD_GATE = 7,         /* lock or unlock the selected gate */
+    PS2_LIVE_CMD_BELL = 8,         /* town bell of the selected town centers */
+    PS2_LIVE_CMD_PATROL = 9,       /* then the place to go to and come back from */
+    PS2_LIVE_CMD_ATTACK_GROUND = 10, /* then the place to fire at */
+    PS2_LIVE_CMD_STANCE = 11,      /* master_id: 0 aggressive to 3 no attack */
+    PS2_LIVE_CMD_GUARD = 12,       /* then the unit or building to guard */
+    PS2_LIVE_CMD_FOLLOW = 13,      /* then the unit to follow */
+    PS2_LIVE_CMD_KILL = 14,        /* asks first */
+    PS2_LIVE_CMD_KILL_YES = 15,
+    PS2_LIVE_CMD_KILL_NO = 16,
+    PS2_LIVE_CMD_STOP = 17,
+    PS2_LIVE_CMD_MARKET = 18,      /* master_id: resource, +4 to buy it */
+    PS2_LIVE_CMD_FORMATION = 19,   /* master_id: 2 line, 4 box, 7 and 8 */
+    PS2_LIVE_CMD_PACK = 20,        /* trebuchets, to move */
+    PS2_LIVE_CMD_UNPACK = 21,      /* and to fire */
+    PS2_LIVE_CMD_HEAL = 22,        /* then the unit to heal */
+    PS2_LIVE_CMD_CONVERT = 23,     /* then the unit to convert */
+    PS2_LIVE_CMD_DROP_RELIC = 24,
+    PS2_LIVE_CMD_GATHER = 25,      /* then where new units go */
+    PS2_LIVE_CMD_GATHER_OFF = 26,  /* only while it waits for that place */
+    PS2_LIVE_CMD_GATHER_CANCEL = 27
 };
 
 typedef struct {
@@ -66,7 +90,7 @@ typedef struct {
     int16_t master_id; /* Technology id for PS2_LIVE_CMD_TECH. */
     int16_t icon;
     int16_t wood, food, gold, stone;
-    char label[24];
+    char label[48];
 } ps2_live_cmd_t;
 
 typedef struct {
@@ -79,15 +103,16 @@ typedef struct {
 } ps2_live_tech_def_t;
 
 enum {
+    PS2_LIVE_CHAT_LINES = 8, PS2_LIVE_CHAT_MS = 10000,
     PS2_LIVE_MESSAGE_CAPACITY = 51, /* 188DF0 / 188EA0: slots 0..0x32 */
     PS2_LIVE_MAX_SELECTION = 40, /* 205CA0 player+0xD50 limit 0x28 */
 #ifdef _arch_dreamcast
-    PS2_LIVE_HEAP_RECORDS = 4096,
-    PS2_LIVE_OBSTRUCTION_CAPACITY = 2048,
+    PS2_LIVE_HEAP_RECORDS = 8192,
 #else
     PS2_LIVE_HEAP_RECORDS = 16384,
-    PS2_LIVE_OBSTRUCTION_CAPACITY = 4096,
 #endif
+    /* Most games never need more than the first; a long path does. */
+    PS2_LIVE_OBSTRUCTION_CAPACITY = 4096, PS2_LIVE_OBSTRUCTION_GROW = 512,
     PS2_LIVE_SPRITE_LIST_CAP = (PS2_POOL_NORMAL_COUNT + PS2_POOL_TYPE10_COUNT +
                                 PS2_POOL_TYPE60_COUNT + PS2_POOL_TYPE25_COUNT),
     PS2_LIVE_TILE_STRIDE = 255,
@@ -136,6 +161,27 @@ typedef struct {
     int32_t recipients[10], muted[10];
 } ps2_live_signal_routes_t;
 
+/* How the game can be won (world+9DA0..9E35 and player+2174). */
+enum { PS2_LIVE_VICTORY_STANDARD, PS2_LIVE_VICTORY_CONQUEST, PS2_LIVE_VICTORY_TIME,
+       PS2_LIVE_VICTORY_SCORE, PS2_LIVE_VICTORY_CUSTOM };
+typedef struct {
+    int32_t mode;                              /* world+9DA0 */
+    int32_t relics;                            /* world+9DA4: relics on the map */
+    int32_t score;                             /* 3173C0 goal */
+    float time_left;                           /* world+9DB0 */
+    float relic_time[PS2_SCN_MAX_PLAYERS];     /* player+2174, -1 without them */
+    int32_t wonder_time[PS2_SCN_MAX_PLAYERS];  /* application+9F8, -1 without one */
+    uint8_t time_notice[2], relic_notice[2];   /* 1000 and 500 already said */
+    uint8_t reason; /* world+32: 1 conquest, 2 score, 100 wonder, 101 relics, 103 time */
+} ps2_live_victory_t;
+
+/* One line of the clocks at the top right (2F0360, 249140). */
+enum { PS2_LIVE_CLOCK_TIME = 3, PS2_LIVE_CLOCK_WONDER = 4, PS2_LIVE_CLOCK_RELICS = 5,
+       PS2_LIVE_CLOCKS = 10 };
+typedef struct {
+    int kind, player, years; /* player 0 for the time limit */
+} ps2_live_clock_t;
+
 typedef struct ps2_live_world {
     const ps2_campaign_session_t *session;
     ps2_math_tables_t math;
@@ -171,6 +217,10 @@ typedef struct ps2_live_world {
     ps2_scn_map_t map_copy; /* owns mutable tiles, never aliases scenario template */
     ps2_region_cache_t region_cache;
     ps2_region_bank_t *region_bank;
+    /* Zones of the map for the computers' groups. Units are created with
+     * f60 = 0 and so never fill region_cache; these take the last slots of its
+     * bank. ai_zone_of: slot + 1 of each table of costs. */
+    int8_t ai_zone_count, ai_zone_of[GENIE_TERRAIN_TABLE_COUNT];
     ps2_scn_region_table_t region_table;
     ps2_terrain_definition_t terrain_defs[GENIE_MAX_TERRAINS];
     int32_t terrain_slp[GENIE_MAX_TERRAINS];
@@ -186,6 +236,7 @@ typedef struct ps2_live_world {
     ps2_group_t group_sentinel;
     ps2_group_workspace_t group_workspace;
     ps2_group_view_t group_view;
+    ps2_group_ops_t group_ops;
     ps2_visibility_t *visibility[PS2_SCN_MAX_PLAYERS];
     float *player_resources[PS2_SCN_MAX_PLAYERS];
     ps2_object_t **player_object_items[PS2_SCN_MAX_PLAYERS];
@@ -229,7 +280,6 @@ typedef struct ps2_live_world {
     ps2_object_player_vtable_t player_vtable;
     ps2_object_registry_vtable_t registry_vtable;
     ps2_action_methods_t action_methods;
-    struct ps2_object_task_methods task_methods;
 
     ps2_sound_view_t sound_view;
     ps2_graphic_sound_view_t graphic_sound_view;
@@ -248,6 +298,10 @@ typedef struct ps2_live_world {
     /* Game panel+3434/+345C/+3484 (32E6B0/32E820). */
     ps2_effect_t *command_markers[10];
     int32_t command_marker_graphics[10], command_marker_write;
+    ps2_effect_t *gather_flag; /* 4E3394: where the units of the building go */
+    /* world+9E38 +4: an objective is not as it was, and 1D988E0 has not shown
+     * them since; the Menu button blinks meanwhile (250030). */
+    uint8_t objectives_changed;
     /* Original A801D0 polygon collision controller (1ED150 -> 1E6340/1E6400)
      * and its 9397F0/93C3F0 pools; limit 64 comes from 1E70F0. */
     ps2_path_collision_search_view_t collision_search;
@@ -270,6 +324,8 @@ typedef struct ps2_live_world {
     ps2_object_point_query_view_t point_query_view;
     ps2_object_segment_query_view_t segment_query_view;
     ps2_object_master_change_view_t master_change_view;
+    const ps2_map_objects_t *neighbor_maps[1];
+    ps2_object_neighbor_view_t neighbor_view;
     ps2_object_destruction_view_t destruction_view;
     ps2_object_initialization_view_t init_view;
     ps2_path_world_view_t path_world_view;
@@ -328,6 +384,12 @@ typedef struct ps2_live_world {
     char instruction_extra[2][4096];
     char chat_text[4096];
     uint32_t instruction_timer_ms;
+    /* 212770: how long each instructions slot still shows; 0 until cleared,
+     * -1 gone (its text stays for the objectives). Not saved: a loaded game
+     * shows its messages again for their whole time. */
+    int32_t instruction_left_ms[3];
+    /* 245C70: the last messages on screen, newest first, each for 10 s. */
+    uint32_t chat_left_ms[PS2_LIVE_CHAT_LINES];
     int outcome;
     float pending_cam_x, pending_cam_y;
     uint8_t has_pending_cam;
@@ -387,6 +449,11 @@ typedef struct ps2_live_world {
 
     /* Milestone E: real E[4] .per AI scripts per non-human player. */
     ps2_ai_player_t *ai_players[PS2_SCN_MAX_PLAYERS];
+    /* D8F160: scenario effect 10 -> script fact "event-detected".
+     * D8ED60: script action "set-signal" -> scenario condition 12. Both are
+     * shared by all players and never cleared during a game. */
+    uint8_t ai_events[256], ai_signals[256];
+    uint8_t difficulty; /* app+9A6: 0 hardest .. 4 easiest, 2 by default */
     /* Player vt184 2E2510 events whose tactical-AI receiver is unported. */
     uint32_t unported_ai_notifications;
     /* 2A6070 -> 2B9770 -> player vt38 202D00 AI STOP (0x2C2) orders waiting
@@ -402,6 +469,9 @@ typedef struct ps2_live_world {
     ps2_event_t *score_event_head[PS2_SCN_MAX_PLAYERS];
     uint32_t status_accum_ms;
     int game_over;
+    ps2_live_victory_t victory;
+    float market_price[3];   /* world +9DCC, +9DC8, +9DD0: food, wood, stone */
+    int32_t market_trades[3]; /* +9DE8, +9DD8, +9DE0: bought minus sold */
 
     /* Active player's attack alerts (player+0x1B60 nodes from 2E2050,
      * consumed each second by 2DD3F0), newest first. */
@@ -410,15 +480,29 @@ typedef struct ps2_live_world {
     /* Last-event ring (3074B0/307A00) and 252D40 icon requests that the
      * front end drains into its 2F5F60 notification panel. */
     ps2_live_event_ring_t events;
+    void *event_panel;               /* game+1468 +1064, for 3074B0 */
+    float distance_4E35E8;           /* last distance of a repair */
     ps2_live_alert_icon_t icon_queue[PS2_LIVE_ICON_QUEUE];
     int icon_queue_count;
     size_t player_index_capacities[PS2_SCN_MAX_PLAYERS][PS2_LIVE_INDEX_CATEGORIES];
+
+    /* Saved games: how the start looked, and the technology effects applied
+     * since then (player << 12 | effect), in order. */
+    struct ps2_live_save_base *save_base;
+    uint16_t *effect_log;
+    size_t effect_log_count, effect_log_capacity;
+    uint8_t effect_log_lost;
 } ps2_live_world_t;
 
 /* Allocates and initializes a complete live scenario world from a loaded
  * campaign session and ELF path (for math tables). Returns NULL on error. */
 ps2_live_world_t *ps2_live_world_create(const ps2_campaign_session_t *session,
                                         const char *elf_path);
+/* Same world, but takes the map tiles and frees the civilization data that
+ * only creation needs, so the session cannot create another world (reload it
+ * to restart). The caller still releases the session, also after a failure. */
+ps2_live_world_t *ps2_live_world_create_consuming(ps2_campaign_session_t *session,
+                                                  const char *elf_path);
 const char *ps2_live_world_last_error(void);
 void ps2_live_world_release(ps2_live_world_t *w);
 
@@ -428,6 +512,7 @@ int ps2_live_world_record_message(ps2_live_world_t *w, const char *text);
 const char *ps2_live_world_message(const ps2_live_world_t *w, unsigned index);
 
 /* Advances world simulation by dt_ms milliseconds using ps2_object_update_registry_tick. */
+enum { PS2_LIVE_TICK_MAX_MS = 300 }; /* 331270: 100 real ones by the fast speed, 3 */
 int ps2_live_world_tick(ps2_live_world_t *w, uint32_t dt_ms);
 /* Execute (19C590 -> 202D60 -> 147A50) and clear the queued AI STOP
  * orders; ps2_live_world_tick calls it right after the object update. */
@@ -436,11 +521,18 @@ int ps2_live_world_flush_ai_orders(ps2_live_world_t *w);
 /* 202830: player+0xBA6 0 playing, 1 won, 2 lost; losing after 60 s kills
  * every remaining object of that player. Recomputes w->outcome. */
 void ps2_live_world_set_player_status(ps2_live_world_t *w, int player, int status);
-/* 204AF0 Declare Victory: the player wins, allied-victory partners win too,
- * everyone else loses. */
+/* 204A90 (trigger effect 13): an undecided player wins; the status pass
+ * (3319E0) then defeats everyone still undecided. */
+void ps2_live_world_award_victory(ps2_live_world_t *w, int player);
+/* 204AF0: the player wins, allied-victory partners win too, everyone else
+ * loses. */
 void ps2_live_world_declare_victory(ps2_live_world_t *w, int player);
+/* The clocks to show, at most PS2_LIVE_CLOCKS. Returns how many. */
+int ps2_live_world_clocks(const ps2_live_world_t *w, ps2_live_clock_t out[PS2_LIVE_CLOCKS]);
+/* The player's name as the original shows it. */
+void ps2_live_world_player_name(const ps2_live_world_t *w, int player, char *out, size_t size);
 /* 2DD3F0 + 3319E0: per-second exploration/defeat checks and conquest. */
-void ps2_live_world_update_status(ps2_live_world_t *w, uint32_t dt_ms);
+int ps2_live_world_update_status(ps2_live_world_t *w, uint32_t dt_ms);
 /* Copies the finished game's player scores for the Achievements screen. */
 void ps2_live_world_score_summary(const ps2_live_world_t *w, ps2_score_summary_t *out);
 
@@ -491,16 +583,146 @@ void ps2_live_world_clear_selection(ps2_live_world_t *w);
 /* Orders selected owned units, or sets the rally point of eligible owned
  * buildings. Returns the number of objects ordered. */
 int ps2_live_world_order(ps2_live_world_t *w, ps2_object_t *target, float wx, float wy);
+/* Unload every unit of a building or transport (command 2CFC20, mode 0).
+ * (-1, -1) lets each one leave at the nearest free point. Returns how many
+ * left, or -1. */
+int ps2_live_world_unload(ps2_live_world_t *w, ps2_object_t *container, float x,
+                          float y);
+/* Garrison order (task kind 3) for the selected units that have that task;
+ * returns how many took it. */
+int ps2_live_world_garrison(ps2_live_world_t *w, ps2_object_t *target);
+/* 2D2250 mode 0 for the selection: buildings let everybody out, transports
+ * sail to (x, y) and unload there (task kind 0xC); (-1, -1) = buildings only. */
+int ps2_live_world_unload_selected(ps2_live_world_t *w, float x, float y);
+/* Building vt+38C (2715E0) and vt+390 (2715F0): locked gate flag 0x2000. */
+/* Everything but buildings. A trebuchet is one for the game data, folded or
+ * not (classes 0x33 and 0x36), and a unit for the player. */
+int ps2_live_world_is_mobile(const ps2_object_t *o);
+/* 2CF100, orders 1 and 2: the selected trebuchets pack or unpack where they
+ * are. Returns how many do. */
+int ps2_live_world_pack_selected(ps2_live_world_t *w, int pack);
+int ps2_live_world_gate_locked(const ps2_object_t *gate);
+int ps2_live_world_lock_gate(ps2_live_world_t *w, ps2_object_t *gate, int locked);
+/* 2D0160: the player's button. Returns 2 when now locked, 1 when unlocked. */
+int ps2_live_world_toggle_gate(ps2_live_world_t *w, ps2_object_t *gate);
+/* 2E4F30: villagers near the selected town centers take shelter, or go back to
+ * work if it was already rung. 2 when now rung, 1 when not, 0 without a town
+ * center. *audible says whether the player hears it from the current view. */
+int ps2_live_world_ring_bell(ps2_live_world_t *w, int *audible);
+int ps2_live_world_bell_rung(const ps2_object_t *center);
+/* Order 0x2C7: walk between the present place and (x, y), fighting on the way.
+ * 1 when the unit patrols, 0 when it cannot, -1 on error. */
+int ps2_live_world_patrol(ps2_live_world_t *w, ps2_object_t *o, float x, float y);
+int ps2_live_world_patrol_selected(ps2_live_world_t *w, float x, float y);
+/* 2CE7A0: the selected siege weapons and cannon galleons fire at a place. */
+int ps2_live_world_attack_ground(ps2_live_world_t *w, float x, float y);
+/* Orders of the selected units. How many took them, or -1. */
+int ps2_live_world_stop_selected(ps2_live_world_t *w);
+/* The same orders for units of a computer: 19AD30 for up to forty units, which
+ * makes groups of them, and a stop for one. */
+int ps2_live_world_order_units(ps2_live_world_t *w, ps2_object_t *target, float x, float y,
+                               const int32_t *ids, int count);
+int ps2_live_world_stop_unit(ps2_live_world_t *w, ps2_object_t *unit);
+/* The terrains a building asks for: where a dock may stand. */
+int ps2_live_world_on_shore(const ps2_live_world_t *w, const ps2_object_master_t *m,
+                            float x, float y);
+/* 0 aggressive, 1 defensive, 2 stand ground, 3 no attack. */
+int ps2_live_world_stance_selected(ps2_live_world_t *w, int stance);
+int ps2_live_world_guard_selected(ps2_live_world_t *w, ps2_object_t *target);
+int ps2_live_world_follow_selected(ps2_live_world_t *w, ps2_object_t *target);
+/* Destroys the first selected object of the player, unit or building. */
+int ps2_live_world_kill_selected(ps2_live_world_t *w);
+/* Market, for resource 0 food, 1 wood or 2 stone, 100 units at a time.
+ * The price in gold a player gets or pays (2E5A60). */
+int ps2_live_world_market_price(const ps2_live_world_t *w, int player, int resource,
+                                int buy);
+/* 2E5720 and 2E5830. 1 done, 0 when the player cannot pay, -1 on error. */
+int ps2_live_world_market_trade(ps2_live_world_t *w, int player, int resource, int buy);
+/* Diplomacy panel (1DAC350). A finished market is what the panel asks before
+ * it offers tributes. */
+int ps2_live_world_has_market(const ps2_live_world_t *w, int player);
+/* 2CE430, mode 0: 0 ally, 1 neutral, 3 enemy. 1 changed, 0 nothing to change
+ * or the teams are locked, -1 on error. */
+int ps2_live_world_set_stance(ps2_live_world_t *w, int player, int other, int stance);
+int ps2_live_world_set_allied_victory(ps2_live_world_t *w, int player, int allied);
+/* 2CE8A0. rate is the fee, resource 46 of the player that pays. */
+int ps2_live_world_tribute(ps2_live_world_t *w, int from, int to, int resource,
+                           float amount, float rate);
+/* What a computer writes to the player at the controls, "name: text". */
+int ps2_live_world_chat(ps2_live_world_t *w, int from, const char *text);
+int ps2_live_world_destroy_object(ps2_live_world_t *w, ps2_object_t *o); /* vt+358 */
+int ps2_live_world_unit_idle(const ps2_object_t *o);                     /* 13ACA0 */
+int ps2_live_world_same_land(const ps2_live_world_t *w, const ps2_object_t *a,
+                             const ps2_object_t *b);                    /* 269FF0 */
+/* 2E5030. 1 done, 0 without a regicide or the gold, -1 on error. */
+int ps2_live_world_spy(ps2_live_world_t *w, int player);
+/* 1 a wall fits on the tile, 0 no, 2 the player has not seen it, -1 on error. */
+int ps2_live_world_tile_site(ps2_live_world_t *w, int player, int16_t master, int x, int y);
+/* 2CDA10 and 2CD150: pays for the site of a wall or gate, a gate in place of
+ * the walls under it. 0 when it cannot be paid or does not fit. */
+int ps2_live_world_place_wall(ps2_live_world_t *w, int player, int16_t master, float x, float y);
+int ps2_live_world_garrison_unit(ps2_live_world_t *w, ps2_object_t *o, ps2_object_t *target);
+int ps2_live_world_can_convert(const ps2_object_t *monk, const ps2_object_t *target);
+int ps2_live_world_flee(ps2_live_world_t *w, ps2_object_t *o); /* 14B320 */
+enum { PS2_LIVE_PATROL_POINTS = 10 };
+typedef struct {
+    int32_t count, index;   /* points, and the one the unit walks to */
+    uint32_t flags;         /* path node +18: 1 patrol, 2 and back, 4 forwards */
+    int32_t walking;        /* 0 while it fights before going on */
+    float points[PS2_LIVE_PATROL_POINTS][3]; /* x, z, y */
+} ps2_live_patrol_t;
+int ps2_live_world_patrol_route(const ps2_live_world_t *w, const ps2_object_t *o,
+                                ps2_live_patrol_t *out);
+/* The formation of the selected units; those near each other form a group.
+ * How many groups, 0 when they are too far apart. */
+int ps2_live_world_formation_selected(ps2_live_world_t *w, int type);
+/* 24FC30: which of the four formation buttons is lit, 2, 4, 7 or 8. */
+int ps2_live_world_formation_in_use(const ps2_live_world_t *w);
+/* Name of a button: the first line of its string, the rest explains it. */
+void ps2_live_button_label(char *out, size_t size, unsigned string);
+/* Buttons Heal and Convert: the selected monks that can do it to the target. */
+int ps2_live_world_heal_selected(ps2_live_world_t *w, ps2_object_t *target);
+int ps2_live_world_convert_selected(ps2_live_world_t *w, ps2_object_t *target);
+/* 2D08B0: the selected monks leave their relics beside them. */
+int ps2_live_world_drop_relic(ps2_live_world_t *w);
+/* 2D03F0: gather point of the selected buildings; how many took it. */
+int ps2_live_world_gather_selected(ps2_live_world_t *w, ps2_object_t *target,
+                                   float x, float y);
+int ps2_live_world_gather_off(ps2_live_world_t *w);
+/* 24D550: queues up to `quantity` units, fewer when there is no room (15) or
+ * not enough to pay them. How many; *notice is the string of the reason when
+ * they are fewer, or 0. A negative quantity takes units out (26FFB0). */
+int ps2_live_world_train_units(ps2_live_world_t *w, ps2_object_t *building,
+                               int16_t master_id, int quantity, int *notice);
+/* 24DCF0 -> 2D2420: the flare of the shortcuts window at a place of the map. */
+int ps2_live_world_send_signal(ps2_live_world_t *w, float x, float y);
+int ps2_live_world_restore_patrol(ps2_live_world_t *w, ps2_object_t *o,
+                                  const ps2_live_patrol_t *route);
+/* vt+58 of any object plus the notice of trigger effect 18. */
+int ps2_live_world_change_owner(ps2_live_world_t *w, ps2_object_t *o, int player);
+/* Trigger effects 17 and 22 for one object. */
+int ps2_live_world_unload_effect(ps2_live_world_t *w, ps2_object_t *o, float x, float y);
+int ps2_live_world_stop_object(ps2_live_world_t *w, ps2_object_t *o);
+/* 324910: the object is inside the current view. 1 without a camera. */
+int ps2_live_world_on_screen(const ps2_live_world_t *w, const ps2_object_t *o);
 
 /* Cycles active player's controllable units / town center for L/R focus jump. */
 ps2_object_t *ps2_live_world_next_player_unit(ps2_live_world_t *w, int *cursor);
 /* Game screen buttons 0xA1/0xAC (251B70/251CD0): next idle civilian or
  * military unit after the object whose id is *last_id, which is updated. */
+/* What the views of the minimap ask about a unit (13ACA0, 309330, 268610). */
+int ps2_live_world_unit_fighting(const ps2_object_t *o);
+int ps2_live_world_troops_inside(const ps2_object_t *o);
 ps2_object_t *ps2_live_world_next_idle_unit(ps2_live_world_t *w, int military,
                                             int32_t *last_id);
 
 /* Scenario ID lookup & live runtime spawning (used by triggers and production). */
 ps2_object_t *ps2_live_world_find_scn_id(ps2_live_world_t *w, int32_t scn_id);
+/* A tile's visibility as it is drawn: without fog (map+8ECE is 0) what was
+ * explored is in sight. */
+static inline int ps2_live_world_seen(const ps2_live_world_t *w, int visible) {
+    return visible == 0x80 && w->object_audio_view.map_f8ECE == 0 ? 0x0F : visible;
+}
 ps2_object_t *ps2_live_world_spawn_unit(ps2_live_world_t *w, int player,
                                         int16_t master_id, float wx, float wy,
                                         float angle, uint8_t state);
@@ -621,6 +843,9 @@ int ps2_live_world_receive_signal_command(ps2_live_world_t *w,
  * Preserves recycled slots with a different graphic ID. Uses the caller's
  * real effect clock; no default is supplied. 1/-1, without error rollback.
  * The separate 32E640 timer-2 refresh is not dispatched by this adapter. */
+/* 248520 and 290425: shows or hides the flag at the gather point of the first
+ * selected object. Not part of the game's rules nor of its saves. 1, or -1. */
+int ps2_live_world_update_gather_flag(ps2_live_world_t *w);
 int ps2_live_world_clear_command_markers(ps2_live_world_t *w);
 int ps2_live_world_emit_command_marker(ps2_live_world_t *w, int32_t graphic_id,
                                        uint32_t extra_flags, int32_t lifetime,
@@ -629,9 +854,28 @@ int ps2_live_world_emit_command_marker(ps2_live_world_t *w, int32_t graphic_id,
  * view position or 0 when there is no event. */
 int ps2_live_world_next_event(ps2_live_world_t *w, float *x, float *y);
 /* Removes the oldest pending 252D40 icon request; returns 0 when empty. */
+int ps2_live_world_objective_changed(ps2_live_world_t *w);
 int ps2_live_world_pop_alert_icon(ps2_live_world_t *w, ps2_live_alert_icon_t *out);
 int ps2_live_world_research_tech_for(ps2_live_world_t *w, int player,
                                      ps2_object_t *building, int16_t tech_id);
+
+/* Pieces of ps2_live_save.c that need the live services. Objects come back
+ * without any of the side effects of creating or losing one. */
+int ps2_live_world_restore_remove(ps2_live_world_t *w, ps2_object_t *o);
+ps2_object_t *ps2_live_world_restore_object(ps2_live_world_t *w, int32_t id,
+                                            uint8_t pool, int player,
+                                            const ps2_object_master_t *master,
+                                            unsigned lists);
+int ps2_live_world_restore_place(ps2_live_world_t *w, ps2_object_t *o,
+                                 int on_map, int obstructs);
+int ps2_live_world_marks_grid(const ps2_object_t *o);
+void ps2_live_world_expected_grid(const ps2_live_world_t *w, int32_t y, uint32_t *row);
+int ps2_live_world_restore_leak(ps2_live_world_t *w, const ps2_object_t *o);
+int ps2_live_world_expects_known(const ps2_live_world_t *w, int32_t player,
+                                 const ps2_object_t *o);
+int ps2_live_world_restore_known(ps2_live_world_t *w, int32_t player,
+                                 const ps2_object_t *o);
+int ps2_live_world_restore_sight(ps2_live_world_t *w, const uint16_t *explored);
 
 #ifdef __cplusplus
 }

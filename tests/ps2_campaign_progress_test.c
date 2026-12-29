@@ -48,6 +48,9 @@ static void check_player_profiles(void) {
     input.profiles[0].progress.unlocked[4] = 3;
     input.profiles[0].progress.status[4][2] = 1;
     input.profiles[1].music_attenuation = 21;
+    input.profiles[1].speed = -1;
+    input.profiles[1].screen_x = -32;
+    input.profiles[0].screen_y = 32;
     assert(ps2_player_profiles_commit(&input, &slot, &io) == 0);
     assert(slot == 0 && input.generation == 1);
     assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 1);
@@ -82,6 +85,24 @@ static void check_player_profiles(void) {
     assert(ps2_player_profiles_load(&output, &slot, &recovered, &io) == 1);
     assert(output.generation == 0 && slot == 0);
 
+    { /* a file of version 1 had no speed nor place of the screen */
+        enum { OLD = PS2_PLAYER_PROFILE_RECORD_SIZE - 3 };
+        uint32_t crc;
+        assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == 0);
+        encoded[4] = 1;
+        memmove(encoded + 16 + OLD, encoded + 16 + PS2_PLAYER_PROFILE_RECORD_SIZE, OLD);
+        size = 16 + 2 * OLD + 4;
+        crc = ps2_save_crc32(encoded, size - 4);
+        for(unsigned i = 0; i < 4; ++i)
+            encoded[size - 4 + i] = (uint8_t)(crc >> (i * 8));
+        assert(ps2_player_profiles_decode(encoded, size, &output) == 0);
+        assert(output.profiles[1].speed == 0 && output.profiles[1].screen_x == 0 &&
+               output.profiles[0].screen_y == 0);
+        previous = input;
+        previous.profiles[1].speed = previous.profiles[1].screen_x = 0;
+        previous.profiles[0].screen_y = 0;
+        assert(memcmp(&output, &previous, sizeof output) == 0);
+    }
     input.generation = 7;
     assert(ps2_player_profiles_encode(&input, encoded, sizeof encoded, &size) == 0);
     previous = output;

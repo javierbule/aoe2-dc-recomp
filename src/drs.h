@@ -61,10 +61,16 @@ int drs_decode_42k(const uint8_t *blob, size_t size, unsigned frame_idx,
 int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
 /* 31E110 kind4: 1024-wide packed atlas from resource195 (223FF0), per-frame
- * 16-entry LUT; entries14/15 are transparent, team remapping only in8..13. */
+ * 16-entry LUT; entries14/15 are transparent, team remapping only in8..13.
+ * The atlas comes in bands of DRS_ATLAS_BAND_ROWS rows of 512 bytes; those
+ * outside the frame may be NULL. */
+#define DRS_ATLAS_BAND_ROWS 32u
 int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
-                  const uint8_t *atlas, size_t atlas_size,
+                  const uint8_t *const *bands, size_t atlas_size,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
+/* Atlas rows [y, y + h) that a frame covers. */
+int drs_k4_rows(const uint8_t *blob, size_t size, unsigned frame_idx,
+                unsigned *y, unsigned *h);
 
 void drs_bitmap_free(drs_bitmap_t *bm);
 

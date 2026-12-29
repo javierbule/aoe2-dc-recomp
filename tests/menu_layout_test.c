@@ -88,8 +88,9 @@ static void test_navigation(void) {
 
     assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_NOT_PORTED);
     assert(screen == DC_SCREEN_MAIN);
-    assert(ps2_menu_activate(&screen, 3, &request) == PS2_MENU_NOT_PORTED);
-    assert(screen == DC_SCREEN_MAIN);
+    assert(ps2_menu_activate(&screen, 3, &request) == PS2_MENU_HISTORY);
+    assert(screen == DC_SCREEN_HISTORY);
+    assert(ps2_menu_back(&screen) == 3 && screen == DC_SCREEN_MAIN);
     assert(ps2_menu_activate(&screen, 4, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_MAIN_PLAYER);
     assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_PLAYER);
@@ -142,7 +143,7 @@ static void test_navigation(void) {
     assert(ps2_menu_move(screen, 0, MENU_RIGHT) == 4);
     assert(ps2_menu_activate(&screen, 2, &request) == PS2_MENU_INVALID);
     assert(ps2_menu_activate(&screen, 8, &request) == PS2_MENU_SETTING);
-    assert(ps2_menu_activate(&screen, 12, &request) == PS2_MENU_NOT_PORTED);
+    assert(ps2_menu_activate(&screen, 12, &request) == PS2_MENU_TECH_TREE);
     ps2_menu_set_dialog_players(4);
     assert(ps2_menu_activate(&screen, 3, &request) == PS2_MENU_SETTING);
     assert(ps2_menu_activate(&screen, 14, &request) == PS2_MENU_CANCEL_SETTINGS);
@@ -157,7 +158,7 @@ static void test_navigation(void) {
     assert(screen == DC_SCREEN_GAME_SETTINGS);
     assert(ps2_menu_back(&screen) == 2 && screen == DC_SCREEN_MAIN_SINGLE);
     screen = DC_SCREEN_MAIN_SINGLE;
-    assert(ps2_menu_activate(&screen, 4, &request) == PS2_MENU_NOT_PORTED);
+    assert(ps2_menu_activate(&screen, 4, &request) == PS2_MENU_SAVED_GAMES);
     assert(request == DC_REQUEST_NONE);
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_CAMPAIGNS);

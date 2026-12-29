@@ -403,7 +403,7 @@ int ps2_func_2082B0(ps2_exploration_queue_t *self, int32_t x, int32_t y) {
            (size_t)self->capacity > SIZE_MAX / (2 * sizeof(*tiles)))
             return visibility_error("func_2082B0 capacity overflow");
         capacity = self->capacity * 2;
-        tiles = calloc((size_t)capacity, sizeof(*tiles));
+        tiles = ps2_memory_calloc((size_t)capacity, sizeof(*tiles));
         if(tiles == NULL)
             return visibility_error("func_2082B0 allocation failed");
         memcpy(tiles, self->tiles, (size_t)self->capacity * sizeof(*tiles));

@@ -51,6 +51,9 @@ typedef struct {
 /* Installs the resource table (D_003921D0) and the sector source. */
 int ps2_campaign_runtime_init(const ps2_resource_t *table, unsigned count,
                               ps2_sector_reader_t reader, void *ctx);
+/* The buffer scenarios are read through. 1 when it was allocated now (release
+ * it after the read), 0 when it was already there, -1 without memory. */
+int ps2_campaign_acquire_staging(void);
 void ps2_campaign_release_staging(void);
 void ps2_campaign_runtime_shutdown(void);
 /* Borrowed table entry; NULL when the source is absent or index is outside it. */
@@ -124,6 +127,25 @@ int ps2_campaign_find_tutorial(const ps2_campaign_info_t *infos, int count);
 int ps2_campaign_try_scenario(ps2_campaign_record_t *rec, int index,
                               char *msg, size_t msg_size);
 
+/* How a game starts. A saved game only holds what differs from its start, so
+ * it must be rebuilt with the rules it was saved with. */
+enum {
+    PS2_RULES_FIRST = 0,
+    PS2_RULES_SPREAD_RELICS = 1, /* 22D930 places the relics */
+    PS2_RULES_START = 2,         /* what 330950 and 310960 set up */
+    PS2_RULES_MARKET = 3,        /* computers buy and sell */
+    PS2_RULES_GROUPS = 4,        /* orders to several units make groups */
+    PS2_RULES_MONKS = 5,         /* monks start with their faith */
+    PS2_RULES_SIEGE = 6,         /* trebuchets can take orders */
+    PS2_RULES_SCRIPTS = 7,       /* everything the computers' scripts order and ask */
+    PS2_RULES_AI_UNITS = 8,      /* computers explore, fish, trade and attack in groups */
+    PS2_RULES_COUNTS = 9,        /* 26EF50 counts, flat flags, queues without houses */
+    PS2_RULES_TRANSPORTS = 10,   /* computers cross the water with transports */
+    PS2_RULES_BEACHES = 11,      /* 22F520 draws the random maps; docks need a beach */
+    PS2_RULES_MISSIONS = 12,     /* 305CB0: first ages and what a mission forbids */
+    PS2_RULES_CURRENT = PS2_RULES_MISSIONS
+};
+
 typedef struct {
     ps2_scn_world_t *world;
     ps2_object_civ_t *civilizations[GENIE_CIV_COUNT];
@@ -138,9 +160,24 @@ typedef struct {
     unsigned civilization_count, unit_count;
     int32_t campaign_resource;
     int all_techs; /* original application+11FD: skip civ tech-tree restrictions */
+    int regicide; /* application+120A (2FEE80): a player without a king loses */
+    int difficulty; /* application+9A6: 0 hardest .. 4 easiest; campaigns use 2 */
+    /* Random map settings 2FEC00/2FEC10; campaigns use scenario+5224 instead. */
+    int victory, victory_amount;
+    int rules;        /* PS2_RULES_* */
+    int random_map;   /* application+910 is 0: 310960 sets the resources */
+    int map_id;       /* 2FEB80: 9 arabia .. 23 team islands, 0 for scenarios */
+    int lock_teams;   /* 188520 */
+    int resources;    /* 2FEDA0: 0 and 1 low, 2 medium, 3 high */
+    int deathmatch;   /* 2FEDD0 */
+    int starting_age; /* 2FEDB0: 3 feudal .. 6 post-imperial */
+    int reveal_map;   /* 2FEA80: 1 explored, 2 also without fog */
+    uint8_t team[PS2_SCN_MAX_PLAYERS];  /* world+9E2A: 2..5, below 2 none */
+    uint8_t color[PS2_SCN_MAX_PLAYERS]; /* colour + 1; 0 the player's own */
     int scenario_index;
     char version[5];
     ps2_object_task_bank_t *commands;
+    genie_unit_t *compact_definitions; /* owned, only after compacting */
     int player_setup_pending; /* non-identity resources lack live app/trigger setup */
 } ps2_campaign_session_t;
 
@@ -172,6 +209,11 @@ ps2_campaign_session_t *ps2_campaign_session_load(ps2_campaign_record_t *rec,
 ps2_campaign_session_t *ps2_campaign_session_load_mapped(
     ps2_campaign_record_t *rec, int index, const ps2_los_tables_t *los_tables,
     const int32_t player_slot[PS2_SCN_MAX_PLAYERS], char *msg, size_t msg_size);
+/* DC memory: drops the archive bytes of every civilization and keeps one copy
+ * of each distinct unit definition that its masters still name. The complete
+ * unit_definitions/player_unit_definitions tables become NULL. 0 = success;
+ * -1 = no memory, session unchanged. */
+int ps2_campaign_session_compact_definitions(ps2_campaign_session_t *session);
 void ps2_campaign_session_release(ps2_campaign_session_t *session);
 
 #endif

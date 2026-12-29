@@ -1124,13 +1124,11 @@ static int ps2_func_3033E0(ps2_scn_triggers_t *s, int fd) {
 
 /* func_00332450 */
 static int ps2_func_332450(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
-                           int world_players, const char version_word[4],
-                           ps2_string_lookup_t lookup) {
+                           const char version_word[4], ps2_string_lookup_t lookup) {
     int32_t hdrlen = 0, i, s2;
+    int world_players;
     float f20;
 
-    if(world_players > PS2_SCN_MAX_PLAYERS)
-        world_players = PS2_SCN_MAX_PLAYERS; /* DC: tmp table holds 9 */
     ps2_func_226D40(fd, &hdrlen, 4);
     if(hdrlen > 0) {
         void *hdr = malloc((size_t)hdrlen);
@@ -1145,6 +1143,16 @@ static int ps2_func_332450(ps2_scn_world_t *w, int fd, const int32_t *player_slo
     ps2_func_304460(&w->scenario, fd, w, lookup); /* vt+0x90 */
     if(!ps2_func_1CB4D0(&w->map, fd))             /* vt+0x48 */
         return 0;
+
+    /* 255BF0/2FC950/30FBE0: world+0x50 holds Gaia plus the players the header
+     * marks as active. The other slots have no player at all; their records
+     * are read into Gaia below, as the original does. */
+    world_players = 1;
+    for(i = 1; i < PS2_SCN_MAX_PLAYERS; ++i) {
+        int32_t source = player_slot != NULL ? player_slot[i] : i;
+        if(source >= 1 && source < PS2_SCN_MAX_PLAYERS && w->scenario.f19B0[source - 1] != 0)
+            world_players = i + 1;
+    }
 
     for(i = 0; i < PS2_SCN_MAX_PLAYERS; ++i)
         w->player_map[i] = -1;
@@ -1208,15 +1216,15 @@ static int ps2_func_332450(ps2_scn_world_t *w, int fd, const int32_t *player_slo
             target = w->player_map[i];
         ps2_func_2036A0(&w->player[target], fd, w->player_map, f20, target, world_players);
     }
+    w->player_count = world_players;
     /* Object vt+0x38 passes, func_23A090/180/280/370 and player vt+0x34: not ported. */
     return 1;
 }
 
 int ps2_func_314710(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
-                    int world_players, const char version_word[4],
-                    ps2_string_lookup_t lookup) {
+                    const char version_word[4], ps2_string_lookup_t lookup) {
     memset(w, 0, sizeof(*w));
-    if(!ps2_func_332450(w, fd, player_slot, world_players, version_word, lookup)) {
+    if(!ps2_func_332450(w, fd, player_slot, version_word, lookup)) {
         ps2_func_226BF0(fd);
         return 0;
     }

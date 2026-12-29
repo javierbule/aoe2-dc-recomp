@@ -7,14 +7,40 @@ typedef struct ps2_group ps2_group_t;
 typedef struct ps2_group_bucket ps2_group_bucket_t;
 
 typedef struct {
-    int32_t id;
-    uint8_t data[52];                /* opaque remaining bytes, original stride56 */
+    int32_t id;                      /* object in the place, -1 none */
+    union {
+        uint8_t data[52];            /* remaining bytes, original stride56 */
+        struct {
+            float offset[3];         /* +04, from the head of the formation */
+            float position[3];       /* +10 */
+            float goal[3];           /* +1C */
+            int32_t time;            /* +28 */
+            int32_t master;          /* +2C, -1 any */
+            uint8_t used, assigned;  /* +30/+31 */
+            int8_t state, line, kind; /* +32/+33/+34 */
+            uint8_t valid;           /* +35 */
+        };
+    };
 } ps2_group_task_t;
+
+/* Line of a formation, original stride16. */
+typedef struct {
+    int32_t *ids;                    /* places of the line */
+    float speed, distance;           /* +04/+08 */
+    uint8_t count, index;            /* +0C/+0D */
+} ps2_group_line_t;
 
 typedef struct {
     int32_t count;                   /* original task list+00 */
-    const ps2_group_task_t *tasks;    /* +08, borrowed */
-    size_t capacity;                 /* native extent of task records */
+    ps2_group_task_t *tasks;          /* +08 */
+    size_t capacity;                 /* +04, extent of task records */
+    int32_t placed;                  /* +0C */
+    int32_t cols, rows;              /* +10/+14 */
+    int32_t line_capacity, line_count; /* +18/+1C */
+    ps2_group_line_t *lines;         /* +20 */
+    float direction[3];              /* +24 */
+    int8_t type;                     /* +30 */
+    uint8_t backwards, mode;         /* +31/+32 */
 } ps2_group_task_list_t;
 
 typedef struct {
@@ -34,6 +60,46 @@ struct ps2_group_bucket {
     int32_t unique_count;            /* +20; original can reach51 */
     int32_t master_ids[PS2_GROUP_MASTER_SLOTS]; /* +24 */
     uint8_t master_counts[PS2_GROUP_MASTER_SLOTS]; /* +EC */
+    int32_t f14;                     /* +14 */
+    float range, spacing;            /* +18/+1C */
+};
+
+/* Path walked by the group, newest point first (original list +128). */
+typedef struct ps2_group_trail_node {
+    float point[3], forward[3], up[3], right[3];
+    struct ps2_group_trail_node *next, *prev; /* +30/+34 */
+} ps2_group_trail_node_t;
+
+typedef struct {
+    int32_t count;
+    ps2_group_trail_node_t *head, *tail; /* +34/+38, NULL when empty */
+    float length, limit;             /* +3C/+40 */
+} ps2_group_trail_t;
+
+/* Place around a target chosen by 1A18C0/1A2140, original stride40. */
+typedef struct {
+    int32_t id, target, f08;
+    float position[3], offset[3];    /* +0C/+18 */
+    int32_t line;                    /* +24 */
+} ps2_group_attack_place_t;
+
+typedef struct {
+    int32_t count, capacity;
+    ps2_group_attack_place_t *items;
+} ps2_group_attack_layout_t;
+
+enum {
+    PS2_GROUP_MEMBERS_CHANGED = 2,   /* +F4 bits, table 4923B0 */
+    PS2_GROUP_FLAG_4 = 4,
+    PS2_GROUP_ARRIVED = 8,
+    PS2_GROUP_LAYOUT_PENDING = 0x10,
+    PS2_GROUP_DISBANDED = 0x20,
+    PS2_GROUP_FINISHED = 0x40,
+    PS2_GROUP_REFORM = 0x80,
+    PS2_GROUP_NEW_DIRECTION = 0x100,
+    PS2_GROUP_CATCHING_UP = 0x200,
+    PS2_GROUP_PLACED = 0x400,
+    PS2_GROUP_ENEMIES = 50
 };
 
 typedef struct {
@@ -50,10 +116,42 @@ struct ps2_group {
     size_t capacity;                 /* native extent of both arrays */
     uint32_t flags;                  /* +F4 */
     ps2_group_buckets_t buckets;     /* +16C */
-    const ps2_group_task_list_t *tasks; /* +E8, borrowed original task list */
+    ps2_group_task_list_t *tasks;     /* +E8, current formation */
     float f64, f68, f6C;             /* original vector used by vt+70 */
     float fB0;                      /* original group speed return */
     int (*motion_gate_70)(const ps2_group_t *self); /* actual current group method */
+    /* Moving base object 4D9610: position, forward, up and right, and the
+     * same four pending ones that 1D92F0 commits at the end of its turn. */
+    float position[3], forward[3], up[3], right[3]; /* +04..+2C */
+    float next_position[3], next_forward[3], next_up[3], next_right[3]; /* +34..+58 */
+    float f78, f98, f9C, fA0, fA4;
+    ps2_path_chain_t *fA8;
+    uint32_t fAC;
+    int32_t fB4;
+    int32_t leader;                  /* +B8, object id: the original keeps a pointer */
+    int16_t player, stance;          /* +C8/+CA */
+    int32_t order;                   /* +D8 */
+    int32_t *siblings, sibling_count; /* +DC/+E0 */
+    ps2_group_task_list_t *previous; /* +E4 */
+    int32_t permanent;               /* +EC */
+    int32_t type;                    /* +F0 */
+    float centre[3], height, radius, inner_radius; /* +F8/+104/+108/+10C */
+    float spacing, min_range, min_ranged, max_range; /* +110/+114/+118/+11C */
+    float f120, length;              /* +120/+124 */
+    ps2_group_trail_t trail;         /* +128 */
+    float (*waypoints)[3];           /* +290 */
+    int16_t waypoint_count, waypoint_capacity; /* +294/+296 */
+    int32_t command;                 /* +298 */
+    ps2_group_attack_layout_t layout; /* +29C */
+    int32_t target, target_kind;     /* +2A8/+2AC */
+    float target_position[3], target_range, target_radius; /* +2B0/+2BC/+2C0 */
+    int32_t ranged;                  /* +2C4 */
+    int32_t idle_ms;                 /* +2C8 */
+    float calm;                      /* +2CC, seconds since it was attacked */
+    float *away;                     /* +2D0, per member */
+    int32_t breaker_count, breakers[4]; /* +2D4/+2D8 */
+    int32_t enemies[PS2_GROUP_ENEMIES], enemy_count; /* +2E8/+3B0 */
+    uint8_t visible;                 /* +3B4 */
 };
 
 typedef struct {
@@ -66,6 +164,12 @@ typedef struct ps2_group_view {
     ps2_group_t *sentinel;           /* actual world+9D80, not a head node */
     ps2_group_workspace_t *workspace; /* borrowed shared original scratch */
     int (*leave_group)(ps2_object_t *self); /* borrowed actual object vt+23C */
+    /* The rest is only needed by groups that move (ps2_group_move.c). */
+    const ps2_object_motion_tick_view_t *motion;
+    int (*range_124)(ps2_object_t *self, float *range); /* object vt+124 */
+    int32_t next_id;                 /* world+9D88 */
+    int32_t order_number;            /* 4E3214 */
+    const struct ps2_group_ops *ops; /* ps2_group_order.h */
 } ps2_group_view_t;
 
 /* Borrowed native views of the original lists, not complete classes or

@@ -85,8 +85,9 @@ static void check_allocation(void) {
     actions.actions[999].owner = &objects[2];
     actions.actions[999].kind = 731;
     assert(ps2_func_366C30(&actions) == &actions.actions[999]);
-    assert(actions.actions[999].owner == &objects[2] &&
-           actions.actions[999].kind == 731 && actions.actions[999].pool_flag == 1);
+    /* Nothing is left of the previous owner: a saved game must not carry it. */
+    assert(actions.actions[999].owner == NULL && actions.actions[999].kind == 0 &&
+           actions.actions[999].pool_flag == 1);
     assert(ps2_func_366AA0(&actions) == -1 && ps2_func_366B70(&actions) == NULL);
     assert(ps2_func_366AF0(&actions, &actions.actions[17]) == 1);
     assert(ps2_func_366AF0(&actions, &actions.actions[3]) == 1);
@@ -1136,7 +1137,7 @@ static int ma_ai(ps2_behavior_state_t *st, uint32_t tm) {
     ma_ai_calls++;
     return 1;
 }
-static int ma_32c(ps2_object_t *self, ps2_object_t *a1, int32_t a2, int32_t a3,
+static int ma_32c(ps2_object_t *self, ps2_object_t *a1, ps2_object_t *a2, ps2_object_t *a3,
                   float x, float y, float z) {
     (void)self; (void)a1; (void)a2; (void)a3; (void)x; (void)y; (void)z;
     ma_32c_calls++;

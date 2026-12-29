@@ -1,3 +1,6 @@
+#include "../src/dc_labels.h"
+#include "../src/ps2_ai.h"
+#include "../src/ps2_ai_units.h"
 #include "../src/dc_live_play.h"
 #include "../src/drs.h"
 #include "../src/genie_data.h"
@@ -28,6 +31,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 #include <string.h>
 
 static uint16_t emitted_sample;
@@ -686,6 +693,33 @@ static void check_menu_transitions(void) {
   assert(dc_live_menu_error_input(&menu, 0, 1, 0) == DC_LIVE_MENU_ERROR_EXIT);
 }
 
+static int trigger_vision(const ps2_object_t *o, ps2_object_player_t *p,
+                          int32_t rectangle, int32_t range, int32_t mode) {
+  return o != NULL && p != NULL && rectangle == 0 && range == -1 && mode == 0
+             ? 1 : -1;
+}
+
+static int trigger_owner_event(ps2_object_t *o, int32_t sender, int32_t target,
+                               int32_t event, int32_t player, int32_t b,
+                               int32_t c) {
+  return o->id == sender && sender == target && event == 0x20B &&
+         player == o->owner->number && b == 0 && c == 0 ? 1 : -1;
+}
+
+/* What the kill and remove methods of the object must do here. */
+static int trigger_kill(ps2_object_t *o) {
+  o->hitpoints = 0.0f;
+  o->state = 3;
+  return 1;
+}
+
+static int trigger_remove(ps2_object_t *o) {
+  assert(ps2_func_207890(o->owner, o, 0, 0, o->player_index) >= 0);
+  o->hitpoints = 0.0f;
+  o->state = 5;
+  return 1;
+}
+
 static void check_trigger_target_sets(void) {
   enum { TARGETS = 130, OBJECTS = TARGETS + 4, PLAYERS = 3 };
   static const int effect_types[] = {14, 15, 18, 14};
@@ -694,12 +728,18 @@ static void check_trigger_target_sets(void) {
   ps2_object_t *objects = calloc(OBJECTS, sizeof *objects);
   ps2_campaign_session_t session = {.world = scenario};
   ps2_object_master_t masters[2] = {
-      {.id = 0, .type = GENIE_UNIT_COMBAT, .unit_class = 4, .f77 = 2},
-      {.id = 1, .type = GENIE_UNIT_COMBAT, .unit_class = 4, .f77 = 2}};
+      {.id = 0, .type = GENIE_UNIT_COMBAT, .unit_class = 4, .f77 = 2, .hitpoints = 100},
+      {.id = 1, .type = GENIE_UNIT_COMBAT, .unit_class = 4, .f77 = 2, .hitpoints = 100}};
   const ps2_object_master_t *master_table[] = {&masters[0], &masters[1]};
   ps2_object_t *items[PLAYERS][OBJECTS];
   int32_t scenario_ids[OBJECTS], selected[TARGETS + 2];
   int16_t live_ids[OBJECTS];
+  const ps2_object_vtable_t object_methods = {
+      .remove_vision = trigger_vision, .reveal = trigger_vision,
+      .notify_event = trigger_owner_event,
+      .state3 = trigger_kill, .state7 = trigger_remove};
+  const ps2_object_player_vtable_t player_methods = {
+      .add = ps2_func_2077B0, .remove = ps2_func_207890};
 
   assert(w != NULL && scenario != NULL && objects != NULL);
   for (size_t test = 0; test < sizeof effect_types / sizeof effect_types[0];
@@ -727,6 +767,7 @@ static void check_trigger_target_sets(void) {
       pl->registry = &w->registry;
       pl->master = master_table;
       pl->master_count = 2;
+      pl->vtable = &player_methods;
       pl->objects.items = items[p];
       pl->objects.capacity = OBJECTS;
     }
@@ -734,6 +775,7 @@ static void check_trigger_target_sets(void) {
       ps2_object_t *o = &objects[i];
       o->master = &masters[i == TARGETS + 1 ? 1 : 0];
       o->owner = &w->players[i == TARGETS + 3 ? 0 : 1];
+      o->vtable = &object_methods;
       o->id = (int16_t)i;
       o->state = i == TARGETS + 2 ? 3 : 2;
       o->hitpoints = 100.0f;
@@ -860,8 +902,8 @@ static void check_live_native_upgrade(ps2_live_world_t *w) {
   const ps2_object_master_t *target = player->master[to_id];
   float old_hp = unit->hitpoints;
   int16_t old_max = unit->master->hitpoints;
-  volatile float scaled = (float)target->hitpoints * old_hp;
-  float expected_hp = scaled / (float)old_max;
+  /* 267C20 scales in integers and keeps the object's own type. */
+  float expected_hp = (float)((int32_t)target->hitpoints * (int32_t)old_hp / (int32_t)old_max);
   const int16_t command_count = 1;
   const int32_t effect_count = 1;
   const ps2_technology_command_t command = {
@@ -869,10 +911,10 @@ static void check_live_native_upgrade(ps2_live_world_t *w) {
   const ps2_technology_command_t *commands = &command;
   const ps2_technology_program_view_t program = {
       &command_count, &commands, 1};
-  const ps2_technology_effect_view_t effects = {&program, &effect_count, 1};
+  const ps2_technology_effect_view_t effects = {&program, &effect_count, 1, NULL, NULL};
   assert(ps2_func_1AED60(&effects, 0, &w->native_tech_players[1]) == 1);
-  assert(unit->master == target && fabsf(unit->hitpoints - expected_hp) < 0.001f);
-  ps2_object_master_t *original_entry = &w->player_master_tables[1]->entries[from_id];
+  ps2_object_master_t *original_entry = ps2_object_master_table_entry(w->player_master_tables[1], from_id);
+  assert(unit->master == original_entry && unit->hitpoints == expected_hp);
   assert(original_entry->id == from_id && original_entry->hitpoints == target->hitpoints &&
          original_entry->attack_count == target->attack_count &&
          (target->attack_count <= 0 || original_entry->attacks != target->attacks));
@@ -886,7 +928,7 @@ static void check_live_native_upgrade(ps2_live_world_t *w) {
   const ps2_technology_command_t *attack_commands = &attack;
   const ps2_technology_program_view_t attack_program = {
       &command_count, &attack_commands, 1};
-  const ps2_technology_effect_view_t attack_effects = {&attack_program, &effect_count, 1};
+  const ps2_technology_effect_view_t attack_effects = {&attack_program, &effect_count, 1, NULL, NULL};
   assert(ps2_func_1AED60(&attack_effects, 0, &w->native_tech_players[1]) == 1 &&
          original_entry->attacks[0].amount == attack_before + 2 &&
          target->attacks[0].amount == target_attack_before);
@@ -898,7 +940,7 @@ static void check_live_native_upgrade(ps2_live_world_t *w) {
 }
 
 static void check_live_native_technology_effect(ps2_live_world_t *w) {
-  ps2_object_master_t *master = &w->player_master_tables[1]->entries[83];
+  ps2_object_master_t *master = ps2_object_master_table_entry(w->player_master_tables[1], 83);
   const ps2_object_master_t *other = w->players[2].master[83];
   const ps2_object_master_t *template = w->session->player_civ[1]->masters.master[83];
   ps2_object_master_t other_before, template_before;
@@ -945,7 +987,7 @@ static void check_live_native_resource_effects(ps2_live_world_t *w) {
   const ps2_technology_command_t *command_ptr = commands;
   const ps2_technology_program_view_t program = {
       &command_count, &command_ptr, 3};
-  const ps2_technology_effect_view_t effects = {&program, &effect_count, 1};
+  const ps2_technology_effect_view_t effects = {&program, &effect_count, 1, NULL, NULL};
   memcpy(fields, w->native_tribe_players, sizeof fields);
   memcpy(bookkeeping, player->resource_f4C, sizeof bookkeeping);
   for(size_t i = 0; i < sizeof ids / sizeof ids[0]; ++i)
@@ -980,7 +1022,7 @@ static void check_live_native_resource_effects(ps2_live_world_t *w) {
     w->players[p].fog_explored_mask = explored[p];
     memcpy(w->players[p].relations, relations[p], sizeof relations[p]);
   }
-  ps2_object_master_t *master = &w->player_master_tables[1]->entries[83];
+  ps2_object_master_t *master = ps2_object_master_table_entry(w->player_master_tables[1], 83);
   uint8_t enabled = master->f42, locked = master->f43;
   uint8_t other_enabled = w->players[2].master[83]->f42;
   master->f42 = master->f43 = 1;
@@ -1060,10 +1102,16 @@ static void check_native_civ_research_fixture(const ps2_live_world_t *w) {
          civ->info.tech_tree_id, changed);
 }
 
-static void check_native_master_isolation(ps2_live_world_t *w) {
-  int paired = 0;
+/* Returns whether two players of one civilization were compared. */
+static int check_native_master_isolation(ps2_live_world_t *w) {
+  int paired = 0, players = (int)w->registry.player_count;
   assert(w->player_master_tables[0] == NULL);
-  for(int p = 0; p < PS2_SCN_MAX_PLAYERS; ++p) {
+  /* 255BF0: Gaia plus the players that the scenario header activates. */
+  assert(players == w->session->world->player_count);
+  for(int p = players; p < PS2_SCN_MAX_PLAYERS; ++p)
+    assert(w->player_master_tables[p] == NULL && w->players[p].objects.count == 0 &&
+           w->ai_players[p] == NULL);
+  for(int p = 0; p < players; ++p) {
     const ps2_object_civ_t *source = w->session->player_civ[p];
     if(source == NULL) source = w->session->player_civ[0];
     assert(source != NULL);
@@ -1074,7 +1122,7 @@ static void check_native_master_isolation(ps2_live_world_t *w) {
       if(p == 0) {
         assert(master == source->masters.master[i]);
       } else {
-        assert(master == &w->player_master_tables[p]->entries[i] &&
+        assert(master == ps2_object_master_table_entry(w->player_master_tables[p], i) &&
                master != source->masters.master[i]);
         if(master->damage_count > 0)
           assert(master->damage_graphics != source->masters.master[i]->damage_graphics);
@@ -1086,7 +1134,7 @@ static void check_native_master_isolation(ps2_live_world_t *w) {
     }
     for(int q = 1; p > 0 && q < p; ++q) {
       const ps2_object_civ_t *other_source = w->session->player_civ[q];
-      ps2_object_master_t *master = &w->player_master_tables[p]->entries[4];
+      ps2_object_master_t *master = ps2_object_master_table_entry(w->player_master_tables[p], 4);
       const ps2_object_master_t *other = w->players[q].master[4];
       if(other_source == NULL) other_source = w->session->player_civ[0];
       if(other_source != source) continue;
@@ -1109,7 +1157,7 @@ static void check_native_master_isolation(ps2_live_world_t *w) {
       paired = 1;
     }
   }
-  assert(paired);
+  return paired;
 }
 
 static void check_native_trigger_conditions(ps2_live_world_t *w) {
@@ -1369,7 +1417,9 @@ static void check_native_effect_area(void) {
   ps2_scn_world_t *scenario = calloc(1, sizeof *scenario);
   ps2_campaign_session_t session = {.world = scenario};
   ps2_object_master_t master = {.id = 0, .type = GENIE_UNIT_COMBAT};
-  ps2_object_t object = {.master = &master, .state = 2,
+  const ps2_object_vtable_t object_methods = {.state3 = trigger_kill,
+                                              .state7 = trigger_remove};
+  ps2_object_t object = {.master = &master, .vtable = &object_methods, .state = 2,
                          .hitpoints = 100.0f, .x = -0.25f, .y = 0.25f};
   ps2_object_t *items[] = {&object};
   ps2_scn_effect_t effect = {.type = 14};
@@ -2102,7 +2152,7 @@ static void check_control_groups(ps2_live_world_t *world, const char *data_path)
   int selected_count = world->selected_count;
   float old_x = world->pending_cam_x, old_y = world->pending_cam_y;
   uint8_t old_pending = world->has_pending_cam;
-  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
   dc_live_menu_t menu;
   uint16_t *before = calloc(640u * 448u, sizeof *before);
   uint16_t *after = calloc(640u * 448u, sizeof *after);
@@ -2228,7 +2278,7 @@ static void check_control_groups(ps2_live_world_t *world, const char *data_path)
 }
 
 static void check_shortcuts(ps2_live_world_t *world, const char *data_path) {
-  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
   dc_live_menu_t menu;
   ps2_object_list_t *list = &world->players[world->active_player].objects;
   ps2_object_t *first = ps2_live_world_find_building(world, 109, NULL);
@@ -2294,9 +2344,16 @@ static void check_shortcuts(ps2_live_world_t *world, const char *data_path) {
   assert(changes > 100);
   menu.shortcut_enabled[0] = 1;
   menu.selected = 17;
-  assert(!menu.shortcut_enabled[17]);
+  assert(menu.shortcut_enabled[15] && menu.shortcut_enabled[16] && menu.shortcut_enabled[17]);
+  menu.shortcut_enabled[17] = 0; /* one that is off does nothing */
   assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
   assert(menu.dialog == DC_LIVE_DIALOG_SHORTCUTS);
+  menu.shortcut_enabled[17] = 1;
+  for (menu.selected = 15; menu.selected < 18; ++menu.selected) {
+    assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_SHORTCUT);
+    assert(menu.dialog == DC_LIVE_DIALOG_NONE);
+    menu.dialog = DC_LIVE_DIALOG_SHORTCUTS;
+  }
   menu.selected = 0;
   assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_SHORTCUT);
   assert(menu.dialog == DC_LIVE_DIALOG_NONE);
@@ -2332,7 +2389,7 @@ static void check_building_counts(ps2_live_world_t *world, const char *data_path
   ps2_object_player_t *player = &world->players[world->active_player];
   ps2_object_counts_t old_counts = player->counts_a;
   int selected_count = world->selected_count;
-  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
   dc_live_menu_t menu;
   uint16_t *before = calloc(640u * 448u, sizeof *before);
   uint16_t *after = calloc(640u * 448u, sizeof *after);
@@ -2358,15 +2415,15 @@ static void check_building_counts(ps2_live_world_t *world, const char *data_path
                                        640, 448, 640, &menu) == 0);
   assert(snprintf(text, sizeof text, ps2_ui_string(0xDAC3), 200, 5, 10) > 0);
   memcpy(expected, before, 640u * 448u * sizeof *expected);
-  ps2_surface_t surf = {expected + 24, 640, 250, 24};
-  ps2_ui_draw_native_text_box(&surf, 0, 0, 0, 250, 24, text,
+  ps2_surface_t surf = {expected + 41 * 640 + 24, 640, 400, 24};
+  ps2_ui_draw_native_text_box(&surf, 0, 0, 0, 400, 24, text,
                               PS2_ALIGN_LEFT, 0xFFFFFFu);
   assert(memcmp(expected, after, 640u * 448u * sizeof *expected) == 0);
   unsigned changes = 0;
   for (int y = 0; y < 448; ++y)
     for (int x = 0; x < 640; ++x)
       if (before[y * 640 + x] != after[y * 640 + x]) {
-        assert(x >= 24 && x < 274 && y < 24);
+        assert(x >= 24 && x < 424 && y >= 41 && y < 65);
         ++changes;
       }
   assert(changes > 100);
@@ -2404,7 +2461,7 @@ static void check_live_menus(ps2_live_world_t *world, const char *data_path) {
       {3, DC_LIVE_DIALOG_OPTIONS, 50224, 0, 0},
       {4, DC_LIVE_DIALOG_TIME, 56240, 162, 106},
       {5, DC_LIVE_DIALOG_MEMORY, 56240, 162, 106}};
-  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1};
+  const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
   dc_live_menu_t menu;
   uint16_t *before = calloc(640u * 448u, sizeof *before);
   uint16_t *after = calloc(640u * 448u, sizeof *after);
@@ -2674,8 +2731,8 @@ static void check_atlas_frame(const char *data_path, const uint16_t *fb,
     assert(fseek(f, pos, SEEK_SET) == 0 && fread(row, 1, w, f) == w);
     for (unsigned x = 0; x < w; ++x) {
       uint8_t v = row[x];
-      if (v == 255)
-        continue;
+      if (v == 255 || (slp == 56260 && !DC_LABEL_PS2_L2 && y >= 11 && y < 29))
+        continue; /* the letters of "L2" are covered */
       ++opaque;
       matched += fb[(fy + (int)y) * 640 + fx + (int)x] ==
                  (uint16_t)(((pal[v][0] & 0xF8u) << 8) |
@@ -3029,8 +3086,8 @@ static void check_signal_receiver(ps2_live_world_t *w) {
       while (id < w->registry.capacity && w->registry.objects[id] != NULL)
         ++id;
       for (size_t i = 0; i < PS2_POOL_TYPE10_COUNT; ++i) {
-        pool_types[i] = w->object_pool.type10[i].pool_type;
-        w->object_pool.type10[i].pool_type = 0x0A;
+        pool_types[i] = ps2_object_pool_type10_slot(&w->object_pool, i)->pool_type;
+        ps2_object_pool_type10_slot(&w->object_pool, i)->pool_type = 0x0A;
       }
       assert(ps2_live_world_receive_signal(w, (uint8_t)other, local,
                                             10.5f, 11.5f, -1, 1) == 1);
@@ -3051,7 +3108,7 @@ static void check_signal_receiver(ps2_live_world_t *w) {
       w->object_pool.recycled = recycled;
       w->object_pool.remaining = remaining;
       for (size_t i = 0; i < PS2_POOL_TYPE10_COUNT; ++i)
-        w->object_pool.type10[i].pool_type = pool_types[i];
+        ps2_object_pool_type10_slot(&w->object_pool, i)->pool_type = pool_types[i];
       assert(result == -1 && w->registry.cursor == cursor &&
              w->registry.count == objects);
       fallback->state = 8;
@@ -3099,7 +3156,7 @@ static void check_alert_window(const ps2_live_world_t *w, const char *data_path,
   uint16_t *base = calloc(640u * 448u, sizeof(uint16_t));
   uint16_t *a = calloc(640u * 448u, sizeof(uint16_t));
   uint16_t *b = calloc(640u * 448u, sizeof(uint16_t));
-  unsigned changed = 0, tint = 0, second = 0;
+  unsigned changed = 0, tint = 0, second = 0, name = 0;
   assert(base != NULL && a != NULL && b != NULL);
   assert(dc_live_play_render_alerts_host(w, data_path, cam_x, cam_y, base, 640,
                                          448, 640, NULL, 0) == 0);
@@ -3112,13 +3169,16 @@ static void check_alert_window(const ps2_live_world_t *w, const char *data_path,
       size_t i = (size_t)y * 640u + (size_t)x;
       int inside = x >= 0x1B3 && x < 0x1B3 + 0x1D && y >= 0x0C && y < 0x0C + 0x1D;
       if (!inside) {
-        assert(a[i] == base[i] && b[i] == base[i]);
+        /* 252D40 hides the name of the age while there are alerts. */
+        int age = x >= 0x1B0 && x < 0x24A && y >= 0x12 && y < 0x26;
+        assert(a[i] == b[i] && (age || a[i] == base[i]));
+        name += a[i] != base[i];
         continue;
       }
       changed += a[i] != base[i];
       tint += a[i] != b[i];
     }
-  assert(changed > 100u && tint > 10u);
+  assert(changed > 100u && tint > 10u && name > 100u);
   assert(dc_live_play_render_alerts_host(w, data_path, cam_x, cam_y, a, 640, 448,
                                          640, two, 2) == 0);
   for (int y = 0x0C; y < 0x0C + 0x1D; ++y)
@@ -3410,6 +3470,19 @@ static void check_visibility_retention(ps2_live_world_t *world) {
   assert(ps2_func_1378C0(visibility, x, y) == 0x0F);
   assert(ps2_func_138320(visibility, x, y, x, y, 0) == 1);
   assert(ps2_func_1378C0(visibility, x, y) == 0x80);
+}
+
+/* 331110 and the minimap 1A3640 empty both batches of explored tiles; one
+ * that nobody empties grows by the whole map in a long game. */
+static void check_exploration_batches(ps2_live_world_t *world) {
+  ps2_object_player_t *player = &world->players[world->active_player];
+  for (int i = 0; i < 1000; ++i) {
+    assert(ps2_func_2082B0(&player->explored_tiles, 0, 0) == 1);
+    assert(ps2_func_2082B0(&player->allied_explored_tiles, 0, 0) == 1);
+  }
+  assert(ps2_live_world_tick(world, 50) >= 0);
+  assert(player->explored_tiles.count < 1000);
+  assert(player->allied_explored_tiles.count < 1000);
 }
 
 static int effect_render_clock(void *context, int32_t *timestamp) {
@@ -4541,7 +4614,7 @@ static void check_economy_save(ps2_live_world_t *w, ps2_campaign_session_t *sess
   *wood = -0.0f;
   assert(ps2_live_economy_save(w, &saved, &size) == 0);
   assert(size == baseline_size && size == 24 + w->registry.player_count * 1024 + 4);
-  assert(memcmp(saved, "A2ER", 4) == 0 && saved[4] == 1 && saved[8] == 9);
+  assert(memcmp(saved, "A2ER", 4) == 0 && saved[4] == 1 && saved[8] == (uint8_t)w->registry.player_count);
   assert(memcmp(saved + 24 + 1024, food, sizeof *food) == 0);
   file = tmpfile();
   assert(file != NULL && fwrite(saved, 1, size, file) == size);
@@ -5652,6 +5725,32 @@ static void check_game_status(ps2_live_world_t *w, ps2_campaign_session_t *sessi
     assert(ps2_func_27B700(&events, 1, 0, 0, 0) == 1);
   }
 
+  /* 301A90 effect 13: scenarios award several allies in one trigger, and also
+   * slots that have no player. Later awards must not undo earlier ones. */
+  {
+    ps2_scn_triggers_t saved = session->world->triggers;
+    ps2_scn_effect_t awards[3] = {{.type = 13}, {.type = 13}, {.type = 13}};
+    ps2_scn_trigger_t victory = {.enabled = 1, .effect_count = 3, .effects = awards};
+    assert(n >= 3 && n < PS2_SCN_MAX_PLAYERS);
+    awards[0].param[7] = active;
+    awards[1].param[7] = active == 1 ? 2 : 1;
+    awards[2].param[7] = n;
+    session->world->triggers = (ps2_scn_triggers_t){.count = 1, .triggers = &victory};
+    assert(ps2_triggers_init(w) == 0 && ps2_triggers_tick(w, 250) >= 0);
+    ps2_live_world_update_status(w, 0);
+    assert(w->outcome == 1 && w->players[active].fBA6 == 1 &&
+           w->players[awards[1].param[7]].fBA6 == 1);
+    for (p = 1; p < n; ++p)
+      if (p != active && p != awards[1].param[7])
+        assert(w->players[p].fBA6 == 2);
+    session->world->triggers = saved;
+    assert(ps2_triggers_init(w) == 0);
+    for (p = 0; p < PS2_SCN_MAX_PLAYERS; ++p)
+      w->players[p].fBA6 = 0;
+    w->game_over = 0;
+    w->outcome = 0;
+  }
+
   /* 204AF0: allied-victory partners win with the declarer. */
   for (p = 1; p < n; ++p)
     if (p != active && w->players[p].resources != NULL) {
@@ -5719,6 +5818,236 @@ static void check_game_status(ps2_live_world_t *w, ps2_campaign_session_t *sessi
   assert(w->players[active].fBA6 == 2 && w->outcome == -1);
 }
 
+/* Missions with a single player have nobody to defeat: only their triggers may
+ * end them, not a conquest over slots that have no player. */
+static void check_single_player_missions(ps2_campaign_record_t *wallace,
+                                         const ps2_los_tables_t *los,
+                                         const char *elf_path) {
+  for (int index = 1; index <= 2; ++index) {
+    char msg[128];
+    ps2_campaign_session_t *session =
+        ps2_campaign_session_load(wallace, index, los, msg, sizeof msg);
+    ps2_live_world_t *w;
+    assert(session != NULL && session->world->player_count == 2);
+    w = ps2_live_world_create_consuming(session, elf_path);
+    assert(w != NULL && w->registry.player_count == 2);
+    for (int i = 0; i < 300; ++i)
+      assert(ps2_live_world_tick(w, 100) >= 0);
+    assert(w->outcome == 0 && !w->game_over && w->players[1].fBA6 == 0);
+    ps2_live_world_release(w);
+    ps2_campaign_session_release(session);
+  }
+}
+
+static void run_ticks(ps2_live_world_t *w, int count) {
+  for (int i = 0; i < count; ++i)
+    assert(ps2_live_world_tick(w, 100) >= 0);
+}
+
+/* Walks a scout across the gate from south to north. Returns 1 when it used
+ * the gate itself, 0 when it arrived by another way or stayed outside. */
+static int cross_gate(ps2_live_world_t *w, const ps2_object_t *gate) {
+  float x = gate->x, y = gate->y;
+  int through = 0;
+  ps2_object_t *scout =
+      ps2_live_world_spawn_unit(w, w->active_player, 83, x, y - 3.0f, 0.0f, 2);
+  assert(scout != NULL);
+  ps2_live_world_select(w, scout, 0);
+  (void)ps2_live_world_order(w, NULL, x, y + 3.0f);
+  for (int i = 0; i < 1500 && scout->y < y + 2.0f; ++i) {
+    /* The battle at the gate would make a villager run from it. */
+    for (int k = 0; k < w->registry.capacity; ++k) {
+      ps2_object_t *o = w->registry.objects[k];
+      if (o != NULL && o->master != NULL && o->master->type == 70 && o->state == 2 &&
+          w->diplomacy[w->active_player][o->owner->number] == 3 &&
+          hypotf(o->x - x, o->y - y) < 16.0f) {
+        o->hitpoints = 0.0f;
+        o->state = 3;
+      }
+    }
+    assert(ps2_live_world_tick(w, 50) >= 0);
+    through |= fabsf(scout->x - x) < 1.5f && fabsf(scout->y - y) < 0.4f;
+  }
+  scout->vtable->move(scout, &w->derived_motion_view, x + 20.0f, y - 12.0f,
+                      0.0f, &(float){0.0f});
+  return through;
+}
+
+/* Barbarossa 4 has the player's own gate in a wall and four Gaia transports
+ * whose twenty passengers join the player with the ship. */
+static void check_gate_and_gaia_ships(const char *data_path,
+                                      ps2_campaign_record_t *barbarossa,
+                                      const ps2_los_tables_t *los,
+                                      const char *elf_path) {
+  char msg[128];
+  ps2_campaign_session_t *session =
+      ps2_campaign_session_load(barbarossa, 3, los, msg, sizeof msg);
+  ps2_live_world_t *w;
+  ps2_object_t *gate = NULL, *ship = NULL, *cargo, *tower = NULL, *foe = NULL;
+  int inside = 0, enemy = 0, aimed = 0, arrows = 0;
+  assert(session != NULL);
+  w = ps2_live_world_create_consuming(session, elf_path);
+  assert(w != NULL);
+  for (int i = 0; i < w->registry.capacity; ++i) {
+    ps2_object_t *o = w->registry.objects[i];
+    if (o == NULL || o->master == NULL)
+      continue;
+    if (o->owner->number == w->active_player && o->master->type == 80 &&
+        o->master->unit_class == 0x27 && gate == NULL &&
+        ps2_func_1DBE50(o) == o && fabsf(o->x - 24.0f) < 1.0f &&
+        fabsf(o->y - 92.5f) < 1.0f)
+      gate = o;
+    if (o->f1C != NULL && o->f1C->master->unit_class == 20) {
+      assert(o->owner->number == 0 && o->tile == NULL);
+      ship = o->f1C;
+      ++inside;
+    }
+  }
+  assert(gate != NULL && ship != NULL && inside == 20 &&
+         ps2_func_268530(ship) == 5 && ps2_func_26AD20(ship, 0x80));
+  for (int p = 2; p < PS2_SCN_MAX_PLAYERS; ++p)
+    if ((size_t)p < w->registry.player_count) {
+      assert(w->players[p].resource_f00 == 1);
+      if (enemy == 0 && w->diplomacy[w->active_player][p] == 3)
+        enemy = p;
+    }
+  assert(w->players[0].resource_f00 == 0 && w->players[1].resource_f00 == 0);
+
+  /* The gate opens for its owner, and not once it is locked. */
+  run_ticks(w, 60);
+  assert(cross_gate(w, gate) == 1);
+  run_ticks(w, 50);
+  assert(ps2_live_world_toggle_gate(w, gate) == 2);
+  assert(cross_gate(w, gate) == 0);
+
+  /* Seeing a Gaia ship makes it the player's; so do its troops ashore. */
+  cargo = ps2_func_268590(ship, 0);
+  assert(ps2_live_world_spawn_unit(w, 1, 83, 43.5f, 126.5f, 0.0f, 2) != NULL);
+  run_ticks(w, 5);
+  assert(ship->owner->number == 1 && !ps2_func_26AD20(ship, 0x80) &&
+         ship->master == w->players[1].master[545] && cargo->f1C == ship);
+
+  /* Passengers are not on the map: nothing draws or picks them. */
+  {
+    static uint16_t with[640 * 448], without[640 * 448];
+    float x = ship->x, y = ship->y;
+    assert(ps2_live_world_pick(w, x, y, 1.0f) != ps2_func_268590(ship, 0));
+    assert(dc_live_play_render_host(w, data_path, x, y, with, 640, 448, 640) == 0);
+    for (ps2_object_t *o = ship->f20; o != NULL; o = o->f20)
+      o->x += 60.0f;
+    assert(dc_live_play_render_host(w, data_path, x, y, without, 640, 448, 640) == 0);
+    for (ps2_object_t *o = ship->f20; o != NULL; o = o->f20)
+      o->x -= 60.0f;
+    assert(memcmp(with, without, sizeof with) == 0);
+  }
+
+  ps2_live_world_select(w, ship, 0);
+  assert(ps2_live_world_unload_selected(w, 40.5f, 129.5f) == 1);
+  run_ticks(w, 200);
+  assert(ps2_func_268530(ship) == 0 && cargo->f1C == NULL &&
+         cargo->state == 2 && cargo->owner->number == 1);
+
+  /* A tower shoots without orders. */
+  for (int y = 70; y < 160 && tower == NULL && enemy != 0; y += 3)
+    for (int x = 10; x < 60 && tower == NULL; x += 3)
+      if (ps2_live_world_site_clear(w, 79, x + 0.5f, y + 0.5f) == 1 &&
+          ps2_live_world_site_clear(w, 70, x + 4.5f, y + 0.5f) == 1) {
+        tower = ps2_live_world_spawn_unit(w, 1, 79, x + 0.5f, y + 0.5f, 0.0f, 2);
+        foe = ps2_live_world_spawn_unit(w, enemy, 38, x + 4.5f, y + 0.5f, 0.0f, 2);
+      }
+  assert(tower != NULL && foe != NULL);
+  for (int i = 0; i < 100; ++i) {
+    const ps2_action_state_t *action = ps2_func_139860(tower->fCC);
+    run_ticks(w, 1);
+    aimed |= action != NULL && action->kind == 9 && action->target != NULL &&
+             w->diplomacy[1][action->target->owner->number] == 3;
+    for (int k = 0; k < w->registry.capacity; ++k) {
+      ps2_object_t *o = w->registry.objects[k];
+      if (arrows == 0 && o != NULL && o->master != NULL &&
+          o->master->type == 60 && o->owner == tower->owner) {
+        /* Arrow bitmaps have no frames for one of their directions. */
+        static uint16_t frame[640 * 448];
+        uint8_t heading = o->heading;
+        for (int h = 0; h < 32; ++h) {
+          o->heading = (uint8_t)h;
+          assert(dc_live_play_render_host(w, data_path, o->x, o->y, frame, 640,
+                                          448, 640) == 0);
+        }
+        o->heading = heading;
+      }
+      arrows += o != NULL && o->master != NULL && o->master->type == 60 &&
+                o->owner == tower->owner;
+    }
+  }
+  assert(aimed && arrows > 0);
+  ps2_live_world_release(w);
+  ps2_campaign_session_release(session);
+  puts("gates, Gaia ships with troops, computer kind and tower fire OK");
+}
+
+/* Player 3 of Genghis 2 attacks on (event-detected trigger 1), which only the
+ * scenario's effect 10 raises. Without it Kushluk walked to the player's town
+ * and died there, and an idle player won after a minute and a half. */
+static void check_ai_script_events(ps2_campaign_record_t *genghis,
+                                   const ps2_los_tables_t *los,
+                                   const char *elf_path) {
+  char msg[128];
+  ps2_campaign_session_t *session =
+      ps2_campaign_session_load(genghis, 1, los, msg, sizeof msg);
+  ps2_live_world_t *w;
+  ps2_scn_triggers_t original;
+  ps2_scn_effect_t effect = {.type = 10};
+  ps2_scn_condition_t condition = {.type = 12};
+  ps2_scn_trigger_t trigger = {.enabled = 1, .condition_count = 1,
+                               .conditions = &condition, .effect_count = 1,
+                               .effects = &effect};
+  float x, y;
+  ps2_object_t *kushluk;
+  assert(session != NULL && session->world->player_count == 5);
+  w = ps2_live_world_create_consuming(session, elf_path);
+  assert(w != NULL && w->ai_players[3] != NULL && w->ai_events[1] == 0);
+  kushluk = ps2_live_world_find_scn_id(w, 2496);
+  assert(kushluk != NULL && kushluk->owner->number == 3);
+  x = kushluk->x;
+  y = kushluk->y;
+  for (int i = 0; i < 1000; ++i)
+    assert(ps2_live_world_tick(w, 100) >= 0);
+  assert(w->outcome == 0 && w->ai_events[1] == 0 &&
+         ps2_live_world_find_scn_id(w, 2496) == kushluk &&
+         fabsf(kushluk->x - x) < 1.0f && fabsf(kushluk->y - y) < 1.0f);
+
+  /* Condition 12 waits for a script's set-signal; effect 10 then reaches the
+   * scripts, but naming the human player does nothing (2E1700). */
+  original = session->world->triggers;
+  for (int i = 0; i < PS2_SCN_COND_PARAMS; ++i) condition.param[i] = -1;
+  for (int i = 0; i < PS2_SCN_EFFECT_PARAMS; ++i) effect.param[i] = -1;
+  condition.param[15] = 11;
+  effect.param[0] = 1;
+  effect.param[7] = 1;
+  session->world->triggers = (ps2_scn_triggers_t){
+      .count = 1, .triggers = &trigger};
+  ps2_triggers_release(w);
+  assert(ps2_triggers_init(w) == 0);
+  for (int i = 0; i < 20; ++i)
+    assert(ps2_live_world_tick(w, 100) >= 0);
+  assert(w->trig_enabled[0] == PS2_TRIGGER_ACTIVE && w->ai_events[1] == 0);
+  w->ai_signals[11] = 1;
+  for (int i = 0; i < 20; ++i)
+    assert(ps2_live_world_tick(w, 100) >= 0);
+  assert(w->trig_enabled[0] == PS2_TRIGGER_COMPLETED && w->ai_events[1] == 0);
+  ps2_triggers_release(w);
+  assert(ps2_triggers_init(w) == 0);
+  effect.param[7] = 3;
+  for (int i = 0; i < 250; ++i) /* the groups gather before they leave */
+    assert(ps2_live_world_tick(w, 100) >= 0);
+  assert(w->trig_enabled[0] == PS2_TRIGGER_COMPLETED && w->ai_events[1] == 1 &&
+         (fabsf(kushluk->x - x) > 1.0f || fabsf(kushluk->y - y) > 1.0f));
+  ps2_triggers_release(w);
+  session->world->triggers = original;
+  ps2_live_world_release(w);
+  ps2_campaign_session_release(session);
+}
+
 static void verify_scenario(const char *label, const char *data_path,
                             const char *elf_path, ps2_campaign_record_t *rec,
                             const ps2_los_tables_t *los, int test_combat) {
@@ -5750,10 +6079,13 @@ static void verify_scenario(const char *label, const char *data_path,
   assert(template_tiles != NULL);
   memcpy(template_tiles, session->world->map.tiles, template_bytes);
 
+  /* The scenes below train and build what the mission itself forbids. */
+  session->rules = PS2_RULES_MISSIONS - 1;
   w = ps2_live_world_create(session, elf_path);
   assert(w != NULL);
   check_native_civ_research_fixture(w);
-  check_native_master_isolation(w);
+  /* Wallace 1 has one player per civilization; Joan 1 repeats some. */
+  assert(check_native_master_isolation(w) == test_combat);
   assert(w->map_copy.tiles != session->world->map.tiles);
   assert(memcmp(template_tiles, session->world->map.tiles, template_bytes) == 0);
   {
@@ -5781,6 +6113,7 @@ static void verify_scenario(const char *label, const char *data_path,
   check_clock_save(w, session);
   check_ui_save(w, session);
   check_visibility_retention(w);
+  check_exploration_batches(w);
   check_terrain_coverage(w, data_path);
   check_effect_render(w, data_path);
   check_sprite_render(w, data_path);
@@ -5901,6 +6234,8 @@ static void verify_scenario(const char *label, const char *data_path,
       ps2_object_master_t selection_master = *saved_master;
       float saved_hp = tc->hitpoints, saved_z = tc->z;
       assert(selected_fb != NULL && resized_fb != NULL);
+      const char instruction = w->instruction_text[0];
+      w->instruction_text[0] = '\0'; /* it would be over the building */
       selection_master.f94 = 2.0f;
       selection_master.f98 = 1.0f;
       selection_master.f9C = 3.0f;
@@ -5929,6 +6264,7 @@ static void verify_scenario(const char *label, const char *data_path,
       tc->master = saved_master;
       tc->hitpoints = saved_hp;
       tc->z = saved_z;
+      w->instruction_text[0] = instruction;
       free(selected_fb);
       free(resized_fb);
     }
@@ -6138,7 +6474,7 @@ static void verify_scenario(const char *label, const char *data_path,
     assert(found_site && vil != NULL);
     assert(ps2_live_world_population(w, 1) > 0);
     assert(ps2_live_world_select(w, vil, 0) == 1);
-    ps2_object_master_t *house_master = &w->player_master_tables[1]->entries[70];
+    ps2_object_master_t *house_master = ps2_object_master_table_entry(w->player_master_tables[1], 70);
     assert(w->players[1].master[70] == house_master &&
            house_master->f42 != 0 && house_master->f43 == 0);
     ncmds = ps2_live_world_list_commands(w, cmds, 6);
@@ -6439,7 +6775,39 @@ static void verify_scenario(const char *label, const char *data_path,
     assert(ps2_live_world_order(w, NULL, rally_x, rally_y) == 1);
     assert(rally_tc->f15B && rally_tc->f168 == -1 && rally_tc->f16A == -1 &&
            rally_tc->f15C == rally_x && rally_tc->f160 == rally_y);
-    assert(ps2_live_world_order(w, rally_tc, rally_tc->x, rally_tc->y) == 0);
+    /* Rallying on itself keeps new units inside until they are let out. */
+    assert(ps2_live_world_order(w, rally_tc, rally_tc->x, rally_tc->y) == 1);
+    assert(rally_tc->f168 == rally_tc->id && ps2_func_268530(rally_tc) == 0);
+    w->players[1].resources[0] += 50.0f;
+    assert(ps2_live_world_train_unit(w, rally_tc, 83) == 1);
+    for (int t = 0; t < 1200 && ps2_func_268530(rally_tc) == 0; ++t)
+      assert(ps2_live_world_tick(w, 50) >= 0);
+    assert(ps2_func_268530(rally_tc) == 1);
+    {
+      ps2_object_t *inside = ps2_func_268590(rally_tc, 0);
+      ps2_live_cmd_t orders[40];
+      int n = ps2_live_world_list_commands(w, orders, 40);
+      /* a woman or a man */
+      assert(inside != NULL && (inside->master->id == 83 || inside->master->id == 293) &&
+             inside->f1C == rally_tc);
+      assert(n > 2 && orders[n - 3].kind == PS2_LIVE_CMD_UNLOAD &&
+             orders[n - 3].icon == 2 && orders[n - 2].kind == PS2_LIVE_CMD_BELL &&
+             orders[n - 2].icon == 0x31 && orders[n - 1].kind == PS2_LIVE_CMD_KILL);
+      assert(ps2_live_world_unload_selected(w, -1.0f, -1.0f) == 1 &&
+             ps2_func_268530(rally_tc) == 0 && inside->f1C == NULL &&
+             inside->state == 2);
+      /* Back in with the Garrison order, and out again. */
+      assert(ps2_live_world_select(w, inside, 0) == 1);
+      n = ps2_live_world_list_commands(w, orders, 40);
+      assert(n > 0 && orders[n - 1].kind == PS2_LIVE_CMD_GARRISON);
+      assert(ps2_live_world_garrison(w, rally_tc) == 1);
+      for (int t = 0; t < 600 && ps2_func_268530(rally_tc) == 0; ++t)
+        assert(ps2_live_world_tick(w, 50) >= 0);
+      assert(ps2_func_268530(rally_tc) == 1);
+      assert(ps2_live_world_unload(w, rally_tc, -1.0f, -1.0f) == 1);
+      assert(ps2_live_world_select(w, rally_tc, 0) == 1);
+    }
+    assert(ps2_live_world_order(w, NULL, rally_x, rally_y) == 1);
     assert(rally_tc->f168 == -1 && rally_tc->f15C == rally_x);
     assert(ps2_live_world_select(w, house, 0) == 1);
     assert(ps2_live_world_order(w, NULL, rally_x, rally_y) == 0);
@@ -6489,6 +6857,428 @@ static void verify_scenario(const char *label, const char *data_path,
          ++t)
       assert(ps2_live_world_tick(w, 50) >= 0);
     assert(rally_berries->carried_amount < initial_supply);
+    {
+      /* Town bell: into the nearest place with room, and back to the berries. */
+      ps2_object_t *workers[8];
+      int count = 0, audible, inside = 0;
+      ps2_live_cmd_t orders[40];
+      for (int i = 0; i < w->players[1].objects.count && count < 8; ++i) {
+        ps2_object_t *o = w->players[1].objects.items[i];
+        ps2_action_state_t *a = o != NULL && o->fCC != NULL ? ps2_func_139860(o->fCC) : NULL;
+        if (o != NULL && o->master != NULL && o->master->unit_class == 4 && o->state == 2 &&
+            o->f1C == NULL && a != NULL && a->target == rally_berries)
+          workers[count++] = o;
+      }
+      assert(count > 0);
+      assert(ps2_live_world_select(w, rally_tc, 0) == 1);
+      assert(ps2_live_world_ring_bell(w, &audible) == 2 && ps2_live_world_bell_rung(rally_tc));
+      assert(orders[ps2_live_world_list_commands(w, orders, 40) - 2].icon == 0x3D);
+      for (int i = 0; i < count; ++i)
+        assert(workers[i]->f10E == rally_berries->id && ps2_func_26AD20(workers[i], 0x400) > 0);
+      for (int t = 0; t < 600 && inside < count; ++t) {
+        assert(ps2_live_world_tick(w, 50) >= 0);
+        inside = 0;
+        for (int i = 0; i < count; ++i)
+          inside += workers[i]->f1C != NULL;
+      }
+      assert(inside == count);
+      float before_bell = rally_berries->carried_amount;
+      assert(ps2_live_world_ring_bell(w, &audible) == 1 && !ps2_live_world_bell_rung(rally_tc));
+      for (int i = 0; i < count; ++i)
+        assert(workers[i]->f1C == NULL && ps2_func_26AD20(workers[i], 0x400) == 0);
+      for (int t = 0; t < 1200 && rally_berries->carried_amount == before_bell; ++t)
+        assert(ps2_live_world_tick(w, 50) >= 0);
+      assert(rally_berries->carried_amount < before_bell);
+      /* Another order while going to shelter: the bell no longer matters. */
+      assert(ps2_live_world_ring_bell(w, &audible) == 2);
+      assert(ps2_live_world_select(w, workers[0], 0) == 1);
+      assert(ps2_live_world_order(w, NULL, workers[0]->x + 1.0f, workers[0]->y) == 1);
+      assert(ps2_func_26AD20(workers[0], 0x400) == 0);
+      assert(ps2_live_world_select(w, rally_tc, 0) == 1);
+      assert(ps2_live_world_ring_bell(w, &audible) == 1);
+      assert(ps2_live_world_order(w, rally_berries, rally_berries->x, rally_berries->y) == 1);
+    }
+    {
+      /* Patrol: there and back more than once; a later order ends it. */
+      ps2_object_t *guard = NULL;
+      ps2_live_cmd_t orders[40];
+      ps2_live_patrol_t route;
+      float home, away, target;
+      int turns = 0, n;
+      for (int r = 1; r <= 12 && guard == NULL; ++r)
+        for (int dy = -r; dy <= r && guard == NULL; ++dy)
+          for (int dx = -r; dx <= r && guard == NULL; ++dx) {
+            int clear = abs(dx) == r || abs(dy) == r;
+            for (int k = 0; k <= 5 && clear; ++k)
+              clear = ps2_live_world_site_clear(w, 70, rally_x + dx - k, rally_y + dy) == 1;
+            if (clear)
+              guard = ps2_live_world_spawn_unit(w, 1, 74, rally_x + dx, rally_y + dy, 0.0f, 2);
+          }
+      assert(guard != NULL);
+      home = guard->x;
+      away = home - 4.0f;
+      assert(ps2_live_world_select(w, guard, 0) == 1);
+      n = ps2_live_world_list_commands(w, orders, 40);
+      {
+        static const int kinds[] = {PS2_LIVE_CMD_GARRISON, PS2_LIVE_CMD_PATROL,
+                                    PS2_LIVE_CMD_STANCE, PS2_LIVE_CMD_STANCE,
+                                    PS2_LIVE_CMD_STANCE, PS2_LIVE_CMD_STANCE,
+                                    PS2_LIVE_CMD_GUARD, PS2_LIVE_CMD_FOLLOW,
+                                    PS2_LIVE_CMD_KILL};
+        assert(n == 9 && orders[1].icon == 6);
+        for (int i = 0; i < n; ++i)
+          assert(orders[i].kind == kinds[i]);
+        for (int i = 0; i < 4; ++i)
+          assert(orders[2 + i].master_id == i);
+      }
+      assert(ps2_live_world_patrol_selected(w, guard->x + 0.5f, guard->y) == 0);
+      assert(ps2_live_world_patrol_selected(w, away, guard->y) == 1);
+      target = away;
+      for (int t = 0; t < 2400 && turns < 5; ++t) {
+        assert(ps2_live_world_tick(w, 50) >= 0);
+        if (fabsf(guard->x - target) < 0.8f) {
+          target = target == away ? home : away;
+          ++turns;
+        }
+      }
+      assert(turns == 5);
+      assert(ps2_live_world_patrol_route(w, guard, &route) == 1 && route.count == 2 &&
+             route.walking && route.flags & 2u);
+      /* It leaves the route to fight and goes back to it afterwards. */
+      {
+        ps2_object_t *enemy = NULL;
+        ps2_object_player_t *foe = &w->players[2];
+        int8_t mine = w->players[1].relations[2], his = foe->relations[1];
+        int fought = 0;
+        w->players[1].relations[2] = foe->relations[1] = 3;
+        w->diplomacy[1][2] = w->diplomacy[2][1] = 3;
+        for (int dy = -3; dy <= 3 && enemy == NULL; ++dy)
+          if (ps2_live_world_site_clear(w, 70, home - 2.0f, guard->y + dy) == 1)
+            enemy = ps2_live_world_spawn_unit(w, 2, 83, home - 2.0f, guard->y + dy, 0.0f, 2);
+        assert(enemy != NULL);
+        int32_t enemy_id = enemy->id;
+        for (int t = 0; t < 1200; ++t) {
+          assert(ps2_live_world_tick(w, 50) >= 0);
+          ps2_action_state_t *a = ps2_func_139860(guard->fCC);
+          fought |= a != NULL && a->kind == 9;
+          enemy = ps2_func_332E60(&w->registry, enemy_id);
+          if (enemy == NULL || enemy->state > 2)
+            break;
+        }
+        assert(fought);
+        turns = 0;
+        for (int t = 0; t < 2400 && turns < 3; ++t) {
+          assert(ps2_live_world_tick(w, 50) >= 0);
+          if (fabsf(guard->x - target) < 0.8f) {
+            target = target == away ? home : away;
+            ++turns;
+          }
+        }
+        assert(turns == 3);
+        w->players[1].relations[2] = mine;
+        foe->relations[1] = his;
+      }
+      assert(ps2_live_world_order(w, NULL, home, guard->y) == 1);
+      assert(ps2_live_world_patrol_route(w, guard, &route) == 0);
+      /* Stop, stances, guard, follow and kill. */
+      {
+        ps2_behavior_state_t *mind = ((ps2_behavior_slot_t *)guard->fC8)->state;
+        ps2_object_player_t *foe = &w->players[2];
+        int8_t mine = w->players[1].relations[2], his = foe->relations[1];
+        dc_live_commands_t view = {0};
+        ps2_live_cmd_t page[DC_LIVE_COMMAND_PAGE_SIZE];
+        ps2_object_t *enemy, *kept = NULL;
+        int32_t enemy_id, kept_id;
+        float far, ey = guard->y;
+        int16_t preview = -1;
+        for (int t = 0; t < 400 && guard->fCC->head != NULL; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        n = ps2_live_world_list_commands(w, orders, 40);
+        assert(orders[n - 1].kind == PS2_LIVE_CMD_KILL); /* nothing to stop */
+        assert(ps2_live_world_order(w, NULL, away, guard->y) == 1);
+        for (int t = 0; t < 20; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        n = ps2_live_world_list_commands(w, orders, 40);
+        assert(orders[n - 1].kind == PS2_LIVE_CMD_STOP && orders[n - 1].icon == 3);
+        assert(ps2_live_world_stop_selected(w) == 1);
+        assert(guard->fCC->head == NULL);
+        far = guard->x;
+        for (int t = 0; t < 40; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        assert(fabsf(guard->x - far) < 0.2f && guard->x > away + 0.5f);
+
+        /* No attack and stand ground do not go after an enemy in sight,
+         * defensive and aggressive do; defensive comes back. */
+        w->players[1].relations[2] = foe->relations[1] = 3;
+        w->diplomacy[1][2] = w->diplomacy[2][1] = 3;
+        assert(ps2_live_world_order(w, NULL, home, ey) == 1);
+        for (int t = 0; t < 400 && guard->fCC->head != NULL; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        if (w->ai_players[2] != NULL) /* a lone villager always goes exploring */
+          ps2_ai_units_release(w->ai_players[2]);
+        enemy = ps2_live_world_spawn_unit(w, 2, 83, home - 3.0f, ey, 0.0f, 2);
+        assert(enemy != NULL);
+        enemy_id = enemy->id;
+        for (int stance = 3; stance >= 2; --stance) {
+          assert(ps2_live_world_stance_selected(w, stance) == 1 && mind->f2E == stance);
+          ps2_live_world_list_commands(w, orders, 40);
+          assert(orders[2 + stance].icon == (stance == 3 ? 0x36 : 0x33));
+          far = guard->x;
+          for (int t = 0; t < 60; ++t)
+            assert(ps2_live_world_tick(w, 50) >= 0);
+          assert(fabsf(guard->x - far) < 0.7f && guard->x > home - 1.0f);
+        }
+        assert(ps2_live_world_stance_selected(w, 1) == 1);
+        enemy->hitpoints = 1000.0f;
+        for (int t = 0; t < 200 && enemy->hitpoints >= 1000.0f; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        assert(enemy->hitpoints < 1000.0f && mind->f44[0] == -1);
+        enemy = ps2_func_332E60(&w->registry, enemy_id);
+        assert(enemy != NULL && ps2_func_2742C0(enemy) == 1);
+        for (int t = 0; t < 300; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        assert(fabsf(guard->x - mind->f154) <= 1.1f && fabsf(guard->x - home) <= 1.6f);
+        w->players[1].relations[2] = mine;
+        foe->relations[1] = his;
+        w->diplomacy[1][2] = w->diplomacy[2][1] = mine == 3 ? 3 : w->diplomacy[1][2];
+
+        /* It goes after whom it guards, and stops when told to. */
+        kept = ps2_live_world_spawn_unit(w, 1, 83, away, ey, 0.0f, 2);
+        assert(kept != NULL);
+        kept_id = kept->id;
+        assert(ps2_live_world_guard_selected(w, guard) == 0);
+        assert(ps2_live_world_guard_selected(w, kept) == 1);
+        assert(mind->f44[0] == 0x2BD && mind->f44[5] == kept_id);
+        for (int t = 0; t < 200; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        assert(fabsf(guard->x - kept->x) < 4.2f && mind->f44[0] == 0x2BD);
+        assert(ps2_live_world_stop_selected(w) == 1 && mind->f44[0] == -1);
+        assert(ps2_live_world_follow_selected(w, kept) == 1 && mind->f44[0] == 0x2C8);
+        assert(ps2_live_world_guard_selected(w, kept) == 1);
+
+        /* Kill asks first; the order to guard ends with the unit. */
+        view.page = 1;
+        n = dc_live_commands_list(w, &view, page);
+        n = dc_live_commands_activate(w, &view, DC_LIVE_COMMAND_NEXT, &preview);
+        assert(n == 1);
+        n = dc_live_commands_list(w, &view, page);
+        assert(n >= 3 && page[2].kind == PS2_LIVE_CMD_KILL);
+        assert(dc_live_commands_activate(w, &view, 2, &preview) == 1);
+        assert(dc_live_commands_list(w, &view, page) == 2 && view.cursor == 1 &&
+               page[0].kind == PS2_LIVE_CMD_KILL_YES && page[1].kind == PS2_LIVE_CMD_KILL_NO);
+        assert(dc_live_commands_activate(w, &view, 1, &preview) == 1);
+        assert(guard->state == 2 && dc_live_commands_list(w, &view, page) > 2);
+        assert(ps2_live_world_select(w, kept, 0) == 1);
+        assert(ps2_live_world_kill_selected(w) == 1);
+        for (int t = 0; t < 4; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        kept = ps2_func_332E60(&w->registry, kept_id);
+        assert(kept == NULL || kept->state > 2);
+        assert(mind->f44[0] == -1 && mind->f44[5] == -1);
+        assert(ps2_live_world_select(w, guard, 0) == 1);
+        assert(ps2_live_world_stance_selected(w, 0) == 1);
+      }
+      /* The market: a fee both ways, dearer when bought and cheaper when sold. */
+      {
+        ps2_object_player_t *me = &w->players[1];
+        float *r = me->resources, kept[4], fee = r[78];
+        ps2_object_t *market = NULL;
+        dc_live_commands_t view = {0};
+        ps2_live_cmd_t page[DC_LIVE_COMMAND_PAGE_SIZE];
+        int16_t preview = -1;
+        memcpy(kept, r, sizeof kept);
+        assert(fabsf(fee - 0.3f) < 0.001f);
+        r[0] = r[1] = r[2] = 150.0f;
+        r[3] = 200.0f;
+        assert(ps2_live_world_market_price(w, 1, 1, 0) == 70 &&
+               ps2_live_world_market_price(w, 1, 0, 1) == 130 &&
+               ps2_live_world_market_price(w, 1, 2, 1) == 169);
+        assert(ps2_live_world_market_trade(w, 1, 1, 0) == 1 && r[1] == 50.0f && r[3] == 270.0f);
+        assert(ps2_live_world_market_trade(w, 1, 1, 0) == 0);
+        assert(ps2_live_world_market_price(w, 1, 1, 0) == 68);
+        assert(ps2_live_world_market_trade(w, 1, 0, 1) == 1 && r[0] == 250.0f && r[3] == 140.0f);
+        assert(ps2_live_world_market_price(w, 1, 0, 1) == 134);
+        assert(ps2_live_world_market_trade(w, 1, 2, 1) == 0 && r[2] == 150.0f);
+        for (int d = 4; d < 20 && market == NULL; ++d)
+          for (int side = -d; side <= d && market == NULL; ++side)
+            if (ps2_live_world_site_clear(w, 84, rally_x + d, rally_y + side) == 1)
+              market = ps2_live_world_spawn_unit(w, 1, 84, rally_x + d, rally_y + side, 0.0f, 2);
+        assert(market != NULL && ps2_live_world_select(w, market, 0) == 1);
+        n = ps2_live_world_list_commands(w, orders, 40);
+        assert(n >= 7 && orders[n - 1].kind == PS2_LIVE_CMD_KILL);
+        for (int i = 0; i < 6; ++i)
+          assert(orders[n - 7 + i].kind == PS2_LIVE_CMD_MARKET &&
+                 orders[n - 7 + i].gold > 0 && orders[n - 7 + i].label[0] != '\0');
+        assert(orders[n - 7].master_id == 1 && orders[n - 7].gold == 68 &&
+               orders[n - 3].master_id == 4 && orders[n - 3].gold == 134 &&
+               strstr(orders[n - 7].label, "68") != NULL);
+        view.page = 0;
+        do {
+          int count = dc_live_commands_list(w, &view, page), hit = -1;
+          for (int i = 0; i < count; ++i)
+            if (page[i].kind == PS2_LIVE_CMD_MARKET && page[i].master_id == 0)
+              hit = i;
+          if (hit >= 0) { /* sells food, back to its first price */
+            assert(dc_live_commands_activate(w, &view, hit, &preview) == 1);
+            break;
+          }
+        } while (dc_live_commands_activate(w, &view, DC_LIVE_COMMAND_NEXT, &preview) == 1);
+        assert(r[0] == 150.0f && w->market_trades[0] == 0 && w->market_price[0] == 1.0f);
+        assert(ps2_live_world_kill_selected(w) == 1);
+        memcpy(r, kept, sizeof kept);
+        assert(ps2_live_world_select(w, guard, 0) == 1);
+      }
+      /* Stances and tributes, through the panel. */
+      {
+        static const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
+        dc_live_menu_t menu;
+        float *mine = w->players[1].resources, *theirs = w->players[2].resources;
+        float kept_mine[4], kept_theirs[4];
+        const float rate = mine[46];
+        const uint8_t before = w->diplomacy[1][2];
+        const uint8_t allied = w->session->world->player[1].fC58;
+        int row = -1;
+        memcpy(kept_mine, mine, sizeof kept_mine);
+        memcpy(kept_theirs, theirs, sizeof kept_theirs);
+        mine[0] = 1000.0f;
+        mine[1] = 130.0f;
+        dc_live_menu_open(&menu, w, &options);
+        for (int i = 0; i < menu.player_count; ++i)
+          if (menu.players[i] == 2)
+            row = i;
+        assert(row >= 0 && menu.diplomacy.popup == -1 && menu.diplomacy.rate == rate);
+        menu.diplomacy.market = 1;
+        menu.dialog = DC_LIVE_DIALOG_DIPLOMACY;
+        menu.selected = row * 5; /* the list, and Ally in it */
+        assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
+        assert(menu.diplomacy.popup == row);
+        menu.selected = DC_LIVE_DIPLOMACY_LIST + 2;
+        assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
+        assert(menu.diplomacy.popup == -1 && menu.diplomacy.stance[row] == 0 &&
+               menu.selected == row * 5);
+        menu.selected = row * 5 + 2; /* food, twice */
+        (void)dc_live_menu_activate(&menu);
+        (void)dc_live_menu_activate(&menu);
+        menu.selected = row * 5 + 1; /* wood, more than there is */
+        (void)dc_live_menu_activate(&menu);
+        (void)dc_live_menu_activate(&menu);
+        menu.selected = DC_LIVE_DIPLOMACY_ALLIED;
+        (void)dc_live_menu_activate(&menu);
+        {
+          uint16_t *fb = calloc(640u * 448u, sizeof *fb);
+          assert(fb != NULL);
+          assert(dc_live_play_render_menu_host(w, data_path, 0, 0, fb, 640, 448, 640, &menu) == 0);
+          dump_live_frame("diplomacy-tributes", fb);
+          menu.selected = row * 5;
+          (void)dc_live_menu_activate(&menu);
+          assert(dc_live_play_render_menu_host(w, data_path, 0, 0, fb, 640, 448, 640, &menu) == 0);
+          dump_live_frame("diplomacy-stances", fb);
+          dc_live_menu_back(&menu);
+          assert(menu.dialog == DC_LIVE_DIALOG_DIPLOMACY && menu.diplomacy.popup == -1);
+          free(fb);
+        }
+        assert(w->diplomacy[1][2] == before && mine[0] == 1000.0f); /* not yet */
+        menu.selected = DC_LIVE_DIPLOMACY_OK;
+        assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_DIPLOMACY);
+        assert(menu.dialog == DC_LIVE_DIALOG_NONE);
+        assert(dc_live_menu_apply_diplomacy(&menu, w) == 1);
+        assert(w->diplomacy[1][2] == 0 && w->players[1].diplomacy_stances[2] == 2);
+        assert((w->session->world->player[1].fC58 != 0) == !allied);
+        assert(fabsf(mine[0] - (1000.0f - 200.0f * (1.0f + rate))) < 0.01f &&
+               fabsf(theirs[0] - kept_theirs[0] - 200.0f) < 0.01f);
+        assert(fabsf(theirs[1] - kept_theirs[1] -
+                     (rate > 0.3f ? 130.0f / (1.0f + rate) : 100.0f)) < 0.01f || mine[1] < 0.01f);
+        assert(mine[1] >= -0.01f);
+        /* The other way there is a message. */
+        w->diplomacy[2][1] = 3;
+        assert(ps2_live_world_set_stance(w, 2, 1, 1) == 1 && w->diplomacy[2][1] == 1);
+        assert(strstr(w->chat_text, "Neutral") != NULL);
+        assert(ps2_live_world_set_stance(w, 2, 1, 1) == 0);
+        assert(ps2_live_world_tribute(w, 2, 1, 0, 50.0f, 0.0f) == 1);
+        assert(strstr(w->chat_text, "50 food") != NULL);
+        assert(ps2_live_world_set_stance(w, 2, 1, 3) == 1);
+        assert(ps2_live_world_set_stance(w, 1, 2, before) == (before != 0));
+        w->session->world->player[1].fC58 = allied;
+        memcpy(mine, kept_mine, sizeof kept_mine);
+        memcpy(theirs, kept_theirs, sizeof kept_theirs);
+      }
+    }
+    {
+      /* Units whose attack covers an area (2777A0) hurt what they attack. */
+      static const int16_t area_units[] = {36, 280, 422, 548, 550, 558, 588};
+      ps2_object_player_t *foe = &w->players[2];
+      int8_t mine = w->players[1].relations[2], his = foe->relations[1];
+      ps2_object_t *house = NULL;
+      w->players[1].relations[2] = foe->relations[1] = 3;
+      w->diplomacy[1][2] = w->diplomacy[2][1] = 3;
+      float house_x = 0.0f, house_y = 0.0f;
+      for (int r = 2; r <= 14 && house == NULL; ++r)
+        for (int dy = -r; dy <= r && house == NULL; ++dy)
+          for (int dx = -r; dx <= r && house == NULL; ++dx) {
+            int clear = 1;
+            for (int k = 0; k <= 6 && clear; k += 2)
+              clear = ps2_live_world_site_clear(w, 70, rally_x + dx - k, rally_y + dy) == 1;
+            if (clear) {
+              house_x = rally_x + dx;
+              house_y = rally_y + dy;
+              house = ps2_live_world_spawn_unit(w, 2, 70, house_x, house_y, 0.0f, 2);
+            }
+          }
+      assert(house != NULL);
+      int32_t house_id = house->id;
+      for (size_t k = 0; k < sizeof area_units / sizeof *area_units; ++k) {
+        ps2_object_t *unit = ps2_live_world_spawn_unit(w, 1, area_units[k], house_x - 5.0f,
+                                                       house_y, 0.0f, 2);
+        assert(unit != NULL && unit->master->fFC > 0.0f);
+        house = ps2_func_332E60(&w->registry, house_id);
+        assert(house != NULL && house->state == 2);
+        house->hitpoints = (float)house->master->hitpoints;
+        assert(ps2_live_world_select(w, unit, 0) == 1);
+        assert(ps2_live_world_order(w, house, house->x, house->y) == 1);
+        for (int t = 0; t < 1200 && house->hitpoints >= (float)house->master->hitpoints; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+        if (!(house->hitpoints < (float)house->master->hitpoints))
+          printf("unit %d does no damage\n", area_units[k]);
+        assert(house->hitpoints < (float)house->master->hitpoints);
+        assert(unit->vtable->state3(unit) >= 0);
+        for (int t = 0; t < 100; ++t)
+          assert(ps2_live_world_tick(w, 50) >= 0);
+      }
+      house = ps2_func_332E60(&w->registry, house_id);
+      if (house != NULL && house->state == 2)
+        assert(house->vtable->state3(house) >= 0);
+      w->players[1].relations[2] = mine;
+      foe->relations[1] = his;
+    }
+    {
+      /* Attack ground: a mangonel hurts whoever is there without a target. */
+      ps2_object_t *mangonel = NULL, *victim = NULL;
+      ps2_live_cmd_t orders[40];
+      float hitpoints;
+      int n;
+      for (int r = 1; r <= 12 && mangonel == NULL; ++r)
+        for (int dy = -r; dy <= r && mangonel == NULL; ++dy)
+          for (int dx = -r; dx <= r && mangonel == NULL; ++dx)
+            if (ps2_live_world_site_clear(w, 70, rally_x + dx, rally_y + dy) == 1 &&
+                ps2_live_world_site_clear(w, 70, rally_x + dx + 5.0f, rally_y + dy) == 1)
+              mangonel = ps2_live_world_spawn_unit(w, 1, 280, rally_x + dx, rally_y + dy, 0.0f, 2);
+      assert(mangonel != NULL);
+      victim = ps2_live_world_spawn_unit(w, 1, 83, mangonel->x + 5.0f, mangonel->y, 0.0f, 2);
+      assert(victim != NULL);
+      hitpoints = victim->hitpoints;
+      assert(ps2_live_world_select(w, mangonel, 0) == 1);
+      n = ps2_live_world_list_commands(w, orders, 40);
+      /* All the stances, and neither guard nor follow. */
+      assert(n == 6 && orders[0].kind == PS2_LIVE_CMD_ATTACK_GROUND &&
+             orders[0].icon == 0x3C && orders[1].kind == PS2_LIVE_CMD_STANCE &&
+             orders[4].kind == PS2_LIVE_CMD_STANCE && orders[4].master_id == 3 &&
+             orders[5].kind == PS2_LIVE_CMD_KILL);
+      assert(ps2_live_world_attack_ground(w, victim->x, victim->y) == 1);
+      for (int t = 0; t < 1200 && victim->hitpoints == hitpoints; ++t)
+        assert(ps2_live_world_tick(w, 50) >= 0);
+      assert(victim->hitpoints < hitpoints);
+      assert(ps2_live_world_order(w, NULL, mangonel->x + 1.0f, mangonel->y) == 1);
+    }
     int32_t retired_ids[4] = {tc->id, -1, -1, -1};
     assert(tc->vtable->set_state(tc, 7) == 1);
     for (unsigned i = 0; i < 4; ++i)
@@ -6679,12 +7469,293 @@ static void check_edge_scroll(void) {
   assert(dx == 0 && dy == 0);
 }
 
+/* Bytes the process holds, or 0 where the allocator cannot tell. */
+static size_t heap_in_use(void) {
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+  return 0;
+#endif
+#endif
+#if defined(__APPLE__)
+  malloc_statistics_t stats = {0};
+  malloc_zone_statistics(NULL, &stats);
+  return stats.size_in_use;
+#else
+  return 0;
+#endif
+}
+
+static void compare_worlds(const ps2_live_world_t *a, const ps2_live_world_t *b) {
+  assert(a->registry.count == b->registry.count &&
+         a->registry.capacity == b->registry.capacity &&
+         a->spawn_count == b->spawn_count &&
+         a->triggers_fired == b->triggers_fired && a->outcome == b->outcome);
+  for (int i = 0; i < a->registry.capacity; ++i) {
+    const ps2_object_t *x = a->registry.objects[i], *y = b->registry.objects[i];
+    assert((x == NULL) == (y == NULL));
+    if (x != NULL)
+      assert(x->id == y->id && x->master->id == y->master->id &&
+             x->x == y->x && x->y == y->y && x->z == y->z &&
+             x->hitpoints == y->hitpoints && x->state == y->state &&
+             x->owner->number == y->owner->number);
+  }
+  for (int p = 0; p < (int)a->registry.player_count; ++p) {
+    assert(memcmp(a->player_resources[p], b->player_resources[p],
+                  PS2_LIVE_PLAYER_RESOURCE_COUNT * sizeof(float)) == 0);
+    for (int m = 0; m < PS2_OBJECT_MASTER_LIMIT; ++m) {
+      const ps2_object_master_t *x = a->players[p].master[m];
+      const ps2_object_master_t *y = b->players[p].master[m];
+      assert((x == NULL) == (y == NULL));
+      if (x == NULL)
+        continue;
+      assert(x->id == y->id && x->hitpoints == y->hitpoints &&
+             x->speed == y->speed && x->build_time == y->build_time &&
+             x->attack_count == y->attack_count &&
+             x->armor_count == y->armor_count &&
+             (x->attack_count == 0 ||
+              memcmp(x->attacks, y->attacks,
+                     (size_t)x->attack_count * sizeof(*x->attacks)) == 0) &&
+             (x->armor_count == 0 ||
+              memcmp(x->armor, y->armor,
+                     (size_t)x->armor_count * sizeof(*x->armor)) == 0));
+    }
+  }
+  assert(memcmp(a->obs_grid_tiles, b->obs_grid_tiles,
+                a->obs_grid.tile_count * sizeof(*a->obs_grid_tiles)) == 0);
+  assert(memcmp(a->visibility_tiles, b->visibility_tiles,
+                a->visibility_tile_count * sizeof(*a->visibility_tiles)) == 0);
+}
+
+/* A grid built now equals one that followed every obstruction change, so
+ * building it on the first lookup cannot alter a route. */
+static void check_lazy_path_grids(ps2_live_world_t *w) {
+  const ps2_path_cache_view_t *live = ps2_path_cache_view(w->path_cache);
+  ps2_path_cache_owned_t *fresh_cache =
+      ps2_path_cache_create(&w->map_copy, &w->obs_grid, &w->region_view);
+  const ps2_path_cache_view_t *fresh = ps2_path_cache_view(fresh_cache);
+  assert(live != NULL && live->count > 0 && fresh != NULL && fresh->count == 0);
+  for (int i = 0; i < live->count; ++i) {
+    const ps2_path_grid_view_t *old = live->items[i];
+    ps2_path_grid_view_t *built = NULL;
+    assert(ps2_func_1D7BF0(fresh, old->costs, old->cost_count, &built) == 1 &&
+           built != NULL && built != old);
+    for (int l = 0; l < 4; ++l) {
+      const ps2_path_grid_level_t *a = &old->levels[l], *b = &built->levels[l];
+      assert(a->column_count == b->column_count && a->row_count == b->row_count);
+      for (size_t x = 0; x < a->column_count; ++x)
+        for (size_t y = 0; y < a->row_count; ++y)
+          assert(a->columns[x][y * 2] == b->columns[x][y * 2]);
+    }
+  }
+  assert(fresh->count == live->count);
+  ps2_path_cache_release(fresh_cache);
+}
+
+static void check_small_graphic_cache(ps2_live_world_t *w, const char *data_path) {
+  static uint16_t full[640 * 448], limited[640 * 448];
+  int cursor = 0;
+  ps2_object_t *unit = ps2_live_world_next_player_unit(w, &cursor);
+  assert(unit != NULL);
+  assert(dc_live_play_render_host(w, data_path, unit->x, unit->y, full,
+                                  640, 448, 640) == 0);
+  dc_live_play_set_cache_limit_host(64u * 1024u);
+  assert(dc_live_play_render_host(w, data_path, unit->x, unit->y, limited,
+                                  640, 448, 640) == 0);
+  dc_live_play_set_cache_limit_host(0);
+  assert(memcmp(full, limited, sizeof full) == 0);
+}
+
+/* The world that the console plays: it takes the session's map and drops the
+ * definitions it no longer needs, yet must play like the ordinary one. */
+static void check_consuming_world(const char *data_path, const char *elf_path,
+                                  ps2_campaign_record_t *rec,
+                                  const ps2_los_tables_t *los) {
+  char msg[128];
+  size_t in_use[4];
+  ps2_campaign_session_t *plain_session, *session;
+  ps2_live_world_t *plain, *w;
+  plain_session = ps2_campaign_session_load(rec, 0, los, msg, sizeof msg);
+  session = ps2_campaign_session_load(rec, 0, los, msg, sizeof msg);
+  assert(plain_session != NULL && session != NULL);
+  ps2_func_119858(1);
+  plain = ps2_live_world_create(plain_session, elf_path);
+  ps2_func_119858(1);
+  w = ps2_live_world_create_consuming(session, elf_path);
+  assert(plain != NULL && w != NULL && plain_session->world->map.tiles != NULL);
+  compare_worlds(plain, w);
+  ps2_func_119858(1);
+  for (int i = 0; i < 300; ++i)
+    assert(ps2_live_world_tick(plain, 33) >= 0);
+  ps2_func_119858(1);
+  for (int i = 0; i < 300; ++i)
+    assert(ps2_live_world_tick(w, 33) >= 0);
+  compare_worlds(plain, w);
+  check_lazy_path_grids(w);
+  check_small_graphic_cache(w, data_path);
+  ps2_live_world_release(plain);
+  ps2_campaign_session_release(plain_session);
+  ps2_live_world_release(w);
+  ps2_campaign_session_release(session);
+
+  /* Loading, playing and leaving again must return every byte: on the console
+   * a few lost route points per game split the heap until nothing loaded. */
+  for (int round = 0; round < 4; ++round) {
+    int cursor = 0, moved = 0;
+    ps2_object_t *unit;
+    session = ps2_campaign_session_load(rec, 0, los, msg, sizeof msg);
+    assert(session != NULL);
+    w = ps2_live_world_create_consuming(session, elf_path);
+    assert(w != NULL);
+    unit = ps2_live_world_next_player_unit(w, &cursor);
+    assert(unit != NULL);
+    assert(ps2_live_world_select(w, unit, 0) == 1);
+    assert(ps2_live_world_order(w, NULL, unit->x + 3.0f, unit->y + 1.0f) == 1);
+    for (int i = 0; i < 60 && moved == 0; ++i) {
+      assert(ps2_live_world_tick(w, 33) >= 0);
+      for (int n = 0; n < PS2_PATH_NODE_COUNT; ++n)
+        moved += w->path_pools.nodes[n].vectors != NULL;
+    }
+    assert(moved > 0); /* released while units still own routes */
+    ps2_live_world_release(w);
+    ps2_campaign_session_release(session);
+    in_use[round] = heap_in_use();
+  }
+  assert(in_use[3] <= in_use[1]);
+}
+
+/* 2C4A80/14B320: a villager under attack runs and then goes back to work, but
+ * fights a wolf; a unit that cannot fight runs too. */
+static void check_villager_flight(ps2_campaign_record_t *barbarossa,
+                                  const ps2_los_tables_t *los,
+                                  const char *elf_path) {
+  char msg[128];
+  ps2_campaign_session_t *session =
+      ps2_campaign_session_load(barbarossa, 3, los, msg, sizeof msg);
+  ps2_live_world_t *w = ps2_live_world_create_consuming(session, elf_path);
+  ps2_object_t *worker = NULL, *tree = NULL, *foe, *wolf;
+  const ps2_behavior_slot_t *mind;
+  float x = 0.0f, y = 0.0f, far_away = 0.0f, hitpoints;
+  int enemy = 0, queued = 0, i, attacked = 0;
+  assert(w != NULL);
+  for (int p = 2; (size_t)p < w->registry.player_count; ++p)
+    if (enemy == 0 && w->diplomacy[w->active_player][p] == 3)
+      enemy = p;
+  for (int ty = 70; ty < 160 && worker == NULL; ty += 3)
+    for (int tx = 10; tx < 60 && worker == NULL; tx += 3)
+      if (ps2_live_world_site_clear(w, 70, tx + 0.5f, ty + 0.5f) == 1 &&
+          ps2_live_world_site_clear(w, 70, tx + 4.5f, ty + 0.5f) == 1 &&
+          ps2_live_world_site_clear(w, 70, tx + 8.5f, ty + 0.5f) == 1) {
+        x = tx + 4.5f; y = ty + 0.5f;
+        tree = ps2_live_world_spawn_unit(w, 0, 349, x - 1.0f, y, 0.0f, 2);
+        worker = ps2_live_world_spawn_unit(w, 1, 83, x, y, 0.0f, 2);
+      }
+  assert(worker != NULL && tree != NULL && enemy != 0);
+  mind = worker->fC8;
+  worker->hitpoints = 1000.0f;
+  ps2_live_world_select(w, worker, 0);
+  assert(ps2_live_world_order(w, tree, tree->x, tree->y) == 1);
+  run_ticks(w, 200);
+  assert(worker->carried_amount > 0.0f && mind->state->f44[2] == 0x265);
+  foe = ps2_live_world_spawn_unit(w, enemy, 4, x + 3.0f, y, 0.0f, 2);
+  hitpoints = worker->hitpoints;
+  for (i = 0; i < 400 && far_away < 1.5f; ++i) {
+    run_ticks(w, 1);
+    queued |= mind->state->f31 != 0;
+    if (hypotf(worker->x - x, worker->y - y) > far_away)
+      far_away = hypotf(worker->x - x, worker->y - y);
+  }
+  printf("villager flight: hp %.0f->%.0f, %d ticks, %.2f tiles, queued %d\n", hitpoints,
+         worker->hitpoints, i, far_away, queued);
+  assert(worker->hitpoints < hitpoints && far_away >= 1.5f && queued);
+  foe->hitpoints = 0.0f;
+  foe->state = 3;
+  for (i = 0; i < 1200; ++i) {
+    const ps2_action_state_t *action = ps2_func_139860(worker->fCC);
+    run_ticks(w, 1);
+    if (action != NULL && action->kind == 0x6E && mind->state->f44[2] == 0x265 &&
+        hypotf(worker->x - tree->x, worker->y - tree->y) < 1.5f)
+      break;
+  }
+  printf("back at the tree after %d ticks\n", i);
+  assert(i < 1200);
+  wolf = ps2_live_world_spawn_unit(w, 0, 126, x + 1.0f, y + 1.0f, 0.0f, 2);
+  assert(wolf != NULL);
+  assert(ps2_func_13A280(wolf, worker, -1, worker->x, worker->y, worker->z,
+                         &w->action_queue_view) >= 0);
+  for (i = 0; i < 1500 && wolf->state <= 2; ++i) {
+    run_ticks(w, 1);
+    attacked |= wolf->hitpoints < 25.0f;
+  }
+  printf("wolf: state %d hp %.0f after %d ticks\n", wolf->state, wolf->hitpoints, i);
+  assert(attacked && wolf->state > 2);
+  ps2_live_world_release(w);
+  ps2_campaign_session_release(session);
+}
+
+/* The Shift-JIS glyphs are not resident; no language may ask for them. */
+static void check_unloaded_font_range(void) {
+  static uint16_t pixels[64 * 64];
+  ps2_surface_t surface = {pixels, 64, 64, 64};
+  FILE *capture = tmpfile();
+  char line[256];
+  int languages = 0, saved = dup(STDERR_FILENO), selected = ps2_ui_language();
+  assert(capture != NULL && saved >= 0);
+  fflush(stderr);
+  assert(dup2(fileno(capture), STDERR_FILENO) >= 0);
+  for (int language = 0; language < PS2_LANGUAGE_COUNT; ++language) {
+    if (ps2_ui_select_language("build/disc/LANG", language) < 0)
+      break;
+    for (int font = 0; font <= 5; ++font)
+      for (int c = 1; c < 256; ++c) {
+        const char text[2] = {(char)c, 0};
+        (void)ps2_ui_text_width(font, text);
+        ps2_ui_draw_text(&surface, font, 8, 8, text, 0xFFFF, 0);
+      }
+    for (int id = 0; id < 0x10000; ++id)
+      (void)ps2_ui_text_width(1, ps2_ui_string(id));
+    ++languages;
+  }
+  fflush(stderr);
+  assert(dup2(saved, STDERR_FILENO) >= 0);
+  close(saved);
+  assert(languages == PS2_LANGUAGE_COUNT);
+  assert(ps2_ui_ptr(0x3A9F40u, 1) == NULL && ps2_ui_ptr(0x47BDDFu, 1) == NULL &&
+         ps2_ui_ptr(0x3A9F3Fu, 1) != NULL && ps2_ui_ptr(0x47BDE0u, 1) != NULL);
+  rewind(capture);
+  while (fgets(line, sizeof line, capture) != NULL)
+    assert(strstr(line, "Shift-JIS") == NULL);
+  fclose(capture);
+  assert(ps2_ui_select_language("build/disc/LANG", selected) == 0);
+}
+
+/* The error notice's button frame must be closed at its four corners. */
+static void check_error_button_frame(void) {
+  static uint16_t fb[640 * 448];
+  const dc_live_menu_t menu = {.dialog = DC_LIVE_DIALOG_ERROR};
+  int left = 640, right = -1, top = 448, bottom = -1;
+  assert(dc_live_play_render_error(fb, 640, 640, 448, "x") == 0);
+  for (int y = 0; y < 448; ++y)
+    for (int x = 0; x < 640; ++x)
+      if (dc_live_menu_hit(&menu, x, y) == 0) {
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+  assert(right > left && bottom > top);
+  assert(left + right + 1 == 640 && top >= 330); /* clear of the message */
+  for (int x = left; x <= right; ++x)
+    assert(fb[top * 640 + x] == 0xFFFF && fb[bottom * 640 + x] == 0xFFFF);
+  for (int y = top; y <= bottom; ++y)
+    assert(fb[y * 640 + left] == 0xFFFF && fb[y * 640 + right] == 0xFFFF);
+}
+
 int main(int argc, char **argv) {
   static genie_entry_t table[GENIE_ENTRY_COUNT];
   static ps2_resource_t res[GENIE_ENTRY_COUNT];
   ps2_math_tables_t math;
-  ps2_campaign_info_t info_joan, info_wallace;
-  ps2_campaign_record_t rec_joan, rec_wallace;
+  ps2_campaign_info_t info_joan, info_wallace, info_genghis;
+  ps2_campaign_record_t rec_joan, rec_wallace, rec_genghis;
   ps2_los_tables_t *los;
   FILE *alldata, *elf;
   long sz;
@@ -6742,6 +7813,26 @@ int main(int argc, char **argv) {
 
   verify_scenario("wallace_scn1", argv[1], argv[2], &rec_wallace, los, 0);
   verify_scenario("joan_scn1", argv[1], argv[2], &rec_joan, los, 1);
+  assert(ps2_func_188C20(&info_genghis, 2) == 1);
+  ps2_func_342820(&rec_genghis);
+  ps2_func_342900(&rec_genghis, &info_genghis);
+  rec_wallace.unlocked = 2;
+  memset(rec_wallace.status, 1, sizeof rec_wallace.status);
+  check_single_player_missions(&rec_wallace, los, argv[2]);
+  rec_genghis.unlocked = 1;
+  memset(rec_genghis.status, 1, sizeof rec_genghis.status);
+  check_ai_script_events(&rec_genghis, los, argv[2]);
+  assert(ps2_func_188C20(&info_genghis, 3) == 1);
+  ps2_func_342820(&rec_genghis);
+  ps2_func_342900(&rec_genghis, &info_genghis);
+  rec_genghis.unlocked = 3;
+  memset(rec_genghis.status, 1, sizeof rec_genghis.status);
+  check_gate_and_gaia_ships(argv[1], &rec_genghis, los, argv[2]);
+  check_villager_flight(&rec_genghis, los, argv[2]);
+  check_consuming_world(argv[1], argv[2], &rec_joan, los);
+  check_consuming_world(argv[1], argv[2], &rec_wallace, los);
+  check_unloaded_font_range();
+  check_error_button_frame();
 
   ps2_campaign_runtime_shutdown();
   ps2_los_tables_release(los);

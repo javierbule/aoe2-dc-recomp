@@ -8,6 +8,7 @@
 #include "dc_live_play.h"
 #include "ps2_ai.h"
 #include "ps2_campaign.h"
+#include "ps2_live_save.h"
 #include "ps2_live_world.h"
 #include "ps2_random.h"
 #include "ps2_rms.h"
@@ -265,12 +266,29 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
         count = dc_live_commands_list(w, &view, commands);
         assert(count > view.cursor);
         const ps2_live_cmd_t *command = &commands[view.cursor];
-        const ps2_object_master_t *m = w->players[1].master[command->master_id];
+        const ps2_object_master_t *m;
+        if(i == total - 1) { /* the last button is Garrison: it waits for a click */
+            assert(command->kind == PS2_LIVE_CMD_GARRISON && command->icon == 0x45);
+            assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1 &&
+                   preview == DC_LIVE_TARGET_GARRISON);
+            assert(dc_live_play_order_target(w, preview, NULL, 1.0f, 1.0f) == 0);
+            assert(dc_live_play_order_target(w, preview,
+                                             research_town_center(w, 1), 0.0f, 0.0f) == 1);
+            /* On its way there is something to stop. */
+            assert(dc_live_commands_move(w, &view, 1) == 1 && view.total == total + 1);
+            assert(dc_live_commands_list(w, &view, commands) > view.cursor &&
+                   commands[view.cursor].kind == PS2_LIVE_CMD_STOP);
+            assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1);
+            assert(dc_live_commands_list(w, &view, commands) > 0 && view.total == total);
+            view.page = view.cursor = 0;
+            break;
+        }
+        m = w->players[1].master[command->master_id];
         assert(command->kind == PS2_LIVE_CMD_BUILD && !seen[command->master_id] &&
                m->type == GENIE_UNIT_BUILDING && m->f42 && !m->f43 &&
                m->train_location == 118 && m->f144 < 230);
         seen[command->master_id] = 1;
-        if(i == total - 1) {
+        if(i == total - 2) {
             int objects = w->players[1].objects.count;
             float wood = w->players[1].resources[1];
             assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1 &&
@@ -289,7 +307,7 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
         assert(seen[id] == eligible);
         expected += eligible;
     }
-    assert(expected == total);
+    assert(expected == total - 1);
     assert(dc_live_commands_list(w, &view, commands) > 0);
     assert(dc_live_commands_hit(&view, 1, 184, 352) == DC_LIVE_COMMAND_NEXT &&
            dc_live_commands_hit(&view, 1, 144, 352) == -1);
@@ -322,8 +340,8 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
             assert(ps2_func_204290(&w->native_tech_players[1], id, 0) == 1);
             seen[id] = 2;
         }
-    assert(dc_live_commands_list(w, &view, commands) == DC_LIVE_COMMAND_PAGE_SIZE &&
-           view.total == DC_LIVE_COMMAND_PAGE_SIZE && view.page == 0);
+    assert(dc_live_commands_list(w, &view, commands) > 0 &&
+           view.total == DC_LIVE_COMMAND_PAGE_SIZE + 1);
     for(int id = 0; id < PS2_OBJECT_MASTER_LIMIT; ++id)
         if(seen[id] == 2)
             assert(ps2_func_204290(&w->native_tech_players[1], id, 1) == 1);
@@ -336,7 +354,7 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
            view.total == 0 && view.page == 0 && view.cursor == 0);
     free(first);
     free(second);
-    printf("native command pages: all %d Dark Age buildings reachable once by Y and pointer, real page render and selection reset OK\n", total);
+    printf("native command pages: all %d Dark Age buildings reachable once by Y and pointer, real page render and selection reset OK\n", total - 1);
 }
 
 static void check_command_research(ps2_live_world_t *w, const char *data_path) {
@@ -405,8 +423,10 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
            w->native_tech_states[1][22].status == 2 &&
            player->resources[3] == gold - loom.gold &&
            player->master[83]->hitpoints == hp);
-    assert(dc_live_commands_list(w, &view, commands) == 0 &&
-           dc_live_commands_activate(w, &view, pointer, &preview) == 0 &&
+    /* Only the bell and the kill button are left while it researches. */
+    assert(dc_live_commands_list(w, &view, commands) == 2 &&
+           commands[0].kind == PS2_LIVE_CMD_BELL && commands[1].kind == PS2_LIVE_CMD_KILL &&
+           dc_live_commands_activate(w, &view, 2, &preview) == 0 &&
            player->resources[3] == gold - loom.gold);
     for(int i = 0; i < 10; ++i)
         assert(ps2_live_world_tick(w, 100) >= 0);
@@ -424,6 +444,7 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
            w->native_tech_states[1][22].status == 1 &&
            player->resources[3] == gold);
     assert(dc_live_commands_list(w, &view, commands) > 0);
+    view.page = view.cursor = 0;
     index = command_index(w, PS2_LIVE_CMD_TECH, 22);
     for(int i = 0; i < index; ++i)
         assert(dc_live_commands_move(w, &view, 1) == 1);
@@ -571,10 +592,14 @@ static void check_native_research_action(ps2_live_world_t *w) {
     assert(action.methods->begin(&action, 1, &w->action_queue_view) == 1 &&
            action.f0C == 6 && state->status == 2 && player->resources[3] < gold);
     w->path_world_view.step = 1.0f / building->master->fD4;
-    player->resource_f00 = 1;
-    assert(action.methods->update_30(&action, &w->action_queue_view) == -1 &&
-           state->progress == 0.0f);
+    uint8_t difficulty = w->difficulty;
+    player->resource_f00 = 1; /* a computer researches slower on easy */
+    w->difficulty = 3;
+    assert(action.methods->update_30(&action, &w->action_queue_view) == 0 &&
+           fabsf(state->progress - 0.75f) < 0.0001f);
+    w->difficulty = difficulty;
     player->resource_f00 = 0;
+    state->progress = 0.0f;
     assert(action.methods->update_30(&action, &w->action_queue_view) == 0 &&
            fabsf(state->progress - 1.0f) < 0.0001f && villager->hitpoints == old_hp);
     assert(w->native_world_f31 == 0 &&
@@ -794,7 +819,7 @@ static void check_native_training_exit(ps2_live_world_t *w) {
     assert(w->action_make_view.func_271B40(building, master, &x, &y) == 1);
     assert(x >= 0.0f && y >= 0.0f &&
            (x != building->x || y != building->y));
-    ps2_object_master_t *private = &w->player_master_tables[1]->entries[83];
+    ps2_object_master_t *private = ps2_object_master_table_entry(w->player_master_tables[1], 83);
     int16_t saved_id = private->id;
     assert(private == master);
     private->id = 293;
@@ -1076,10 +1101,6 @@ static void check_queued_native_research(ps2_live_world_t *w) {
            tech == -7 && pct == -9);
     assert(ps2_live_world_research_tech(w, building, -1) == -1 &&
            player->resources[3] == gold && building->f12C->head == NULL);
-    player->resource_f00 = 1;
-    assert(ps2_live_world_research_tech(w, building, 22) == -1 &&
-           player->resources[3] == gold && state->status == 1);
-    player->resource_f00 = 0;
     assert(ps2_live_world_research_tech(w, building, 22) == 1 &&
            state->status == 2 && player->master[83]->hitpoints == hp);
     ps2_action_state_t *first = building->f12C->head->action;
@@ -1289,6 +1310,267 @@ static void check_queued_native_research(ps2_live_world_t *w) {
     ps2_command_manager_release(&manager);
     assert(w->tech_count == 0 && w->tech_defs == NULL && w->tech_status[1] == NULL);
     printf("native research queue: real f12C/tick, replacement/refund, pool exhaustion, 24.9/25s threshold and private Loom effects OK\n");
+}
+
+static ps2_object_t *find_king(const ps2_live_world_t *w, int player) {
+    for(int i = 0; i < w->players[player].objects.count; ++i) {
+        ps2_object_t *o = w->players[player].objects.items[i];
+        if(o->master->id == 434 && o->state == 2)
+            return o;
+    }
+    return NULL;
+}
+
+/* 2DD3F0: with application+120A set, a player whose king count is zero loses
+ * although the rest of its town still stands; without it nothing changes. */
+static void check_regicide(const ps2_los_tables_t *los, const char *elf) {
+    char msg[128];
+    for(int players = 2; players <= 4; ++players) {
+        for(int human = 0; human <= 1; ++human) {
+            ps2_rms_config_t cfg = {
+                .map_index = 0, .map_size = players == 2 ? 96 : 120,
+                .player_count = players, .player_civ = 1, .ai_civ = 2,
+                .ai_civ_extra = {3, 4}, .game_mode = PS2_RMS_MODE_REGICIDE,
+                .seed = 0xA144u
+            };
+            ps2_campaign_session_t *s =
+                ps2_rms_generate_session(&cfg, los, msg, sizeof msg);
+            ps2_live_world_t *w;
+            assert(s != NULL && s->regicide == 1);
+            w = ps2_live_world_create(s, elf);
+            assert(w != NULL);
+            for(int p = 1; p <= players; ++p)
+                assert(find_king(w, p) != NULL && w->players[p].counts_a.by_id[434] == 1 &&
+                       w->native_tech_states[p][408].status == -1);
+            for(int t = 0; t < 40; ++t)
+                assert(ps2_live_world_tick(w, 100) == 1);
+            assert(w->outcome == 0 && !w->game_over);
+            /* The players that lose their king: the human, or each AI in turn. */
+            for(int p = human ? 1 : 2; p <= (human ? 1 : players); ++p) {
+                ps2_object_t *king = find_king(w, p);
+                assert(king != NULL && w->outcome == 0 && w->players[p].fBA6 == 0);
+                king->hitpoints = 0.0f;
+                king->state = 3;
+                for(int t = 0; t < 600 && w->players[p].fBA6 == 0; ++t)
+                    assert(ps2_live_world_tick(w, 100) == 1);
+                assert(w->players[p].fBA6 == 2 && research_town_center(w, p) != NULL);
+            }
+            assert(ps2_live_world_tick(w, 100) == 1);
+            assert(w->outcome == (human ? -1 : 1));
+            assert(human || (w->game_over && w->players[1].fBA6 == 1));
+            ps2_live_world_release(w);
+            /* Any other mode ignores the kings. */
+            if(players == 2 && human) {
+                s->regicide = 0;
+                w = ps2_live_world_create(s, elf);
+                assert(w != NULL);
+                find_king(w, 1)->state = 3;
+                for(int t = 0; t < 100; ++t)
+                    assert(ps2_live_world_tick(w, 100) == 1);
+                assert(find_king(w, 1) == NULL && w->players[1].fBA6 == 0 && w->outcome == 0);
+                ps2_live_world_release(w);
+            }
+            ps2_campaign_session_release(s);
+        }
+    }
+    puts("RMS Regicide: losing the king defeats human and AI, 2-4 players OK");
+}
+
+static ps2_campaign_session_t *victory_session(ps2_rms_config_t *cfg, const ps2_los_tables_t *los,
+                                               int victory, int amount) {
+    char msg[128];
+    *cfg = (ps2_rms_config_t){.map_index = 0, .map_size = 96, .player_count = 3,
+                              .player_civ = 1, .ai_civ = 2, .ai_civ_extra = {3},
+                              .difficulty = 4, .population = 75, .victory = victory,
+                              .victory_time = victory == 7 ? amount : 0,
+                              .victory_score = victory == 8 ? amount : 0,
+                              .rules = PS2_RULES_SPREAD_RELICS, .seed = 0xA144u};
+    ps2_campaign_session_t *s = ps2_rms_generate_session(cfg, los, msg, sizeof msg);
+    assert(s != NULL && s->victory == victory && s->victory_amount == amount);
+    return s;
+}
+
+static ps2_object_t *put_building(ps2_live_world_t *w, int player, int16_t id, uint8_t state) {
+    const ps2_object_t *tc = research_town_center(w, player);
+    assert(tc != NULL);
+    for(int r = 5; r < 24; ++r)
+        for(int dy = -r; dy <= r; ++dy)
+            for(int dx = -r; dx <= r; ++dx) {
+                int clear = 1;
+                if(abs(dx) != r && abs(dy) != r)
+                    continue;
+                for(int y = -2; y <= 2 && clear; y += 2)
+                    for(int x = -2; x <= 2 && clear; x += 2)
+                        clear = ps2_live_world_site_clear(w, 70, tc->x + dx + x,
+                                                          tc->y + dy + y) == 1;
+                if(clear)
+                    return ps2_live_world_spawn_unit(w, player, id, tc->x + dx, tc->y + dy,
+                                                     0.0f, state);
+            }
+    return NULL;
+}
+
+static int count_master(const ps2_live_world_t *w, int player, int id) {
+    int count = 0;
+    for(int i = 0; i < w->registry.capacity; ++i) {
+        const ps2_object_t *o = w->registry.objects[i];
+        count += o != NULL && o->master != NULL && o->master->id == id && o->state <= 2 &&
+                 (player < 0 || o->owner == &w->players[player]);
+    }
+    return count;
+}
+
+static int sees(const ps2_live_world_t *w, int player, const ps2_object_t *o) {
+    int count = w->visibility[player]->counts[(int)o->y * w->map_copy.width + (int)o->x];
+    return count != 0 && count != 0xFF; /* 0xFF: not explored */
+}
+
+static ps2_live_world_t *saved_again(ps2_live_world_t *w, const ps2_rms_config_t *cfg,
+                                     ps2_campaign_session_t *s, const char *elf) {
+    ps2_live_save_info_t info = {.campaign = -1, .rms = *cfg}, out;
+    uint8_t *data;
+    size_t size;
+    assert(ps2_live_save_write(w, &info, &data, &size) == 0 &&
+           ps2_live_save_check(data, size, &out) == 0);
+    ps2_func_119858(out.start_random);
+    ps2_live_world_t *copy = ps2_live_world_create(s, elf);
+    assert(copy != NULL && ps2_live_save_load(copy, data, size) == 0);
+    free(data);
+    return copy;
+}
+
+/* 3132A0, 366300, 366510, 366090 and 204D30: the ways to win besides conquest. */
+static void check_victories(const ps2_los_tables_t *los, const char *elf) {
+    ps2_rms_config_t cfg;
+    ps2_live_clock_t clocks[PS2_LIVE_CLOCKS];
+    ps2_live_world_t *w, *copy;
+    ps2_object_t *wonder, *monastery;
+    ps2_campaign_session_t *s = victory_session(&cfg, los, 0, 0);
+
+    /* A wonder: started, finished, counting down, saved and won. */
+    w = ps2_live_world_create(s, elf);
+    assert(w != NULL && w->victory.mode == PS2_LIVE_VICTORY_STANDARD &&
+           ps2_live_world_clocks(w, clocks) == 0);
+    wonder = put_building(w, 1, 276, 0);
+    assert(wonder != NULL && !sees(w, 2, wonder));
+    assert(ps2_live_world_tick(w, 100) == 1 && !sees(w, 2, wonder));
+    wonder->construction = 1.0f;
+    for(int t = 0; t < 5; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(strcmp(w->chat_text, ps2_ui_string(3058)) == 0 && sees(w, 2, wonder) &&
+           sees(w, 3, wonder) && ps2_live_world_clocks(w, clocks) == 0);
+    copy = saved_again(w, &cfg, s, elf);
+    assert(sees(copy, 2, wonder));
+    ps2_live_world_release(copy);
+    assert(wonder->vtable->set_state(wonder, 2) >= 0);
+    for(int t = 0; t < 5; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(strstr(w->chat_text, "300") != NULL &&
+           ps2_live_world_clocks(w, clocks) == 1 && clocks[0].kind == PS2_LIVE_CLOCK_WONDER &&
+           clocks[0].player == 1 && clocks[0].years == 300);
+    copy = saved_again(w, &cfg, s, elf);
+    assert(sees(copy, 2, wonder) && ps2_live_world_tick(copy, 100) == 1 &&
+           ps2_live_world_clocks(copy, clocks) == 1 && clocks[0].years == 300);
+    ps2_live_world_release(copy);
+    {
+        ps2_action_state_t *action = ps2_func_139860(wonder->fCC);
+        assert(action != NULL && action->kind == 0x78 && action->f0C == 7);
+        float left = 3.0f;
+        memcpy(&action->f2C, &left, sizeof left); /* +2C counts down from +64 */
+        for(int t = 0; t < 30 && !w->outcome; ++t)
+            assert(ps2_live_world_tick(w, 100) == 1);
+        assert(w->outcome == 1 && w->victory.reason == 100 && w->players[1].fBA6 == 1 &&
+               w->players[2].fBA6 == 2 && w->players[3].fBA6 == 2);
+    }
+    ps2_live_world_release(w);
+
+    /* A rival's wonder that is lost takes its clock and its sight with it. */
+    w = ps2_live_world_create(s, elf);
+    assert(w != NULL && (wonder = put_building(w, 2, 276, 2)) != NULL);
+    for(int t = 0; t < 5; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(sees(w, 1, wonder) && ps2_live_world_clocks(w, clocks) == 1 &&
+           clocks[0].player == 2);
+    {
+        int32_t x = (int32_t)wonder->x, y = (int32_t)wonder->y;
+        wonder->hitpoints = 0.0f;
+        assert(wonder->vtable->state3(wonder) >= 0);
+        for(int t = 0; t < 20; ++t)
+            assert(ps2_live_world_tick(w, 100) == 1);
+        assert(ps2_live_world_clocks(w, clocks) == 0 && w->outcome == 0 &&
+               w->visibility[1]->counts[y * w->map_copy.width + x] == 0);
+    }
+
+    /* Every relic: held, saved, lost and held until the end. */
+    assert(w->victory.relics > 0 && w->victory.relics == count_master(w, 0, 285));
+    monastery = put_building(w, 1, 0x68, 2);
+    assert(monastery != NULL && !sees(w, 2, monastery));
+    monastery->f16C = (int16_t)w->victory.relics;
+    w->players[1].resources[7] = (float)w->victory.relics;
+    assert(ps2_live_world_tick(w, 100) == 1);
+    assert(w->players[1].resources[55] == 1.0f && ps2_live_world_clocks(w, clocks) == 1 &&
+           clocks[0].kind == PS2_LIVE_CLOCK_RELICS && clocks[0].player == 1 &&
+           clocks[0].years == 300 && count_master(w, -1, 201) == 3 && sees(w, 2, monastery));
+    for(int t = 0; t < 300; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(fabsf(w->victory.relic_time[1] - 2940.0f) < 1.0f);
+    copy = saved_again(w, &cfg, s, elf);
+    assert(copy->victory.relic_time[1] == w->victory.relic_time[1] &&
+           copy->victory.relic_time[2] == -1.0f);
+    ps2_live_world_release(copy);
+    w->players[1].resources[7] -= 1.0f;
+    assert(ps2_live_world_tick(w, 100) == 1);
+    assert(strcmp(w->chat_text, ps2_ui_string(3030)) == 0 &&
+           w->players[1].resources[55] == 0.0f && w->victory.relic_time[1] == -1.0f &&
+           ps2_live_world_clocks(w, clocks) == 0);
+    for(int t = 0; t < 5; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(count_master(w, -1, 201) == 0 && !sees(w, 2, monastery));
+    w->players[1].resources[7] += 1.0f;
+    assert(ps2_live_world_tick(w, 100) == 1 && w->victory.relic_time[1] == 3000.0f);
+    w->victory.relic_time[1] = 2.0f;
+    for(int t = 0; t < 20 && !w->outcome; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(w->outcome == 1 && w->victory.reason == 101 && w->players[2].fBA6 == 2);
+    ps2_live_world_release(w);
+    ps2_campaign_session_release(s);
+
+    /* Time: the best score wins; two units a second, ten to the year. */
+    s = victory_session(&cfg, los, 7, 3000);
+    w = ps2_live_world_create(s, elf);
+    assert(w != NULL && w->victory.mode == PS2_LIVE_VICTORY_TIME &&
+           ps2_live_world_clocks(w, clocks) == 1 && clocks[0].years == 300);
+    for(int t = 0; t < 100; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(fabsf(w->victory.time_left - 2980.0f) < 0.1f);
+    copy = saved_again(w, &cfg, s, elf);
+    assert(copy->victory.time_left == w->victory.time_left);
+    ps2_live_world_release(copy);
+    w->victory.time_left = 1000.1f;
+    assert(ps2_live_world_tick(w, 100) == 1 && ps2_live_world_tick(w, 100) == 1);
+    assert(w->victory.time_notice[0] && !w->victory.time_notice[1] &&
+           strstr(w->chat_text, "100") != NULL);
+    w->scores[2].total += 5000;
+    w->victory.time_left = 1.1f;
+    assert(ps2_live_world_tick(w, 100) == 1);
+    assert(w->outcome == -1 && w->victory.reason == 103 && w->players[2].fBA6 == 1 &&
+           w->players[3].fBA6 == 2);
+    ps2_live_world_release(w);
+    ps2_campaign_session_release(s);
+
+    /* Score: the first to reach it. */
+    s = victory_session(&cfg, los, 8, 4000);
+    w = ps2_live_world_create(s, elf);
+    assert(w != NULL && w->victory.mode == PS2_LIVE_VICTORY_SCORE);
+    for(int t = 0; t < 20; ++t)
+        assert(ps2_live_world_tick(w, 100) == 1);
+    assert(w->outcome == 0 && ps2_live_world_clocks(w, clocks) == 0);
+    w->scores[1].total += 5000;
+    assert(ps2_live_world_update_status(w, 100) == 1);
+    assert(w->outcome == 1 && w->victory.reason == 2 && w->players[2].fBA6 == 2);
+    ps2_live_world_release(w);
+    ps2_campaign_session_release(s);
+    puts("RMS victories: wonder, relics, time and score, with notices, clocks and saves OK");
 }
 
 int main(int argc, char **argv) {
@@ -1576,6 +1858,29 @@ int main(int argc, char **argv) {
       }
     }
 
+    check_regicide(los, argv[2]);
+    check_victories(los, argv[2]);
+
+    /* A computer finishes its first research after about 14 minutes; that path
+     * asks for the difficulty and used to end the game without a selector. */
+    {
+        ps2_rms_config_t long_cfg = {
+            .map_index = 0, .map_size = 72, .player_count = 2,
+            .player_civ = 1, .ai_civ = 13, .difficulty = 3, .population = 75,
+            .seed = 0xCAFEBABEu
+        };
+        ps2_campaign_session_t *s =
+            ps2_rms_generate_session(&long_cfg, los, msg, sizeof msg);
+        assert(s != NULL);
+        ps2_live_world_t *game = ps2_live_world_create(s, argv[2]);
+        assert(game != NULL && game->players[2].resource_f00 == 1);
+        for(int i = 0; i < 12000; ++i)
+            assert(ps2_live_world_tick(game, 100) >= 0);
+        ps2_live_world_release(game);
+        ps2_campaign_session_release(s);
+        puts("RMS 20 minutes against a researching computer OK");
+    }
+
     /* Boot Arabia into full live world with AI running randomgame + host render. */
     ps2_rms_config_t cfg = {
         .map_index = 0, .map_size = 96, .player_count = 2,
@@ -1707,6 +2012,21 @@ int main(int argc, char **argv) {
         /* AI players queue research through the same 26FC20 path. */
         ps2_object_t *ai_center = research_town_center(w, 2);
         ps2_object_player_t *ai = &w->players[2];
+        /* 2CCF20 with 26EC90: a computer's town center that trains refuses
+         * research, so let it empty with nothing left to pay for more. */
+        ai->resources[0] += 1000.0f;
+        ai->resources[2] += 1000.0f;
+        ai->resources[3] += 1000.0f;
+        ai->resources[4] += 1.0f;
+        assert(ps2_live_world_train_unit_for(w, 2, ai_center, 83) == 1);
+        w->native_tech_states[2][101].status = 1;
+        assert(ps2_live_world_research_tech_for(w, 2, ai_center, 101) == 0 &&
+               ai_center->f12C->head == NULL && w->native_tech_states[2][101].status == 1);
+        for(int i = 0; i < 4000 && ai_center->f157 != 0; ++i) {
+            ai->resources[0] = ai->resources[3] = 0.0f;
+            assert(ps2_live_world_tick(w, 50) >= 0);
+        }
+        assert(ai_center->f157 == 0);
         for(int r = 0; r < 4; ++r)
             ai->resources[r] += 1000.0f;
         /* Feudal Age is enabled once its two Dark Age building prerequisites
@@ -1714,6 +2034,9 @@ int main(int argc, char **argv) {
         w->native_tech_states[2][101].status = 1;
         assert(w->ai_players[2] != NULL &&
                ps2_live_world_research_tech_for(w, 2, ai_center, 101) == 1);
+        /* The same order again must not restart it. */
+        assert(ps2_live_world_research_tech_for(w, 2, ai_center, 101) == 0 &&
+               w->native_tech_states[2][101].status == 2);
     }
 
     ps2_live_world_release(w);

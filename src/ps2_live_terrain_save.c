@@ -101,12 +101,14 @@ int ps2_live_terrain_restore(ps2_live_world_t *world,
         previous[i] = world->map_copy.tiles[i].terrain;
         world->map_copy.tiles[i].terrain = data[TERRAIN_HEADER_SIZE + i];
     }
+    ++ps2_navigation_source_version;
     x1 = world->map_copy.width - 1;
     y1 = world->map_copy.height - 1;
     if(ps2_func_1ED9B0(&world->obs_grid, &world->map_copy) < 0 ||
        ps2_path_cache_changed(world->path_cache, 0, 0, x1, y1) < 0) {
         for(size_t i = 0; i < tiles; ++i)
             world->map_copy.tiles[i].terrain = previous[i];
+        ++ps2_navigation_source_version;
         free(previous);
         if(ps2_func_1ED9B0(&world->obs_grid, &world->map_copy) < 0 ||
            ps2_path_cache_changed(world->path_cache, 0, 0, x1, y1) < 0)

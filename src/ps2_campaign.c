@@ -41,16 +41,24 @@ static const char g_scenario_versions[6][8] = {
     "1.14", "1.15", "1.16", "1.17", "1.18", "1.19"
 };
 
+int ps2_campaign_acquire_staging(void) {
+    if(g_staging != NULL)
+        return 0;
+    g_staging = malloc(PS2_STAGING_SIZE);
+    if(g_staging == NULL) {
+        fprintf(stderr, "ps2 campaign: staging allocation failed\n");
+        return -1;
+    }
+    return 1;
+}
+
 int ps2_campaign_runtime_init(const ps2_resource_t *table, unsigned count,
                               ps2_sector_reader_t reader, void *ctx) {
     int i;
     if(table == NULL || reader == NULL || count <= 11u)
         return -1;
-    if(g_staging == NULL) {
-        g_staging = malloc(PS2_STAGING_SIZE);
-        if(g_staging == NULL)
-            return -1;
-    }
+    if(ps2_campaign_acquire_staging() < 0)
+        return -1;
     g_table = table;
     g_table_count = count;
     g_reader = reader;
@@ -533,7 +541,7 @@ static int try_body(void *self, int fd, int arg) {
     try_ctx_t *ctx = self;
     (void)arg;
     /* vt+0x50 = TRIBE func_314710; a2+0x270 maps target to source players. */
-    ctx->loaded = ps2_func_314710(ctx->world, fd, ctx->player_slot, PS2_SCN_MAX_PLAYERS,
+    ctx->loaded = ps2_func_314710(ctx->world, fd, ctx->player_slot,
                                   ctx->version, campaign_lookup);
     return ctx->loaded;
 }
@@ -594,6 +602,65 @@ int ps2_campaign_try_scenario(ps2_campaign_record_t *rec, int index,
     return 1;
 }
 
+int ps2_campaign_session_compact_definitions(ps2_campaign_session_t *session) {
+    genie_unit_t *pool;
+    size_t count = 0;
+    if(session == NULL || session->compact_definitions != NULL)
+        return -1;
+    /* Two passes over the same comparison: count, then copy and rebind. */
+    for(int copy = 0; copy < 2; ++copy) {
+        if(copy) {
+            pool = malloc((count ? count : 1) * sizeof(*pool));
+            if(pool == NULL) {
+                fprintf(stderr, "ps2 campaign: unit definition pool allocation failed\n");
+                return -1;
+            }
+            session->compact_definitions = pool;
+            count = 0;
+        }
+        for(unsigned id = 0; id < PS2_OBJECT_MASTER_LIMIT; ++id) {
+            const genie_unit_t *kept[GENIE_CIV_COUNT] = {0};
+            for(unsigned c = 0; c < GENIE_CIV_COUNT; ++c) {
+                ps2_object_civ_t *civ = session->civilizations[c];
+                genie_unit_t *unit;
+                unsigned other;
+                if(civ == NULL || civ->masters.master[id] == NULL)
+                    continue;
+                unit = &civ->unit_definitions[id];
+                /* The masters own copies of these archive spans. */
+                unit->attack_data = unit->armour_data = unit->damage_data = NULL;
+                for(other = 0; other < c; ++other)
+                    if(kept[other] != NULL &&
+                       memcmp(kept[other], unit, sizeof(*unit)) == 0)
+                        break;
+                if(other < c) {
+                    kept[c] = kept[other];
+                } else if(copy) {
+                    session->compact_definitions[count] = *unit;
+                    kept[c] = &session->compact_definitions[count++];
+                } else {
+                    kept[c] = unit;
+                    ++count;
+                }
+                if(copy)
+                    civ->masters.entries[id].genie_def = kept[c];
+            }
+        }
+    }
+    for(unsigned c = 0; c < GENIE_CIV_COUNT; ++c) {
+        ps2_object_civ_t *civ = session->civilizations[c];
+        if(civ == NULL)
+            continue;
+        free(civ->unit_definitions);
+        civ->unit_definitions = NULL;
+        free(civ->unit_data);
+        civ->unit_data = NULL;
+        civ->unit_data_size = 0;
+    }
+    memset(session->player_unit_definitions, 0, sizeof(session->player_unit_definitions));
+    return 0;
+}
+
 void ps2_campaign_session_release(ps2_campaign_session_t *session) {
     if(session == NULL)
         return;
@@ -603,6 +670,7 @@ void ps2_campaign_session_release(ps2_campaign_session_t *session) {
     }
     for(unsigned i = 0; i < GENIE_CIV_COUNT; ++i)
         ps2_object_civ_release(session->civilizations[i]);
+    free(session->compact_definitions);
     ps2_object_task_bank_release(session->commands);
     ps2_graphic_table_release(session->graphics);
     ps2_object_terrain_tables_release(session->terrain_tables);
@@ -716,6 +784,8 @@ ps2_campaign_session_t *ps2_campaign_session_load_mapped(
     }
     session->los_tables = los_tables;
     session->campaign_resource = rec->info->resource;
+    session->difficulty = 2; /* 184340 */
+    session->rules = PS2_RULES_CURRENT;
     session->scenario_index = index;
     snprintf(msg, msg_size, "Nativo %dx%d, %uu, %uciv. Partida pendiente.",
              (int)session->world->map.width, (int)session->world->map.height,

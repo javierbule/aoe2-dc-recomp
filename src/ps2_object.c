@@ -15,6 +15,10 @@
 
 #include <math.h>
 #include <stdio.h>
+#ifdef _arch_dreamcast
+#include <arch/arch.h>
+#include <malloc.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -2852,6 +2856,17 @@ static ps2_scn_map_t *motion_footprint(const ps2_object_t *self, int32_t bounds[
     return self->owner->registry->map;
 }
 
+/* DC: the marks of 26F9E0 on the ground, for an object of a saved game. */
+int ps2_object_mark_region(ps2_object_t *self, ps2_scn_region_table_t *regions) {
+    int32_t bounds[4];
+    ps2_scn_map_t *map = motion_footprint(self, bounds);
+    if(map == NULL)
+        return -1;
+    return self->tile == NULL || self->f130 != NULL ? 1 :
+           ps2_func_1CA180(map, regions, ps2_func_123350(self->x), ps2_func_123350(self->y),
+                           bounds[0], bounds[1], bounds[2], bounds[3]);
+}
+
 int ps2_func_26F9E0(ps2_object_t *self, const ps2_object_derived_motion_view_t *view,
                     float x, float y, float z, float *terrain_height) {
     ps2_scn_map_t *map;
@@ -3091,6 +3106,24 @@ int ps2_func_26AD60(ps2_object_t *self, uint32_t mask) {
     if(self == NULL)
         return object_error("invalid func_26AD60 object");
     self->flags = (uint16_t)(self->flags & ~mask);
+    return 1;
+}
+
+int ps2_func_26A300(ps2_object_t *self, int32_t id) {
+    int32_t *ids;
+    if(self == NULL)
+        return object_error("invalid func_26A300 object");
+    if(self->f5E <= self->f5C) {
+        const int slots = self->f5E == 0 ? 0x18 : self->f5C * 2;
+        if(slots > INT16_MAX || (ids = malloc((size_t)slots * sizeof *ids)) == NULL)
+            return object_error("no memory for func_26A300");
+        for(int i = 0; i < slots; ++i)
+            ids[i] = self->f58 != NULL && i < self->f5C ? ((const int32_t *)self->f58)[i] : -1;
+        free(self->f58);
+        self->f58 = ids;
+        self->f5E = (int16_t)slots;
+    }
+    ((int32_t *)self->f58)[self->f5C++] = id;
     return 1;
 }
 
@@ -4793,11 +4826,40 @@ int ps2_object_master_bind_tasks(ps2_object_master_t *master,
     return 1;
 }
 
+static ps2_memory_reclaim_t memory_reclaim;
+static void *memory_reclaim_context;
+
+void ps2_memory_set_reclaim(ps2_memory_reclaim_t reclaim, void *context) {
+    memory_reclaim = reclaim;
+    memory_reclaim_context = context;
+}
+
+void *ps2_memory_calloc(size_t count, size_t size) {
+    void *data = calloc(count, size);
+    while(data == NULL && memory_reclaim != NULL &&
+          memory_reclaim(memory_reclaim_context) != 0)
+        data = calloc(count, size);
+    return data;
+}
+
+size_t ps2_memory_free_bytes(void) {
+#ifdef _arch_dreamcast
+    extern void *sbrk(ptrdiff_t increment);
+    struct mallinfo info = mallinfo();
+    uintptr_t top = (uintptr_t)sbrk(0);
+    uintptr_t limit = (uintptr_t)_arch_mem_top - 65536u; /* KOS sbrk limit */
+    return (size_t)info.fordblks + (top < limit ? limit - top : 0);
+#else
+    return 0;
+#endif
+}
+
 int ps2_object_master_table_load(ps2_object_master_table_t *table,
                                  const uint8_t *buf, size_t size) {
     genie_unit_t *units;
     ps2_object_damage_graphic_t *damage_storage;
     ps2_technology_attack_t *attribute_storage;
+    ps2_object_master_t *entries;
     unsigned present, i, j;
     size_t used, damage_total = 0, damage_next = 0;
     size_t attribute_total = 0, attribute_next = 0;
@@ -4833,7 +4895,16 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
         free(units);
         return object_error("civilization combat attribute allocation failed");
     }
+    entries = calloc(PS2_OBJECT_MASTER_LIMIT, sizeof(*entries));
+    if(entries == NULL) {
+        free(attribute_storage);
+        free(damage_storage);
+        free(units);
+        return object_error("civilization master table allocation failed");
+    }
     ps2_object_master_table_release(table);
+    table->entries = entries;
+    table->entry_count = PS2_OBJECT_MASTER_LIMIT;
     table->present = present;
     table->damage_storage = damage_storage;
     table->damage_storage_count = damage_total;
@@ -5042,7 +5113,7 @@ int ps2_object_master_table_load(ps2_object_master_table_t *table,
 
 void ps2_object_master_table_release(ps2_object_master_table_t *table) {
     if(table != NULL) {
-        for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
+        for(unsigned i = 0; table->entries != NULL && i < table->entry_count; ++i) {
             if(table->entries[i].dynamic_attributes) {
                 free(table->entries[i].attacks);
                 free(table->entries[i].armor);
@@ -5050,42 +5121,45 @@ void ps2_object_master_table_release(ps2_object_master_table_t *table) {
         }
         free(table->damage_storage);
         free(table->attribute_storage);
+        free(table->entries);
         memset(table, 0, sizeof(*table));
     }
 }
 
 int ps2_object_master_table_clone(ps2_object_master_table_t *table,
                                   const ps2_object_master_table_t *source) {
-    ps2_object_master_table_t *copy;
+    ps2_object_master_table_t built = {0}, *copy = &built;
     size_t damage_total = 0, attribute_total = 0, damage_next = 0, attribute_next = 0;
+    unsigned present = 0;
     if(table == NULL || source == NULL || table == source)
         return object_error("master table clone requires distinct tables");
     for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
         const ps2_object_master_t *master = source->master[i];
         if(master == NULL)
             continue;
+        ++present;
         damage_total += master->damage_count;
         if(master->attack_count > 0) attribute_total += (size_t)master->attack_count;
         if(master->armor_count > 0) attribute_total += (size_t)master->armor_count;
     }
-    copy = calloc(1, sizeof(*copy));
-    if(copy == NULL)
+    copy->entries = ps2_memory_calloc(present > 0 ? present : 1, sizeof(*copy->entries));
+    if(copy->entries == NULL)
         return object_error("player master table allocation failed");
+    copy->entry_count = present;
     if(damage_total != 0)
-        copy->damage_storage = calloc(damage_total, sizeof(*copy->damage_storage));
+        copy->damage_storage = ps2_memory_calloc(damage_total, sizeof(*copy->damage_storage));
     if(attribute_total != 0)
-        copy->attribute_storage = calloc(attribute_total, sizeof(*copy->attribute_storage));
+        copy->attribute_storage = ps2_memory_calloc(attribute_total, sizeof(*copy->attribute_storage));
     if((damage_total != 0 && copy->damage_storage == NULL) ||
        (attribute_total != 0 && copy->attribute_storage == NULL)) {
         ps2_object_master_table_release(copy);
-        free(copy);
         return object_error("player master record allocation failed");
     }
     copy->damage_storage_count = damage_total;
     copy->attribute_storage_count = attribute_total;
     for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i) {
         const ps2_object_master_t *master = source->master[i];
-        ps2_object_master_t *destination = &copy->entries[i];
+        ps2_object_master_t *destination = &copy->entries[copy->present];
         ps2_technology_master_clone_storage_t storage = {0};
         int result;
         if(master == NULL)
@@ -5112,8 +5186,7 @@ int ps2_object_master_table_clone(ps2_object_master_table_t *table,
         }
         if(result != 1) {
             ps2_object_master_table_release(copy);
-            free(copy);
-            return -1;
+                return -1;
         }
         destination->base_methods = master->base_methods;
         destination->create = master->create;
@@ -5128,10 +5201,6 @@ int ps2_object_master_table_clone(ps2_object_master_table_t *table,
     }
     ps2_object_master_table_release(table);
     *table = *copy;
-    for(unsigned i = 0; i < PS2_OBJECT_MASTER_LIMIT; ++i)
-        if(table->master[i] != NULL)
-            table->master[i] = &table->entries[i];
-    free(copy);
     return 0;
 }
 
@@ -5404,14 +5473,88 @@ void ps2_func_366F90(ps2_object_pool_t *pool) {
     }
     pool->recycled = pool->next = 0;
     pool->remaining = PS2_POOL_NORMAL_COUNT;
-    for(i = 0; i < PS2_POOL_NORMAL_COUNT; ++i)
-        pool->normal[i].pool_type = 0;
-    for(i = 0; i < PS2_POOL_TYPE10_COUNT; ++i)
-        pool->type10[i].pool_type = 0;
+    for(i = 0; i < PS2_POOL_NORMAL_BLOCKS * PS2_POOL_BLOCK_OBJECTS; ++i)
+        if(pool->normal[i / PS2_POOL_BLOCK_OBJECTS] != NULL)
+            pool->normal[i / PS2_POOL_BLOCK_OBJECTS][i % PS2_POOL_BLOCK_OBJECTS].pool_type = 0;
+    for(i = 0; i < PS2_POOL_TYPE10_BLOCKS * PS2_POOL_BLOCK_OBJECTS; ++i)
+        if(pool->type10[i / PS2_POOL_BLOCK_OBJECTS] != NULL)
+            pool->type10[i / PS2_POOL_BLOCK_OBJECTS][i % PS2_POOL_BLOCK_OBJECTS].pool_type = 0;
     for(i = 0; i < PS2_POOL_TYPE60_COUNT; ++i)
         pool->type60[i].pool_type = 0;
     for(i = 0; i < PS2_POOL_TYPE25_COUNT; ++i)
         pool->type25[i].pool_type = 0;
+}
+
+static ps2_object_t *pool_block_slot(ps2_object_t **blocks, size_t count, size_t index) {
+    ps2_object_t **block;
+    if(index >= count) {
+        object_error("object pool slot outside its original limit");
+        return NULL;
+    }
+    block = &blocks[index / PS2_POOL_BLOCK_OBJECTS];
+    if(*block == NULL) {
+        *block = ps2_memory_calloc(PS2_POOL_BLOCK_OBJECTS, sizeof(**block));
+        if(*block == NULL) {
+            object_error("object pool block allocation failed");
+            return NULL;
+        }
+    }
+    return &(*block)[index % PS2_POOL_BLOCK_OBJECTS];
+}
+
+ps2_object_t *ps2_object_pool_normal_slot(ps2_object_pool_t *pool, size_t index) {
+    return pool == NULL ? NULL :
+        pool_block_slot(pool->normal, PS2_POOL_NORMAL_COUNT, index);
+}
+
+ps2_object_t *ps2_object_pool_type10_slot(ps2_object_pool_t *pool, size_t index) {
+    return pool == NULL ? NULL :
+        pool_block_slot(pool->type10, PS2_POOL_TYPE10_COUNT, index);
+}
+
+void ps2_object_pool_release(ps2_object_pool_t *pool) {
+    size_t i;
+    if(pool == NULL)
+        return;
+    for(i = 0; i < PS2_POOL_NORMAL_BLOCKS; ++i) {
+        free(pool->normal[i]);
+        pool->normal[i] = NULL;
+    }
+    for(i = 0; i < PS2_POOL_TYPE10_BLOCKS; ++i) {
+        free(pool->type10[i]);
+        pool->type10[i] = NULL;
+    }
+}
+
+/* Lowest free slot, exactly as in one contiguous array. */
+static ps2_object_t *reserve_block_slot(ps2_object_t **blocks, size_t count, uint8_t type,
+                                        int *failed) {
+    size_t i;
+    for(i = 0; i < count; ++i) {
+        ps2_object_t *slot = pool_block_slot(blocks, count, i);
+        if(slot == NULL) {
+            *failed = 1;
+            return NULL;
+        }
+        if(slot->pool_type == 0) {
+            slot->pool_type = type;
+            return slot;
+        }
+    }
+    return NULL;
+}
+
+static int blocks_contain(ps2_object_t *const *blocks, size_t block_count, size_t count,
+                          const ps2_object_t *object) {
+    size_t i;
+    for(i = 0; i < block_count; ++i) {
+        uintptr_t base = (uintptr_t)blocks[i], address = (uintptr_t)object;
+        if(blocks[i] != NULL && address >= base &&
+           address - base < PS2_POOL_BLOCK_OBJECTS * sizeof(*object))
+            return (address - base) % sizeof(*object) == 0 &&
+                i * PS2_POOL_BLOCK_OBJECTS + (address - base) / sizeof(*object) < count;
+    }
+    return 0;
 }
 
 static ps2_object_t *reserve_slot(ps2_object_t *slots, size_t count, uint8_t type) {
@@ -5433,13 +5576,14 @@ static int valid_pool_counters(const ps2_object_pool_t *pool) {
 
 ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type) {
     ps2_object_t *object;
+    int failed = 0;
     if(pool == NULL) {
         object_error("invalid func_367230 pool");
         return NULL;
     }
     if(type == 10) {
-        object = reserve_slot(pool->type10, PS2_POOL_TYPE10_COUNT, type);
-        if(object != NULL)
+        object = reserve_block_slot(pool->type10, PS2_POOL_TYPE10_COUNT, type, &failed);
+        if(object != NULL || failed)
             return object;
         /* 0x367298: only exhausted type 10 falls through to the normal pool. */
     } else if(type == 60) {
@@ -5452,7 +5596,7 @@ ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type) {
         return NULL;
     }
     if(pool->recycled != 0) {
-        object = reserve_slot(pool->normal, PS2_POOL_NORMAL_COUNT, type);
+        object = reserve_block_slot(pool->normal, PS2_POOL_NORMAL_COUNT, type, &failed);
         if(object == NULL) {
             object_error("func_367230 recycled slot not found");
             return NULL;
@@ -5461,7 +5605,10 @@ ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type) {
     } else {
         if(pool->next == PS2_POOL_NORMAL_COUNT)
             return NULL;
-        object = &pool->normal[pool->next++];
+        object = ps2_object_pool_normal_slot(pool, (size_t)pool->next);
+        if(object == NULL)
+            return NULL;
+        ++pool->next;
         object->pool_type = type;
     }
     --pool->remaining;
@@ -5480,8 +5627,10 @@ static int pool_release_kind(const ps2_object_pool_t *pool,
     int in_type10, in_normal;
     if(pool == NULL)
         return object_error("invalid func_367470 pool");
-    in_type10 = pool_contains(pool->type10, PS2_POOL_TYPE10_COUNT, object);
-    in_normal = pool_contains(pool->normal, PS2_POOL_NORMAL_COUNT, object);
+    in_type10 = blocks_contain(pool->type10, PS2_POOL_TYPE10_BLOCKS,
+                               PS2_POOL_TYPE10_COUNT, object);
+    in_normal = blocks_contain(pool->normal, PS2_POOL_NORMAL_BLOCKS,
+                               PS2_POOL_NORMAL_COUNT, object);
     if(!in_type10 && !in_normal &&
        !pool_contains(pool->type60, PS2_POOL_TYPE60_COUNT, object) &&
        !pool_contains(pool->type25, PS2_POOL_TYPE25_COUNT, object))
@@ -6421,6 +6570,69 @@ int ps2_func_1DCAA0(ps2_object_t *self, const ps2_object_master_t *master,
     if(self->vtable == NULL || self->vtable->refresh_heading == NULL)
         return object_error("func_1DCAA0 vt+2E8 not ported");
     return self->vtable->refresh_heading(self, view != NULL ? view->sprites : NULL) < 0 ? -1 : 1;
+}
+
+static int master_upgrade_graphic(ps2_object_t *self, const ps2_graphic_t *graphic,
+                                  const ps2_object_master_change_view_t *view) {
+    if(graphic == NULL)
+        return 1;
+    if(self->vtable == NULL || self->vtable->set_graphic == NULL)
+        return object_error("master upgrade vt+4C not ported");
+    return self->vtable->set_graphic(self, view != NULL ? view->graphics : NULL,
+                                     graphic) < 0 ? -1 : 1;
+}
+
+int ps2_func_267C20(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_object_master_change_view_t *view) {
+    const ps2_object_master_t *old;
+    const ps2_graphic_t *graphic = NULL;
+    float hitpoints;
+    int result;
+    if(self == NULL || master == NULL || self->master == NULL)
+        return object_error("invalid func_267C20 object/new/current master");
+    if(self->tile != NULL && self->state == 2) {
+        if(self->vtable == NULL || self->vtable->remove_vision == NULL ||
+           self->vtable->reveal == NULL)
+            return object_error("func_267C20 vt+F8/F4 not ported");
+        if(self->vtable->remove_vision(self, self->owner, 0, -1, 0) < 0 ||
+           self->vtable->reveal(self, self->owner, 0, ps2_func_123350(master->los), 0) < 0)
+            return -1;
+    }
+    if(self->master->hitpoints == 0)
+        hitpoints = self->hitpoints;
+    else
+        hitpoints = (float)((int32_t)master->hitpoints *
+                            (int32_t)(int16_t)ps2_func_123350(self->hitpoints) /
+                            (int32_t)self->master->hitpoints);
+    self->hitpoints = (float)self->master->hitpoints;
+    if(master_change_damage(self, view) < 0)
+        return -1;
+    if(self->graphic == self->master->standing_graphic)
+        graphic = master->standing_graphic;
+    else if(self->graphic == self->master->dying_graphic)
+        graphic = master->dying_graphic;
+    self->hitpoints = hitpoints;
+    if(master_upgrade_graphic(self, graphic, view) < 0)
+        return -1;
+    old = self->master;
+    self->master = master;
+    result = master_change_damage(self, view);
+    self->master = old;
+    return result;
+}
+
+int ps2_func_1DF2C0(ps2_object_t *self, const ps2_object_master_t *master,
+                    const ps2_object_master_change_view_t *view) {
+    const ps2_graphic_t *graphic = NULL;
+    if(self == NULL || master == NULL || self->master == NULL)
+        return object_error("invalid func_1DF2C0 object/new/current master");
+    if(self->graphic == self->master->walking_graphic)
+        graphic = master->walking_graphic;
+    else if(self->graphic == self->master->secondary_walking_graphic)
+        graphic = master->secondary_walking_graphic;
+    if(master_upgrade_graphic(self, graphic, view) < 0)
+        return -1;
+    return ps2_func_267C20(self, master, view);
 }
 
 int ps2_func_139DE0(ps2_object_t *self, const ps2_object_master_t *master,
@@ -7444,6 +7656,52 @@ int ps2_func_270530(ps2_object_t *self, const ps2_object_production_cancel_view_
     self->f159 = (uint8_t)(self->f159 + 1);
     ps2_func_26FF60(self);
     return 1;
+}
+
+int ps2_func_26FFB0(ps2_object_t *self, int16_t id, int32_t quantity,
+                    const ps2_object_production_cancel_view_t *view) {
+    int entry, count = (int16_t)quantity;
+    float population;
+    if(self == NULL || view == NULL || self->owner == NULL || count < 0 ||
+       (self->f157 != 0 && self->f150 == NULL))
+        return object_error("invalid func_26FFB0 building/view/queue");
+    for(entry = (int)self->f157 - 1; entry >= 0 && self->f150[entry].id != id; --entry)
+        ;
+    if(entry < 0)
+        return 0;
+    if(count > self->f150[entry].count)
+        count = self->f150[entry].count;
+    for(int i = 0; i < count; ++i)
+        if(ps2_func_2E04D0(self->owner, id) < 0)
+            return -1;
+    if(ps2_func_2E6C60(self->owner, id, &population) < 0)
+        return -1;
+    if(self->owner->vtable == NULL || self->owner->vtable->add_resource == NULL)
+        return object_error("func_26FFB0 owner vt+7C not ported");
+    volatile float reserved = (float)count * -population;
+    if(self->owner->vtable->add_resource(self->owner, 0x50, reserved, 0) < 0)
+        return -1;
+    self->f150[entry].count = (int16_t)(self->f150[entry].count - count);
+    self->f158 = (uint8_t)(self->f158 - count);
+    self->f159 = (uint8_t)(self->f159 + 1);
+    if(self->f150[entry].count < 1) {
+        self->f157 = (uint8_t)(self->f157 - 1);
+        for(int i = entry; i < self->f157; ++i)
+            self->f150[i] = self->f150[i + 1];
+        if(entry == 0) {
+            if(self->f154 != -1) {
+                if(view->game_notify == NULL)
+                    return object_error("func_26FFB0 game vt+44 not ported");
+                if(view->game_notify(view->game, 0x7D, self->owner->number, self->f154) < 0)
+                    return -1;
+                self->f154 = -1;
+            }
+            if(ps2_func_138D10(self->f14C, view->queue) < 0)
+                return -1;
+        }
+    }
+    ps2_func_26FF60(self);
+    return count;
 }
 
 int ps2_func_1950D0(ps2_object_t *self, ps2_object_player_t *owner,

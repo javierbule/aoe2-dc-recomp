@@ -1,4 +1,7 @@
 #include "ps2_action_k7C.h"
+#include "ps2_action_dispatch.h"
+#include "ps2_behavior.h"
+#include "ps2_object.h"
 #include "ps2_tribe.h"
 
 #include <stdio.h>
@@ -137,12 +140,11 @@ int ps2_func_35FF60(ps2_action_state_t *self, const ps2_action_queue_view_t *que
     return k7C_state(self, 1, queue) < 0 ? -1 : 1;
 }
 
-static int k7D_complete(ps2_action_state_t *self, const ps2_action_k7C_view_t *view) {
+/* The owner stands with its parts, as in 35FB70 and 365210. */
+static int k7C_stand(ps2_action_state_t *self, const ps2_action_k7C_view_t *view) {
     const ps2_object_master_t *master, *part;
     ps2_object_player_t *player;
-    ps2_object_t *owner, *target, *created;
-    ps2_behavior_slot_t *slot;
-    float y, value;
+    ps2_object_t *owner, *created;
     owner = self->owner;
     if(owner->vtable == NULL || owner->vtable->set_graphic == NULL)
         return k7C_error("missing original owner vt+4C");
@@ -168,6 +170,15 @@ static int k7D_complete(ps2_action_state_t *self, const ps2_action_k7C_view_t *v
             created->hitpoints = self->owner->hitpoints;
         }
     }
+    return 1;
+}
+
+static int k7D_complete(ps2_action_state_t *self, const ps2_action_k7C_view_t *view) {
+    ps2_object_t *owner, *target;
+    ps2_behavior_slot_t *slot;
+    float y, value;
+    if(k7C_stand(self, view) < 0)
+        return -1;
     self->transform_f58 = 2;
     if(k7C_state(self, 1, view->queue) < 0)
         return -1;
@@ -248,6 +259,143 @@ int ps2_func_365210(ps2_action_state_t *self, const ps2_action_k7C_view_t *view)
     if(distance <= self->f44)
         return k7C_state(self, 6, view->queue) < 0 ? -1 : 0;
     return 0;
+}
+
+static int k7C_fold(ps2_object_t *owner, const ps2_action_k7C_view_t *view) {
+    const ps2_object_graphic_view_t *graphics = view->queue != NULL ? view->queue->graphics : NULL;
+    int16_t id;
+    if(owner == NULL || owner->master == NULL || owner->vtable == NULL ||
+       owner->vtable->set_graphic == NULL)
+        return k7C_error("missing original folding owner vt+4C");
+    id = owner->master->construction_graphic_id;
+    if(id >= 0 && (graphics == NULL || graphics->graphics == NULL ||
+                   (size_t)id >= graphics->graphic_count))
+        return k7C_error("missing original folding graphic");
+    return owner->vtable->set_graphic(owner, graphics, id < 0 ? NULL : graphics->graphics[id]) < 0
+               ? -1 : 1;
+}
+
+int ps2_func_35FD50(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_queue_view_t *queue) {
+    if(self == NULL)
+        return k7C_error("invalid func_35FD50 action");
+    return mode != 0 ? k7C_state(self, 6, queue) : 1;
+}
+
+int ps2_func_35FD80(ps2_action_state_t *self, int32_t state, const ps2_action_k7C_view_t *view) {
+    if(self == NULL || view == NULL)
+        return k7C_error("invalid func_35FD80 action/view");
+    self->f0C = (uint8_t)state;
+    if(self->f0C != 6)
+        return 1;
+    self->transform_f58 = 1;
+    if(k7C_fold(self->owner, view) < 0)
+        return -1;
+    self->f2C = 0u;
+    for(int i = 0; i < 4; ++i) {
+        ps2_object_t *part = self->owner->child[i];
+        if(part == NULL)
+            continue;
+        if(view->object_vt7C == NULL)
+            return k7C_error("missing original part vt+7C");
+        if(view->object_vt7C(part) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+int ps2_func_35FB70(ps2_action_state_t *self, const ps2_action_k7C_view_t *view) {
+    ps2_object_t *owner;
+    ps2_behavior_slot_t *slot = NULL;
+    if(self == NULL || view == NULL || (owner = self->owner) == NULL || owner->vtable == NULL ||
+       owner->vtable->get_behavior == NULL)
+        return k7C_error("invalid func_35FB70 action/view");
+    if(owner->vtable->get_behavior(owner, &slot) < 0)
+        return -1;
+    if(slot != NULL) {
+        if(owner->vtable->notify_event == NULL)
+            return k7C_error("missing original owner vt+168");
+        if(owner->vtable->notify_event(owner, owner->id, owner->id, 0x1FA, 0x277, 0, 0) < 0)
+            return -1;
+    }
+    if(self->transform_f58 == 1 && owner->state < 3) {
+        self->transform_f58 = 0;
+        if(k7C_stand(self, view) < 0)
+            return -1;
+    }
+    return ps2_func_13B820(self, view->queue);
+}
+
+int ps2_func_365000(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_queue_view_t *queue) {
+    if(self == NULL)
+        return k7C_error("invalid func_365000 action");
+    return mode != 0 ? k7C_state(self, 0xB, queue) : 1;
+}
+
+/* The master a unit becomes, NULL when it has none. */
+static int k7C_other(const ps2_object_t *owner, const ps2_object_master_t **out) {
+    *out = NULL;
+    if(owner == NULL || owner->master == NULL || owner->owner == NULL)
+        return k7C_error("missing original action owner master");
+    return owner->master->f1A2 == -1 ? 1 : k7C_master(owner->owner, owner->master->f1A2, out);
+}
+
+int ps2_func_365030(ps2_action_state_t *self, int32_t state, const ps2_action_k7C_view_t *view) {
+    const ps2_object_master_t *other;
+    ps2_action_state_t *mine, *walk;
+    if(self == NULL || view == NULL || view->queue == NULL)
+        return k7C_error("invalid func_365030 action/view");
+    if(ps2_func_138D10(self->children, view->queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    if(self->f0C == 6) {
+        if(k7C_other(self->owner, &other) < 0)
+            return -1;
+        if(other == NULL)
+            return k7C_state(self, 0xD, view->queue);
+        /* Changing the master empties the list, so this action leaves it. */
+        if(ps2_func_139620(self->owner->fCC, &mine, view->queue) < 0 ||
+           k7C_change_master(self->owner, other, view->queue) < 0)
+            return -1;
+        if(mine != NULL && ps2_func_1396A0(self->owner->fCC, mine, view->queue) < 0)
+            return -1;
+        if(k7C_fold(self->owner, view) < 0)
+            return -1;
+        self->f2C = 0u;
+        self->transform_f58 = 1;
+        return 1;
+    }
+    if(self->f0C != 0xB)
+        return 1;
+    if((walk = ps2_func_366C30(view->queue->actions)) == NULL)
+        return k7C_state(self, 0xD, view->queue);
+    if(self->owner == NULL || self->owner->master == NULL)
+        return k7C_error("missing original action owner master");
+    if((self->target == NULL
+            ? ps2_func_34FA60(walk, self->owner, self->owner->master->walking_graphic, self->x,
+                              self->y, 0.0f, self->f44, view->queue)
+            : ps2_func_34FB10(walk, self->owner, self->target,
+                              self->owner->master->walking_graphic, self->f44, view->queue)) < 0)
+        return -1;
+    walk->f3C = 1; /* 13C460 */
+    return ps2_func_139430(self->children, walk, view->queue);
+}
+
+int ps2_func_364EF0(ps2_action_state_t *self, const ps2_action_k7C_view_t *view) {
+    const ps2_object_master_t *other;
+    if(self == NULL || view == NULL)
+        return k7C_error("invalid func_364EF0 action/view");
+    if(self->transform_f58 == 1 && self->owner != NULL && self->owner->state < 3) {
+        if(k7C_other(self->owner, &other) < 0)
+            return -1;
+        if(other != NULL) {
+            self->transform_f58 = 0;
+            if(k7C_change_master(self->owner, other, view->queue) < 0)
+                return -1;
+        }
+    }
+    return ps2_func_13B820(self, view->queue);
 }
 
 int ps2_func_365650(ps2_action_state_t *self, const ps2_action_queue_view_t *queue) {
@@ -406,6 +554,67 @@ int ps2_func_35E7C0(ps2_action_state_t *self, const ps2_action_k7C_view_t *view)
         case 4: return k84_state4(self, view);
         default: return 0;
     }
+}
+
+int ps2_func_35E680(ps2_action_state_t *self, int32_t mode,
+                    const ps2_action_dispatch_view_t *view) {
+    (void)mode;
+    if(self == NULL || view == NULL)
+        return k7C_error("invalid func_35E680 action/view");
+    return k7C_state(self, 4, view->queue);
+}
+
+/* State4 of kinds 0x84 and 0x88: walk to the relic or to the monastery. */
+static int k84_walk(ps2_action_state_t *self, int32_t state, int right_target,
+                    const ps2_action_dispatch_view_t *view) {
+    ps2_action_state_t *walk;
+    const ps2_action_queue_view_t *queue = view->queue;
+    if(queue == NULL)
+        return k7C_error("missing relic action queue");
+    if(ps2_func_138D10(self->children, queue) < 0)
+        return -1;
+    self->f0C = (uint8_t)state;
+    if(self->f0C != 4)
+        return 1;
+    if(!right_target || (walk = ps2_func_366C30(queue->actions)) == NULL)
+        return k7C_state(self, 0xD, queue);
+    if(self->command == NULL)
+        return k7C_error("missing relic action task");
+    if(ps2_func_34FB10(walk, self->owner, self->target, self->command->graphics[0], 0.0f,
+                       queue) < 0)
+        return -1;
+    walk->f3C = 1; /* 13C460 */
+    return ps2_func_139430(self->children, walk, queue);
+}
+
+int ps2_func_35E6A0(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_dispatch_view_t *view) {
+    if(self == NULL || view == NULL)
+        return k7C_error("invalid func_35E6A0 action/view");
+    return k84_walk(self, state, self->target != NULL && self->target->master != NULL &&
+                                     self->target->master->unit_class == 0x2A, view);
+}
+
+int ps2_func_35D0B0(ps2_action_state_t *self, int32_t state,
+                    const ps2_action_dispatch_view_t *view) {
+    if(self == NULL || view == NULL)
+        return k7C_error("invalid func_35D0B0 action/view");
+    return k84_walk(self, state, self->target != NULL && self->target->master != NULL &&
+                                     self->target->master->id == 0x68, view);
+}
+
+int ps2_func_35E600(ps2_action_state_t *self, const ps2_action_dispatch_view_t *view) {
+    ps2_object_t *owner;
+    ps2_behavior_slot_t *slot;
+    if(self == NULL || view == NULL || (owner = self->owner) == NULL || owner->vtable == NULL ||
+       owner->vtable->get_behavior == NULL || owner->vtable->notify_event == NULL)
+        return k7C_error("invalid func_35E600 action/owner");
+    if(owner->vtable->get_behavior(owner, &slot) < 0)
+        return -1;
+    if(slot != NULL &&
+       owner->vtable->notify_event(owner, owner->id, owner->id, 0x1FA, 0x277, 0, 0) < 0)
+        return -1;
+    return ps2_func_13B820(self, view->queue);
 }
 
 int ps2_func_35ECE0(ps2_action_state_t *self, const ps2_action_queue_view_t *queue) {

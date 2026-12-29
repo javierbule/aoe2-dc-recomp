@@ -71,10 +71,11 @@ typedef struct {
     int player_count;  /* world+0x50: players 1..player_count-1 are shown */
     uint32_t elapsed_ms;
     uint8_t active_player;
+    uint8_t reason; /* world+0x32: 100 wonder, 101 relics */
     uint8_t civilization[PS2_SCORE_MAX_PLAYERS];
     uint8_t present[PS2_SCORE_MAX_PLAYERS];
     uint8_t status[PS2_SCORE_MAX_PLAYERS]; /* player+0xBA6: 1 won, 2 lost */
-    uint8_t color[PS2_SCORE_MAX_PLAYERS];  /* player+0xC68 colour id */
+    uint8_t color[PS2_SCORE_MAX_PLAYERS];  /* player+0xC68 -> +0: 0 blue, 1 red... */
     uint8_t team[PS2_SCORE_MAX_PLAYERS];   /* world+0x9E2A: <2 means no team */
     char name[PS2_SCORE_MAX_PLAYERS][PS2_SCORE_NAME_SIZE];
     ps2_score_t score[PS2_SCORE_MAX_PLAYERS];

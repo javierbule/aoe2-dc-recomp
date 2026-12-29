@@ -11,6 +11,7 @@ extern "C" {
 struct ps2_live_world;
 struct ps2_object;
 struct ps2_object_registry;
+struct ps2_ai_units;
 
 typedef struct ps2_ai_rule {
     uint16_t node_root;
@@ -51,6 +52,8 @@ typedef struct ps2_ai_player {
     int32_t last_rand;
     uint32_t econ_accum_ms;
     int32_t native_production_buildings[10]; /* original1F380..1F3A4 */
+    struct ps2_ai_units *units;   /* NULL before PS2_RULES_AI_UNITS */
+    struct ps2_ai_script *script; /* NULL before PS2_RULES_SCRIPTS */
 } ps2_ai_player_t;
 
 /* Original building-category classifier and acceptance cache writer.
