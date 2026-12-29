@@ -19,15 +19,17 @@ replaces the PS2 hardware services with Dreamcast equivalents:
 | PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
 | Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
 
-Status: **[Beta 0.1.1](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.1)
+Status: **[Beta 0.1.2](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.2)
 (experimental pre-release)**. Packaged Builders are available for Windows, macOS
 and Linux (x86-64). See the [changelog](CHANGELOG.md) for what changed.
 The game boots and plays on **real Dreamcast hardware** and in Flycast:
-menus, the campaign flow, the William Wallace tutorial and Random Map /
-Regicide / Death Match games against up to three AI players.
+menus, the 31 campaign missions and Random Map / Regicide / Death Match games
+against up to three AI players. Games can be saved on a VMU.
 As in the PS2 original, skirmishes allow 2–4 players in total: open
 **Settings** in the game lobby and change **Other Players** (1–3).
-Bugs and missing features remain; see
+The changes made since 0.1.1 have been tested on a Mac and in Flycast, not yet
+on a console. Bugs and missing features remain, among them network play; see
+the [changelog](CHANGELOG.md) for the known gaps and
 the [documentation index](docs/README.md) for the current developer guide and
 the historical investigation notes (Spanish).
 
@@ -119,7 +121,7 @@ It contains only the Builder, no game data. Run it from the folder that holds
 your PS2 image:
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.1 \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.2 \
   "SLES_502.82.iso" -o disc.cdi
 ```
 
@@ -188,7 +190,7 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 1. `make builder-payload`.
 2. Follow the [release checklist](builder/README.md#release-checklist), including
    the runtime redistribution review. The tag must match the Builder version
-   (`v0.1.1` for version `0.1.1`).
+   (`v0.1.2` for version `0.1.2`).
 3. Create a draft GitHub release and attach `build/aoe2dc-payload.zip`
    before publishing the release.
 4. The [build-release](.github/workflows/build-release.yml) workflow verifies
