@@ -67,6 +67,12 @@ That checkout is ignored, not vendored, and is not included in this project's
 license grant. Do not copy its bundled executables or proprietary tools
 into the tracked tree.
 
+The executable published with 0.1.2 was built with small local changes to three
+files of that checkout (`include/game_window.h`, `src/app/screen_manager.cpp` and
+`src/app/tribe_app.cpp`) that are not included here. A clean checkout builds and
+starts, but gives a different executable, and `test-runtime` and `test-hal`
+(also with `-sanitize`) do not compile with it.
+
 ## First local disc build
 
 Only the PAL SLES-50282 disc is currently supported. The engine still uses

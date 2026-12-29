@@ -15,6 +15,11 @@ has none), the keyboard shortcuts screen stays disabled, soldiers already in a f
 look for a better target, a single unit cannot be taken out of a building, and
 normal speed is half that of the PS2 game.
 
+The published executable was built with small local changes to three files of
+`age-of-empires-2-decomp` that are not included, so a clean checkout builds a
+different one and two tests do not compile; see the
+[development guide](docs/DEVELOPMENT.md).
+
 ### Missions and siege
 
 - **Every mission starts in the age and with the technologies its author chose.** All of

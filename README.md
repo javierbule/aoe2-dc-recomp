@@ -168,6 +168,8 @@ source layout, test targets and generated files. The usual first build is:
 # Public decompilation the engine is recompiled from (not vendored)
 git clone https://github.com/samuelcaldas/age-of-empires-2-decomp \
     third_party/age-of-empires-2-decomp
+# The published 0.1.2 executable also has three small local changes to it;
+# see docs/DEVELOPMENT.md.
 git -C third_party/age-of-empires-2-decomp checkout 505de76dfcb1f3a2eab081a4370d517cb16025ee
 
 source ~/dctools/kos/environ.sh
