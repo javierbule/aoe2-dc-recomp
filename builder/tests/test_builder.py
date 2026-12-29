@@ -118,7 +118,7 @@ class BuilderTest(unittest.TestCase):
                     patch.object(pipeline, '__file__', fake_pipeline):
                 def capture_overlays(entries, *_args, **_kwargs):
                     for target, path in entries.items():
-                        if target.endswith('-MULT.BIN'):
+                        if target.endswith(('-MULT.BIN', '-HIST.BIN')):
                             with open(path, 'rb') as overlay:
                                 packaged_overlays[target] = overlay.read()
                     return image.return_value
@@ -134,10 +134,11 @@ class BuilderTest(unittest.TestCase):
                 self.assertIn('LANG/%s.ELF' % language, packaged)
             self.assertEqual(packaged['LANG/EN.ELF'], packaged['AGE2.ELF'])
             for language in ('EN', 'FR', 'GR', 'IT', 'SP'):
-                target = 'LANG/%s-MULT.BIN' % language
-                self.assertIn(target, packaged)
-                self.assertEqual(packaged_overlays[target],
-                                 files['%s/MULTIMCD.BIN' % language])
+                for overlay, name in (('MULTIMCD', 'MULT'), ('HIST_CD', 'HIST')):
+                    target = 'LANG/%s-%s.BIN' % (language, name)
+                    self.assertIn(target, packaged)
+                    self.assertEqual(packaged_overlays[target],
+                                     files['%s/%s.BIN' % (language, overlay)])
             self.assertEqual(fractions[len(required) - 1], 0.25)
             self.assertEqual(fractions, sorted(fractions))
             self.assertEqual(fractions[-1], 1.0)

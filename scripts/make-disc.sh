@@ -37,6 +37,10 @@ for language in EN FR GR IT SP; do
         echo "ERROR: falta LANG/$language-MULT.BIN. Ejecuta scripts/prepare-disc.sh primero." >&2
         exit 1
     }
+    [ -f "build/disc/LANG/$language-HIST.BIN" ] || {
+        echo "ERROR: falta LANG/$language-HIST.BIN. Ejecuta scripts/prepare-disc.sh primero." >&2
+        exit 1
+    }
 done
 
 mkdir -p build/cd_root
@@ -66,6 +70,7 @@ for language in BOOT EN FR GR IT SP; do
 done
 for language in EN FR GR IT SP; do
     cp "build/disc/LANG/$language-MULT.BIN" "build/cd_root/LANG/$language-MULT.BIN"
+    cp "build/disc/LANG/$language-HIST.BIN" "build/cd_root/LANG/$language-HIST.BIN"
 done
 mkdir -p build/cd_root/MEDIA
 cp build/disc/MEDIA/MSLOGO.MPG build/disc/MEDIA/ESLOGO.MPG build/disc/MEDIA/AGE2.MPG build/cd_root/MEDIA/

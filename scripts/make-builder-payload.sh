@@ -20,6 +20,12 @@ mkdir -p "$OUT"
 temporary="$(mktemp -d build/payload.XXXXXX)"
 trap 'rm -rf "$temporary"' EXIT
 "$OBJCOPY" -R .stack -O binary build/aoe2dc.elf "$temporary/aoe2dc.bin"
+# The banner of KallistiOS names the user, machine and folder that built it.
+LC_ALL=C perl -0777 -pi -e 's{[\w.-]+\@[\w.-]+:/[^\n\0]*}{" " x length $&}ge' "$temporary/aoe2dc.bin"
+if LC_ALL=C grep -aqF "$HOME" "$temporary/aoe2dc.bin"; then
+    echo "ERROR: the payload names a folder of this computer." >&2
+    exit 1
+fi
 "$SCRAMBLE" "$temporary/aoe2dc.bin" "$OUT/1ST_READ.BIN"
 if [ -f assets/boot-credit.png ]; then
     "$MAKEIP" -l assets/boot-credit.png -s "$temporary/credit.mr"

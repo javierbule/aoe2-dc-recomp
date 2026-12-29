@@ -87,4 +87,21 @@ do
     fi
     mv "$temporary" "$destination/LANG/$1-MULT.BIN"
 done
+for entry in \
+    'EN bc53c25a9d240f15ed11d4f619b894b57f48de9f' \
+    'FR 8611224e25dea67139ce0db14840613a3125a132' \
+    'GR 86d040cf4f96a28cc66ee45e0c13799552aeea01' \
+    'IT 284e38ddaa2d80c054156ee24695394fb2319b87' \
+    'SP 561c9c7bb61dde48d5ad20e41a407b2ddf298ba9'
+do
+    set -- $entry
+    temporary="$destination/LANG/$1-HIST.BIN.tmp"
+    7z x -so "$iso" "$1/HIST_CD.BIN" > "$temporary"
+    actual=$(shasum -a 1 "$temporary" | cut -d ' ' -f 1)
+    if [ "$actual" != "$2" ]; then
+        echo "HIST_CD distinto de SLES-50282: $1 (SHA-1: $actual)." >&2
+        exit 1
+    fi
+    mv "$temporary" "$destination/LANG/$1-HIST.BIN"
+done
 echo "ELF, recursos y catalogo de audio verificados en $destination/"
