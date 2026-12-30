@@ -67,7 +67,7 @@ That checkout is ignored, not vendored, and is not included in this project's
 license grant. Do not copy its bundled executables or proprietary tools
 into the tracked tree.
 
-The executable published with 0.1.2 was built with small local changes to three
+The executables published with 0.1.2 and 0.1.3 were built with small local changes to three
 files of that checkout (`include/game_window.h`, `src/app/screen_manager.cpp` and
 `src/app/tribe_app.cpp`) that are not included here. A clean checkout builds and
 starts, but gives a different executable, and `test-runtime` and `test-hal`
@@ -2481,3 +2481,24 @@ git diff --cached --name-status
 
 Review the staged paths explicitly. Do not force-add game data, archives,
 virtual environments, payload binaries or generated disc images.
+
+## Edges between terrains and of the fog
+
+Added after 0.1.2, in `src/dc_live_play.c`. All the data is read from the
+player's own disc when a game starts.
+
+- `3213B0` draws a tile whose neighbours have a terrain of higher priority
+  (`map+B8 + terrain*1A0`) together with those terrains. `323330` picks each
+  texture, `319410` the shape of each neighbour and `319A60` mixes the texels with
+  the masks of resource 97: four sets of 31 masks of 931 texels, of which the
+  first two are the same. Mixed tiles are kept in a cache of 1,024 places that
+  gives way when memory is needed.
+- `3189B0` reads the edges of the fog (resource 90) and of what is not explored
+  (91): runs of pixels for 17 slopes and 47 combinations of neighbours. `321020`
+  finds the neighbours beyond and `31EEC0` draws. The edge of the map counts as not
+  explored, and not as fog. The first list of each slope is the shape of the whole
+  tile, which the sloped tiles of the port now follow.
+- This is only drawing: neither what the player sees nor what the computer players
+  know changes. The minimap is as it was.
+- Not ported: the light on the slopes (`319DD0`, resources 92 and 94 to 96) and the help
+  of the statistics page, whose notice (picture `0xDBB1`) is not drawn.

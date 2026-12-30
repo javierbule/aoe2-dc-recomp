@@ -1575,17 +1575,15 @@ static void hal_game_settings_text(const hal_ui_t *u, int item, char *out,
 
 static void hal_game_settings_summary(const hal_ui_t *u, char *out,
                                       size_t out_size) {
-  int i, used = 0;
+  int used = 0;
   unsigned victory_id = 0x265c;
-  const char *map_size = ps2_ui_string(0x2973);
+  const char *map_size;
   const char *age = ps2_ui_string(0x10e7);
   const char *resources = ps2_ui_string(0x10e7);
   const char *reveal = ps2_ui_string(0x261b);
   const char *difficulty = ps2_ui_string(0x2bd2);
   const char *yes = ps2_ui_string(0x0fa3);
   const char *no = ps2_ui_string(0x0fa4);
-  static const unsigned map_size_ids[] = {
-      0x2973, 0x2974, 0x2975, 0x2976, 0x2977, 0x2978};
   if (u->settings.victory == 1)
     victory_id = 0x265f;
   else if (u->settings.victory == 7)
@@ -1602,10 +1600,8 @@ static void hal_game_settings_summary(const hal_ui_t *u, char *out,
     else
       victory_id = 0x2676;
   }
-  for (i = 0; i < 4; ++i)
-    if (u->settings.map_size == hal_map_sizes[i])
-      break;
-  map_size = ps2_ui_string(map_size_ids[i < 4 ? i : 0]);
+  map_size = ps2_ui_string(u->settings.map_size <= 96 ? 0x2973 : /* as the dialog */
+                           u->settings.map_size <= 120 ? 0x2974 : 0x2975);
   if (u->settings.starting_age >= 2 && u->settings.starting_age <= 6)
     age = ps2_ui_string(0x1067u + (unsigned)u->settings.starting_age);
   if (u->settings.resources >= 1 && u->settings.resources <= 3)
@@ -3050,7 +3046,6 @@ enum {
   HAL_ACH_MARK_SLP = 0xC64E,
   HAL_ACH_BUTTON_SLP = 0xC650,
   HAL_ACH_TEAM_SLP = 0xC651,
-  HAL_ACH_HELP_SLP = 0xDBB1,
   HAL_ACH_TIMELINE_SLP = 0xDBAF,
   HAL_ACH_TABS = 5,
   HAL_ACH_QUIT = 5,
@@ -3676,8 +3671,9 @@ static int hal_compose_achievements(hal_ui_t *u, const hal_sin_t *s,
                         2 * i + (i == tab - 1 ? 0 : 1), hal_ach_tab_x[i],
                         0x180) != 0)
       return -1;
-  if (hal_draw_sprite(u, HAL_ACH_HELP_SLP, 0, 0xA0, 0x171) != 0 ||
-      hal_draw_sprite(u, HAL_ACH_BUTTON_SLP, u->selected == HAL_ACH_QUIT, 0x1E0,
+  /* 0xDBB1, the notice of the triangle button for the help, is left out: the
+   * help of this page is not in the port. */
+  if (hal_draw_sprite(u, HAL_ACH_BUTTON_SLP, u->selected == HAL_ACH_QUIT, 0x1E0,
                       0x171) != 0)
     return -1;
   for (i = 0; i < HAL_ACH_TABS; ++i) {
@@ -4757,26 +4753,15 @@ static int hal_menu_input(hal_ui_t *u, int dir, int accept, int back) {
     return 1;
   }
   if (dir >= 0) {
-    if (u->screen == DC_SCREEN_GAME_SETTINGS &&
-        (dir == MENU_LEFT || dir == MENU_RIGHT)) {
-      hal_game_settings_adjust(u, u->selected,
-                               dir == MENU_RIGHT ? 1 : -1);
-      return u->selected > 0;
-    }
-    if (u->screen == DC_SCREEN_SETTINGS_DIALOG &&
-        (dir == MENU_LEFT || dir == MENU_RIGHT)) {
-      hal_settings_dialog_adjust(u, u->selected,
-                                 dir == MENU_RIGHT ? 1 : -1);
-      return 1;
-    }
-    if (u->screen == DC_SCREEN_CIV_DIALOG &&
-        (dir == MENU_LEFT || dir == MENU_RIGHT)) {
-      hal_civ_dialog_adjust(u, u->selected, dir == MENU_RIGHT ? 1 : -1);
-      return 1;
-    }
-    if (u->screen == DC_SCREEN_OPTIONS &&
-        (dir == MENU_LEFT || dir == MENU_RIGHT)) {
-      hal_options_adjust(u, u->selected - 1, dir == MENU_RIGHT ? 1 : -1, 0);
+    if ((dir == MENU_LEFT || dir == MENU_RIGHT) &&
+        ps2_menu_steps(u->screen, u->selected)) {
+      const int delta = dir == MENU_RIGHT ? 1 : -1;
+      if (u->screen == DC_SCREEN_GAME_SETTINGS)
+        hal_game_settings_adjust(u, u->selected, delta);
+      else if (u->screen == DC_SCREEN_SETTINGS_DIALOG)
+        hal_settings_dialog_adjust(u, u->selected, delta);
+      else
+        hal_options_adjust(u, u->selected - 1, delta, 0);
       return 1;
     }
     int moved = ps2_menu_move(u->screen, u->selected, (menu_direction_t)dir);
@@ -6250,11 +6235,11 @@ int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path) {
         rc = -1;
       }
       u->selected = 0;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 5;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 9;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       if (!hal_menu_input(u, -1, 0, 1) ||
           u->screen != DC_SCREEN_GAME_SETTINGS || u->selected != 4 ||
           u->settings.player_civ != 0 || u->settings.player_color[1] != 1 ||
@@ -6265,17 +6250,17 @@ int dc_decomp_verify_screens(const char *alldata_path, const char *elf_path) {
       u->selected = 4;
       hal_menu_input(u, -1, 1, 0);
       u->selected = 0;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 1;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 2;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 3;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 5;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 9;
-      hal_menu_input(u, MENU_RIGHT, 0, 0);
+      hal_menu_input(u, -1, 1, 0);
       u->selected = 13;
       if (!hal_menu_input(u, -1, 1, 0) ||
           u->screen != DC_SCREEN_GAME_SETTINGS || u->selected != 4 ||

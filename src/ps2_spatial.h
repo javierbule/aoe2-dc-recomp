@@ -19,6 +19,7 @@ typedef struct {
     int16_t alternate;              /* map+14C + terrain*1A0 */
     int32_t priority;               /* map+B4 + terrain*1A0 */
     uint8_t enabled;                /* map+8C + terrain*1A0 */
+    uint8_t blend;                  /* map+B8 + terrain*1A0, row of 489B00 */
 } ps2_terrain_definition_t;
 
 enum { PS2_TERRAIN_OVERLAY_KINDS = 17 };

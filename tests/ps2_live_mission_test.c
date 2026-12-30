@@ -1,4 +1,5 @@
 /* How every mission starts: the age of each player and what it forbids. */
+#include <math.h>
 #include "ps2_live_test_game.h"
 
 static ps2_live_world_t *mission(int campaign, int number, int rules,
@@ -77,6 +78,18 @@ static int check_player(const ps2_live_world_t *w, int p) {
     return forbidden;
 }
 
+/* A mission opens beside something of the player's, not on black map. */
+static void check_view(ps2_live_world_t *w, const ps2_campaign_session_t *session) {
+    const ps2_object_list_t *mine = &w->players[1].objects;
+    float x = -1.0f, y = -1.0f, best = 1e9f;
+    assert(ps2_live_world_start_view(w, &session->world->scenario, &x, &y));
+    for(int i = 0; i < mine->count; ++i) {
+        const float d = hypotf(mine->items[i]->x - x, mine->items[i]->y - y);
+        best = d < best ? d : best;
+    }
+    assert(best < 9.0f);
+}
+
 int main(int argc, char **argv) {
     FILE *archive = open_game(argc, argv);
     ps2_campaign_session_t *session;
@@ -88,6 +101,7 @@ int main(int argc, char **argv) {
                 forbidden += check_player(w, p);
                 aged += w->players[p].resources[6] > 0.0f;
             }
+            check_view(w, session);
             save_and_load(&w, &session, c, m); /* and it stays so in a save */
             ticks(w, 20);
             for(int p = 1; p < (int)w->registry.player_count; ++p)

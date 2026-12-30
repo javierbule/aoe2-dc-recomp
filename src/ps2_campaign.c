@@ -555,7 +555,9 @@ static ps2_scn_world_t *load_scenario(ps2_campaign_record_t *rec, int index,
         fprintf(stderr, "ps2 campaign: missing scenario status output\n");
         return NULL;
     }
-    if(rec == NULL || rec->info == NULL || !ps2_func_342AB0(rec, index, 0)) {
+    /* 255BF0 forces it: the menu only shows what can be played, and it shows
+     * the seven missions of William Wallace from the first day. */
+    if(rec == NULL || rec->info == NULL || !ps2_func_342AB0(rec, index, 1)) {
         snprintf(msg, msg_size, "Escenario bloqueado (func_342AB0)");
         return NULL;
     }

@@ -287,6 +287,11 @@ typedef struct {
 } lp_frame_t;
 
 #define LP_MAX_TERRAINS 42
+#define LP_MIX_SIDE 32
+#define LP_MIX_W 61
+#define LP_MIX_H 31
+#define LP_MIX_TEXELS 931u
+#define LP_MIX_MASKS 31u
 
 typedef struct {
   int w, h, hx, hy;
@@ -330,6 +335,21 @@ typedef struct {
   uint8_t first[LP_TILE_ROWS], end[LP_TILE_ROWS];
 } lp_tile_mask_t;
 
+/* 3189B0: the borders of what is seen and of what is explored inside a tile,
+ * by its slope and by which of its neighbours lie beyond. Resource 90 has the
+ * runs of pixels under the fog, and 91 the ones that stay black. A code is a
+ * first and a last column of 6 bits and the rows since the run before. The
+ * whole tile, a run for each row, is the first list of 90. */
+enum { LP_EDGE_SLOPES = 17, LP_EDGE_CASES = 47, LP_EDGE_ROWS = 46, LP_EDGE_END = 0xFFFF };
+
+typedef struct {
+  uint8_t index[256]; /* +1D8 */
+  uint16_t at[LP_EDGE_SLOPES][LP_EDGE_CASES][2];
+  uint8_t first[LP_EDGE_SLOPES][LP_EDGE_ROWS], end[LP_EDGE_SLOPES][LP_EDGE_ROWS];
+  uint32_t count;
+  uint16_t codes[];
+} lp_edges_t;
+
 /* A sloped tile shape: which texel each of its pixels takes. */
 typedef struct {
   uint32_t key, used, bytes;
@@ -337,6 +357,16 @@ typedef struct {
   uint8_t solid;             /* no holes inside the rows */
   uint16_t *cells; /* a start and a length for each row, then the texels */
 } lp_tile_shape_t;
+
+/* A tile whose neighbours of a higher priority run into it (3213B0). Its
+ * place in the table is its position modulo the side of the table, larger
+ * than the part of the map on the screen. */
+typedef struct {
+  uint32_t used;
+  uint16_t *px;      /* NULL: a free slot */
+  int16_t x, y;
+  uint8_t around[9]; /* the 3 x 3 terrains it was made from */
+} lp_mix_t;
 
 /* A tile drawn on the minimap: its place along the row's diagonal and its
  * first pixel. */
@@ -372,6 +402,11 @@ typedef struct {
   uint8_t ter_mask[LP_MAX_TERRAINS]; /* mask of all its tiles + 1, or 0 */
   lp_tile_mask_t tile_masks[LP_TILE_MASKS];
   lp_tile_shape_t tile_shapes[LP_TILE_SHAPES];
+  uint8_t *mix_masks; /* resource 97, without its bit masks */
+  lp_edges_t *edges;
+  lp_mix_t mixes[LP_MIX_SIDE * LP_MIX_SIDE];
+  const lp_mix_t *mix_keep; /* being drawn */
+  drs_bitmap_t mix_bm;      /* view of mix_keep */
   uint32_t clock;
   unsigned evictions;
   lp_cursor_t cursors[LP_MAX_CURSORS];
@@ -557,6 +592,137 @@ static void lp_load_cursors(lp_cache_t *c, const char *data_path) {
   fclose(f);
 }
 
+/* 318E60: four sets of 31 masks of one byte for each pixel of a tile, 128
+ * where the tile itself stays. Each set comes after its size, the masks it
+ * has and the same masks as bits, which 3213B0 only uses for missing ones.
+ * The first two sets are the same and share their copy. */
+static uint8_t *lp_load_mix_masks(void) {
+  enum { SET = LP_MIX_MASKS * LP_MIX_TEXELS, HEAD = 4 + LP_MIX_MASKS + 4 * LP_MIX_TEXELS };
+  size_t size = 0;
+  uint8_t *raw = ps2_campaign_load_resource(97, &size), *masks = NULL;
+  int good = raw != NULL && size == 8u + 4u * (HEAD + SET);
+  for (unsigned set = 0; good && set < 4; ++set) {
+    const uint8_t *head = raw + 8u + set * (size_t)(HEAD + SET);
+    good = rd_le32(head) == LP_MIX_TEXELS;
+    for (unsigned i = 0; i < LP_MIX_MASKS; ++i)
+      good &= head[4 + i] != 0;
+  }
+  good = good && memcmp(raw + 8 + HEAD, raw + 8 + HEAD + SET + HEAD, SET) == 0;
+  if (good && (masks = malloc(3u * SET)) != NULL)
+    for (unsigned set = 0; set < 3; ++set)
+      memcpy(masks + set * SET, raw + 8 + (set + 1) * (HEAD + SET) + HEAD, SET);
+  if (masks == NULL)
+    lp_render_error("terrain edge masks unavailable\n");
+  free(raw);
+  return masks;
+}
+
+/* Each side of the tile hides the two corners it touches. */
+static void lp_edge_index(uint8_t index[256]) {
+  static const uint8_t corners[4] = {1 | 2, 2 | 4, 4 | 8, 1 | 8}; /* 10 20 40 80 */
+  unsigned next = 0;
+  for (unsigned i = 0; i < 256; ++i) {
+    unsigned hidden = 0;
+    for (unsigned side = 0; side < 4; ++side)
+      if (i & (0x10u << side))
+        hidden |= corners[side];
+    /* The case without its hidden corners is a smaller number, already set. */
+    index[i] = (i & hidden) == 0 ? (uint8_t)next++ : index[i & ~hidden];
+  }
+}
+
+/* The codes of a list of runs {row, first, last, 0}, which 0xFF ends. */
+static int lp_edge_codes(const uint8_t *raw, size_t size, uint32_t at, uint16_t *out) {
+  int n = 0, row = 0;
+  if (at != 0)
+    for (;; at += 4) {
+      int skip;
+      if (at >= size)
+        return -1;
+      if (raw[at] == 0xFF)
+        break;
+      if (at + 4 > size || raw[at] < row || raw[at + 1] > raw[at + 2] || raw[at + 2] > 60)
+        return -1;
+      for (skip = raw[at] - row; skip > 15; skip -= 15, ++n)
+        if (out != NULL)
+          out[n] = 15u << 12 | 1u; /* an empty run */
+      if (out != NULL)
+        out[n] = (uint16_t)(skip << 12 | raw[at + 2] << 6 | raw[at + 1]);
+      ++n;
+      row = raw[at];
+    }
+  if (out != NULL)
+    out[n] = LP_EDGE_END;
+  return n + 1;
+}
+
+static lp_edges_t *lp_load_edges(void) {
+  size_t size[2] = {0, 0};
+  uint8_t *raw[2] = {ps2_campaign_load_resource(90, &size[0]),
+                     ps2_campaign_load_resource(91, &size[1])};
+  lp_edges_t *e = NULL;
+  int good = raw[0] != NULL && raw[1] != NULL;
+  for (int pass = 0; pass < 2 && good; ++pass) {
+    uint32_t n = 0;
+    for (unsigned i = 0; i < LP_EDGE_SLOPES * LP_EDGE_CASES * 2u && good; ++i) {
+      const unsigned slope = i / (LP_EDGE_CASES * 2u), which = i & 1u;
+      const unsigned k = i / 2u % LP_EDGE_CASES;
+      const uint8_t *r = raw[which];
+      const size_t entry = which == 0 ? k * 8u + 4u : k * 4u;
+      const uint32_t table = size[which] >= 68u ? rd_le32(r + slope * 4u) : UINT32_MAX;
+      int got = -1;
+      if (table <= size[which] && size[which] - table >= entry + 4u)
+        got = lp_edge_codes(r, size[which], rd_le32(r + table + entry),
+                            pass != 0 ? e->codes + n : NULL);
+      good = got > 0;
+      if (pass != 0 && good) {
+        /* Slopes 9 to 12 have the runs of 1 to 4. */
+        if (slope >= 9 && slope <= 12) {
+          const uint16_t same = e->at[slope - 8][k][which];
+          if (memcmp(e->codes + same, e->codes + n, (size_t)got * 2u) == 0) {
+            e->at[slope][k][which] = same;
+            continue;
+          }
+        }
+        e->at[slope][k][which] = (uint16_t)n;
+      }
+      n += good ? (uint32_t)got : 0u;
+    }
+    good &= n <= UINT16_MAX;
+    if (pass == 0 && good)
+      good = (e = malloc(sizeof *e + n * sizeof *e->codes)) != NULL;
+    else if (good)
+      e->count = n;
+  }
+  if (good) {
+    memset(e->first, 0, sizeof e->first);
+    memset(e->end, 0, sizeof e->end);
+  }
+  for (unsigned slope = 0; slope < LP_EDGE_SLOPES && good; ++slope) {
+    const uint32_t at = rd_le32(raw[0] + rd_le32(raw[0] + slope * 4u));
+    good = lp_edge_codes(raw[0], size[0], at, NULL) > 1;
+    for (const uint8_t *run = raw[0] + at; good && *run != 0xFF; run += 4) {
+      good = run[0] < LP_EDGE_ROWS && e->end[slope][run[0]] == 0;
+      if (good) {
+        e->first[slope][run[0]] = run[1];
+        e->end[slope][run[0]] = run[2] + 1;
+      }
+    }
+  }
+  free(raw[0]);
+  free(raw[1]);
+  if (!good) {
+    lp_render_error("borders of the fog unavailable\n");
+    free(e);
+    return NULL;
+  }
+  lp_edge_index(e->index);
+  {
+    lp_edges_t *fit = realloc(e, sizeof *e + e->count * sizeof *e->codes);
+    return fit != NULL ? fit : e;
+  }
+}
+
 static void lp_cache_init(lp_cache_t *c, const char *data_path) {
   memset(c, 0, sizeof *c);
   if (data_path == NULL)
@@ -589,10 +755,16 @@ static void lp_cache_init(lp_cache_t *c, const char *data_path) {
     for (k = 0; k < 256u; ++k)
       c->lut[k] = rgb_to_565(c->pal[k][0], c->pal[k][1], c->pal[k][2]);
   }
+  c->mix_masks = lp_load_mix_masks();
+  c->edges = lp_load_edges();
 }
 
 static void lp_cache_free(lp_cache_t *c) {
   unsigned i;
+  free(c->mix_masks);
+  free(c->edges);
+  for (i = 0; i < LP_MIX_SIDE * LP_MIX_SIDE; ++i)
+    free(c->mixes[i].px);
   free(c->draw_items);
   free(c->graphic_items);
   free(c->minimap_tiles);
@@ -671,6 +843,7 @@ static int lp_evict(lp_cache_t *c, const lp_blob_t *keep, int keep_terrain) {
   lp_blob_t *blob = NULL;
   lp_frame_t *frame = NULL;
   lp_tile_shape_t *shape = NULL;
+  lp_mix_t *mix = NULL;
   int terrain = -1, band = -1;
   uint32_t oldest = UINT32_MAX;
   for (unsigned i = 0; i < c->nblobs; ++i)
@@ -700,7 +873,16 @@ static int lp_evict(lp_cache_t *c, const lp_blob_t *keep, int keep_terrain) {
       shape = &c->tile_shapes[i];
       oldest = shape->used;
     }
-  if (shape != NULL) {
+  for (unsigned i = 0; i < LP_MIX_SIDE * LP_MIX_SIDE; ++i)
+    if (c->mixes[i].px != NULL && &c->mixes[i] != c->mix_keep &&
+        c->mixes[i].used < oldest) {
+      mix = &c->mixes[i];
+      oldest = mix->used;
+    }
+  if (mix != NULL) {
+    free(mix->px);
+    mix->px = NULL;
+  } else if (shape != NULL) {
     free(shape->cells);
     memset(shape, 0, sizeof *shape);
   } else if (band >= 0) {
@@ -743,6 +925,9 @@ static size_t lp_cache_bytes(const lp_cache_t *c) {
       bytes += DRS_ATLAS_BAND_ROWS * 512u;
   for (unsigned i = 0; i < LP_TILE_SHAPES; ++i)
     bytes += c->tile_shapes[i].bytes;
+  for (unsigned i = 0; i < LP_MIX_SIDE * LP_MIX_SIDE; ++i)
+    if (c->mixes[i].px != NULL)
+      bytes += LP_MIX_W * LP_MIX_H * 2u;
   return bytes;
 }
 
@@ -954,6 +1139,161 @@ static drs_bitmap_t *lp_get_terrain(lp_cache_t *c, int terrain, int32_t slp) {
     c->ter_frames[terrain] = 0;
   }
   return c->ter_tex[terrain];
+}
+
+/* 323330: the frame of a terrain at a place of the map. */
+static const drs_bitmap_t *lp_terrain_tile(const lp_cache_t *c, int terrain,
+                                           int tx, int ty) {
+  const unsigned n = c->ter_frames[terrain];
+  const unsigned side = n >= 25u ? 5u : n >= 16u ? 4u : n >= 9u ? 3u : n >= 4u ? 2u : 1u;
+  return &c->ter_tex[terrain][((unsigned)tx % side + (unsigned)ty % side * side) % n];
+}
+
+/* 319410: the masks for the sides and corners where a terrain lies around a
+ * tile. A corner counts only without the terrain on the sides next to it.
+ * Returns how many there are, at most four corners or one shape of sides. */
+static unsigned lp_mix_shapes(unsigned around, unsigned variant, uint8_t out[5]) {
+  static const uint8_t sides[16] = {0xFF, 0x0C, 0x04, 0x17, 0x00, 0x15, 0x19, 0x1D,
+                                    0x08, 0x16, 0x14, 0x1C, 0x18, 0x1B, 0x1A, 0x1E};
+  static const struct { uint8_t corner, next, mask; } corners[4] = {
+      {0x01, 0x90, 0x13}, {0x02, 0x30, 0x12}, {0x04, 0x60, 0x10}, {0x08, 0xC0, 0x11}};
+  unsigned count = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    if ((around & corners[i].corner) != 0 && (around & corners[i].next) == 0)
+      out[count++] = corners[i].mask;
+  if ((around >> 4) != 0) {
+    const uint8_t mask = sides[around >> 4];
+    out[count++] = (uint8_t)(mask < 0x10 ? mask + variant : mask);
+  }
+  return count;
+}
+
+/* 319A60: `over` runs into the tile where the masks let it. */
+static void lp_mix_texels(uint16_t *px, const uint16_t *over,
+                          const uint8_t *const *masks, unsigned count) {
+  unsigned at = 0;
+  for (int y = 0; y < LP_MIX_H; ++y) {
+    const int width = 1 + 4 * (y <= LP_MIX_H / 2 ? y : LP_MIX_H - 1 - y);
+    uint16_t *row = px + y * LP_MIX_W + (LP_MIX_W - width) / 2;
+    const uint16_t *from = over + (row - px);
+    for (int x = 0; x < width; ++x, ++at) {
+      uint32_t keep = 128;
+      for (unsigned i = 0; i < count; ++i)
+        if (masks[i][at] < keep)
+          keep = masks[i][at];
+      if (keep == 0) {
+        row[x] = from[x];
+      } else if (keep < 128) {
+        const uint32_t a = row[x], b = from[x], other = 128 - keep;
+        row[x] = (uint16_t)((((a & 0xF81Fu) * keep + (b & 0xF81Fu) * other) >> 7 & 0xF81Fu) |
+                            (((a & 0x07C0u) * keep + (b & 0x07C0u) * other) >> 7 & 0x07C0u));
+      }
+    }
+  }
+}
+
+/* 1D00C0 and 3213B0: a tile next to a terrain of a higher priority shows it
+ * running in from its sides and corners, the lowest priority first. Returns
+ * NULL for a tile that stays as it is. */
+static const drs_bitmap_t *lp_mixed_tile(lp_cache_t *c, const ps2_live_world_t *w,
+                                         int tx, int ty, int terrain) {
+  /* 489B00, the set of masks for two kinds of terrain, with sets 0 and 1
+   * joined; 489B70, the bit of each neighbour, by row and column. */
+  static const uint8_t sets[5][5] = {{1, 2, 1, 0, 0}, {2, 2, 2, 0, 0}, {1, 2, 1, 0, 0},
+                                     {0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
+  static const uint8_t bits[9] = {0x01, 0x10, 0x02, 0x80, 0x00, 0x20, 0x08, 0x40, 0x04};
+  const ps2_scn_map_t *map = &w->map_copy;
+  const ps2_scn_tile_t *tile = &map->tiles[ty * map->width + tx];
+  const int32_t priority = w->terrain_defs[terrain].priority;
+  uint8_t around[9], order[8];
+  unsigned count = 0;
+  int higher = 0;
+  lp_mix_t *mix;
+  uint16_t *px;
+  if (tx > 0 && ty > 0 && tx + 1 < map->width && ty + 1 < map->height) {
+    const ps2_scn_tile_t *up = tile - map->width, *down = tile + map->width;
+    const uint8_t t = tile->terrain;
+    if (up[-1].terrain == t && up[0].terrain == t && up[1].terrain == t &&
+        tile[-1].terrain == t && tile[1].terrain == t && down[-1].terrain == t &&
+        down[0].terrain == t && down[1].terrain == t)
+      return NULL;
+  }
+  for (int i = 0; i < 9; ++i) {
+    const int x = tx + i % 3 - 1, y = ty + i / 3 - 1;
+    int t = terrain;
+    if (x >= 0 && y >= 0 && x < map->width && y < map->height && i != 4)
+      t = lp_terrain_resolve(w, map->tiles[y * map->width + x].terrain);
+    if (t < 0)
+      t = terrain;
+    around[i] = (uint8_t)t;
+    higher |= w->terrain_defs[t].priority > priority;
+  }
+  if (!higher || c->mix_masks == NULL)
+    return NULL;
+  mix = &c->mixes[(ty % LP_MIX_SIDE) * LP_MIX_SIDE + tx % LP_MIX_SIDE];
+  c->mix_bm = (drs_bitmap_t){.w = LP_MIX_W, .h = LP_MIX_H, .tex_w = LP_MIX_W, .tex_h = LP_MIX_H};
+  if (mix->px != NULL && mix->x == tx && mix->y == ty &&
+      memcmp(mix->around, around, sizeof around) == 0) {
+    mix->used = ++c->clock;
+    c->mix_keep = mix;
+    c->mix_bm.pixels = mix->px;
+    return &c->mix_bm;
+  }
+  /* The first layer is the tile; the texels are copied, as reading another
+   * terrain may drop this one. */
+  px = mix->px;
+  mix->px = NULL;
+  if (px == NULL) {
+    lp_make_room(c, LP_MIX_W * LP_MIX_H * sizeof *px, NULL, terrain);
+    if ((px = malloc(LP_MIX_W * LP_MIX_H * sizeof *px)) == NULL)
+      return NULL;
+  }
+  for (int i = 0; i < 9; ++i) {
+    const int32_t p = w->terrain_defs[around[i]].priority;
+    unsigned at = 0;
+    if (around[i] == terrain || p < priority || memchr(order, around[i], count) != NULL)
+      continue;
+    while (at < count && (w->terrain_defs[order[at]].priority < p ||
+                          (w->terrain_defs[order[at]].priority == p && order[at] < around[i])))
+      ++at;
+    memmove(order + at + 1, order + at, count - at);
+    order[at] = around[i];
+    ++count;
+  }
+  for (unsigned layer = 0; layer <= count; ++layer) {
+    const int t = layer == 0 ? terrain : order[layer - 1];
+    const drs_bitmap_t *from;
+    if (lp_get_terrain(c, t, w->terrain_slp[t]) == NULL ||
+        (from = lp_terrain_tile(c, t, tx, ty))->w != LP_MIX_W || from->h != LP_MIX_H ||
+        from->tex_w != LP_MIX_W) {
+      free(px);
+      return NULL;
+    }
+    if (layer == 0) {
+      memcpy(px, from->pixels, LP_MIX_W * LP_MIX_H * sizeof *px);
+    } else {
+      const uint8_t *masks[5];
+      uint8_t shapes[5];
+      unsigned found = 0, n;
+      for (int i = 0; i < 9; ++i)
+        if (around[i] == t)
+          found |= bits[i];
+      n = lp_mix_shapes(found, (unsigned)(tx + ty) & 3u, shapes);
+      for (unsigned i = 0; i < n; ++i)
+        masks[i] = c->mix_masks +
+                   (sets[w->terrain_defs[terrain].blend % 5u][w->terrain_defs[t].blend % 5u] *
+                        LP_MIX_MASKS + shapes[i]) * LP_MIX_TEXELS;
+      lp_mix_texels(px, from->pixels, masks, n);
+    }
+  }
+  mix->px = px;
+  mix->x = (int16_t)tx;
+  mix->y = (int16_t)ty;
+  memcpy(mix->around, around, sizeof around);
+  mix->used = ++c->clock;
+  c->mix_keep = mix;
+  c->mix_bm.pixels = px;
+  return &c->mix_bm;
 }
 
 /* Decodes a frame of the shared bitmap after reading the bands it covers. */
@@ -1834,12 +2174,9 @@ static void draw_iso_texture(uint16_t *fb, int stride, int w, int cx, int cy,
   }
 }
 
-/* Height of tile corner (cx, cy) from the 1CAFB0/266D20 slope shapes. */
-static float lp_corner_height(const ps2_scn_map_t *map, int tx, int ty,
-                              int cx, int cy) {
-  /* Bit cx + 2 * cy: whether that corner of the slope is raised. */
-  static uint8_t raised[17], ready;
-  const ps2_scn_tile_t *t = &map->tiles[ty * map->width + tx];
+/* Bit cx + 2 * cy: whether that corner of the slope is raised. */
+static unsigned lp_slope_raised(unsigned slope) {
+  static uint8_t raised[LP_EDGE_SLOPES], ready;
   if (!ready) {
     for (unsigned i = 0; i < 4u * sizeof raised; ++i)
       if (ps2_scn_tile_slope((uint8_t)(i >> 2), (float)(i & 1u),
@@ -1847,9 +2184,14 @@ static float lp_corner_height(const ps2_scn_map_t *map, int tx, int ty,
         raised[i >> 2] |= (uint8_t)(1u << (i & 3u));
     ready = 1;
   }
-  if (t->f04 >= sizeof raised)
-    return (float)t->elevation;
-  return (float)(t->elevation + (raised[t->f04] >> (cx + 2 * cy) & 1));
+  return slope < sizeof raised ? raised[slope] : 0u;
+}
+
+/* Height of tile corner (cx, cy) from the 1CAFB0/266D20 slope shapes. */
+static float lp_corner_height(const ps2_scn_map_t *map, int tx, int ty,
+                              int cx, int cy) {
+  const ps2_scn_tile_t *t = &map->tiles[ty * map->width + tx];
+  return (float)(t->elevation + (lp_slope_raised(t->f04) >> (cx + 2 * cy) & 1));
 }
 
 /* A map vertex is shared by up to four tiles. Generated maps can classify
@@ -2019,6 +2361,28 @@ static int lp_pick_tile(const ps2_scn_map_t *map, int tx, int ty,
   return found;
 }
 
+/* The slope a tile has on the screen, from its corners where the map says
+ * another one, and its first row from the centre. -1: none of the 17. */
+static int lp_screen_slope(const ps2_scn_tile_t *t, const float h[4], int *top) {
+  unsigned raised = 0, slope = t->f04;
+  float low = h[0];
+  *top = INT_MAX;
+  for (int i = 1; i < 4; ++i)
+    if (h[i] < low) low = h[i];
+  for (int i = 0; i < 4; ++i) {
+    const int y = ((i >> 1) - (i & 1)) * LP_TILE_HALF_H -
+                  (int)(h[i] - (float)t->elevation) * LP_ELEV_STEP;
+    if (y < *top) *top = y;
+    raised |= h[i] > low ? 1u << i : 0u;
+    if (h[i] > low + 1.0f)
+      return -1;
+  }
+  if (lp_slope_raised(slope) != raised)
+    for (slope = 0; slope < LP_EDGE_SLOPES && lp_slope_raised(slope) != raised; ++slope)
+      ;
+  return slope < LP_EDGE_SLOPES ? (int)slope : -1;
+}
+
 /* The texel for a point of a sloped tile, -1 outside the diamond. */
 static int lp_sample_tile(const drs_bitmap_t *bm, float fx, float fy) {
   /* Inverse of the flat blit: sx - w/2 = 30(fx+fy-1), sy - h/2 = 15(fy-fx). */
@@ -2166,7 +2530,19 @@ static const lp_tile_shape_t *lp_tile_shape(lp_cache_t *c, const ps2_scn_tile_t 
                             .y = (int16_t)target.y0, .width = (int16_t)width,
                             .rows = (int16_t)rows, .solid = 1};
     size_t count = (size_t)rows * 2u;
+    int top;
+    const int slope = c->edges != NULL ? lp_screen_slope(t, h, &top) : -1;
     lp_mesh_tile(&target, t, h, 0, 0);
+    /* The triangles go over their edges: keep the pixels of the tile. */
+    for (int y = 0; y < rows && slope >= 0; ++y) {
+      const int row = y + target.y0 - top;
+      const int in = row >= 0 && row < LP_EDGE_ROWS;
+      const int first = in ? c->edges->first[slope][row] - LP_TILE_HALF_W - target.x0 : width;
+      const int end = in ? c->edges->end[slope][row] - LP_TILE_HALF_W - target.x0 : width;
+      for (int x = 0; x < width; ++x)
+        if (x < first || x >= end)
+          box[y * width + x] = 0xFFFFu;
+    }
     for (int pass = 0; pass < 2; ++pass) {
       size_t at = (size_t)rows * 2u;
       for (int y = 0; y < rows; ++y) {
@@ -2272,7 +2648,7 @@ static int lp_tile_level(const ps2_scn_map_t *map, int tx, int ty) {
 typedef struct {
   const uint32_t *tiles; /* NULL: `value` everywhere */
   uint32_t visible, explored;
-  int32_t width, value, fogged;
+  int32_t width, height, value, fogged, revealed;
 } lp_sight_t;
 
 static lp_sight_t lp_sight(const ps2_live_world_t *w) {
@@ -2286,6 +2662,8 @@ static lp_sight_t lp_sight(const ps2_live_world_t *w) {
   }
   s.tiles = vis->registry->visibility_tiles;
   s.width = vis->width;
+  s.height = vis->height;
+  s.revealed = w->object_audio_view.map_f8ECD != 0;
   s.visible = vis->owner->fog_visible_mask;
   s.explored = vis->owner->fog_explored_mask;
   return s;
@@ -2297,6 +2675,82 @@ static inline int32_t lp_sight_tile(const lp_sight_t *s, int x, int y) {
     return s->value;
   flags = s->tiles[y * s->width + x];
   return (flags & s->visible) != 0 ? 0x0F : (flags & s->explored) != 0 ? s->fogged : 0;
+}
+
+/* 321020: the neighbours of a tile that lie outside what `mask` marks. */
+static unsigned lp_sight_beyond(const lp_sight_t *s, int x, int y, uint32_t mask,
+                                int map_edge) {
+  static const struct { int8_t x, y; uint8_t bit; } around[8] = {
+      {-1, 0, 0x10}, {0, 1, 0x20}, {1, 0, 0x40}, {0, -1, 0x80},
+      {-1, -1, 1},   {-1, 1, 2},   {1, 1, 4},    {1, -1, 8}};
+  unsigned bits = 0;
+  for (int i = 0; i < 8; ++i) {
+    const int nx = x + around[i].x, ny = y + around[i].y;
+    if (nx < 0 || ny < 0 || nx >= s->width || ny >= s->height) {
+      if (map_edge && i < 4)
+        bits |= around[i].bit;
+    } else if ((s->tiles[ny * s->width + nx] & mask) == 0)
+      bits |= around[i].bit;
+  }
+  return bits;
+}
+
+static void lp_edge_draw(const uint16_t *code, uint16_t *fb, int stride, int fb_w,
+                         int x0, int y, int dim) {
+  for (; *code != LP_EDGE_END; ++code) {
+    int first = x0 + (*code & 63), last = x0 + (*code >> 6 & 63);
+    uint16_t *row;
+    y += *code >> 12;
+    if (y >= LP_CLIP_BOTTOM)
+      return;
+    if (y < LP_CLIP_TOP)
+      continue;
+    if (first < 0) first = 0;
+    if (last >= fb_w) last = fb_w - 1;
+    row = fb + (ptrdiff_t)y * stride;
+    if (dim)
+      for (; first <= last; ++first)
+        row[first] = lp_dim_565(row[first]);
+    else
+      for (; first <= last; ++first)
+        row[first] = 0;
+  }
+}
+
+/* 31EEC0: over a tile just drawn, the fog that comes in from the tiles that
+ * are not seen and the black from the ones not explored. */
+static void lp_tile_edges(const lp_cache_t *cache, const lp_sight_t *s, uint16_t *fb,
+                          int stride, int fb_w, const ps2_scn_tile_t *t, int tx, int ty,
+                          int32_t v, const float h[4], int sx, int sy) {
+  const lp_edges_t *e = cache->edges;
+  const int foggy = v == 0x0F && s->fogged == 0x80;
+  unsigned fog = 0, black = 0;
+  int slope, top;
+  if (e == NULL || s->tiles == NULL)
+    return;
+  if (tx > 0 && ty > 0 && tx + 1 < s->width && ty + 1 < s->height) {
+    /* Nearly every tile is inside both. */
+    const uint32_t *p = s->tiles + ty * s->width + tx;
+    const int down = s->width;
+    const uint32_t all = p[-1] & p[1] & p[-down - 1] & p[-down] & p[-down + 1] &
+                         p[down - 1] & p[down] & p[down + 1];
+    if (((all & s->visible) != 0 || !foggy) && ((all & s->explored) != 0 || s->revealed))
+      return;
+  }
+  if (foggy)
+    fog = e->index[lp_sight_beyond(s, tx, ty, s->visible, 0)];
+  if (!s->revealed)
+    black = e->index[lp_sight_beyond(s, tx, ty, s->explored, 1)];
+  if (fog == 0 && black == 0)
+    return;
+  if ((slope = lp_screen_slope(t, h, &top)) < 0)
+    return;
+  if (fog != 0)
+    lp_edge_draw(e->codes + e->at[slope][fog][0], fb, stride, fb_w,
+                 sx - LP_TILE_HALF_W, sy + top, 1);
+  if (black != 0)
+    lp_edge_draw(e->codes + e->at[slope][black][1], fb, stride, fb_w,
+                 sx - LP_TILE_HALF_W, sy + top, 0);
 }
 
 static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
@@ -2347,8 +2801,10 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
         float h[4];
         int sloped = 0;
         int rt = lp_terrain_resolve(w, t->terrain);
-        if (cache != NULL && rt >= 0)
-          tex = lp_get_terrain(cache, rt, w->terrain_slp[rt]);
+        if (cache != NULL && rt >= 0 &&
+            (tex = lp_mixed_tile(cache, w, tx, ty, rt)) == NULL &&
+            lp_get_terrain(cache, rt, w->terrain_slp[rt]) != NULL)
+          tex = lp_terrain_tile(cache, rt, tx, ty);
         if (lp_tile_level(map, tx, ty)) {
           h[0] = h[1] = h[2] = h[3] = (float)t->elevation;
         } else for (int i = 0; i < 4; ++i) {
@@ -2356,19 +2812,16 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
           sloped |= h[i] != (float)t->elevation;
         }
         if (tex != NULL) {
-          unsigned n = cache->ter_frames[rt];
-          unsigned side = n >= 25u ? 5u : n >= 16u ? 4u : n >= 9u ? 3u
-                          : n >= 4u ? 2u : 1u;
-          unsigned fr = ((unsigned)tx % side) + ((unsigned)ty % side) * side;
           if (sloped)
             lp_draw_tile_mesh(cache, fb, stride, fb_w, t, h, sx, sy,
-                              &tex[fr % n], rt, 0, v == 0x80);
+                              tex, rt, 0, v == 0x80);
           else
-            draw_iso_texture(fb, stride, fb_w, sx, sy, &tex[fr % n],
+            draw_iso_texture(fb, stride, fb_w, sx, sy, tex,
                              cache->ter_mask[rt] != 0
                                  ? &cache->tile_masks[cache->ter_mask[rt] - 1]
                                  : NULL,
                              v == 0x80);
+          lp_tile_edges(cache, &sight, fb, stride, fb_w, t, tx, ty, v, h, sx, sy);
           continue;
         }
         col = terrain_color_565(t->terrain, t->elevation, (uint8_t)v,
@@ -2382,6 +2835,8 @@ static void render_terrain_layer(const ps2_live_world_t *w, lp_cache_t *cache,
       draw_iso_diamond(fb, stride, fb_w, fb_h, sx, sy, col);
     }
   }
+  if (cache != NULL)
+    cache->mix_keep = NULL;
 }
 
 static void blit_lp_bitmap(uint16_t *fb, int stride, int fb_w, int ox, int oy,
@@ -4175,6 +4630,24 @@ void dc_live_play_clear_summary(void) {
   memset(&lp_last_summary, 0, sizeof lp_last_summary);
 }
 
+/* Index (1..13) of a player's civilization, and its name (TRIBE string
+ * 10230 + civ): the ones of the data are in English. */
+static int lp_player_civ_of(const ps2_live_world_t *w, int player) {
+  int c;
+  if (w->session != NULL && player >= 0 && player < PS2_SCN_MAX_PLAYERS &&
+      w->session->player_civ[player] != NULL) {
+    for (c = 1; c < (int)GENIE_CIV_COUNT; ++c) {
+      if (w->session->civilizations[c] == w->session->player_civ[player])
+        return c;
+    }
+  }
+  return 1;
+}
+
+static const char *lp_civ_text(const ps2_live_world_t *w, int player) {
+  return ps2_ui_string(0x27F6u + (unsigned)lp_player_civ_of(w, player));
+}
+
 static void render_diplomacy_dialog(const lp_cache_t *cache,
                                     const ps2_live_world_t *world,
                                     const dc_live_menu_t *menu, uint16_t *fb,
@@ -4206,7 +4679,7 @@ static void render_diplomacy_dialog(const lp_cache_t *cache,
                          PS2_ALIGN_LEFT, 0, 0,
                          player_color_565(lp_player_color(world, player)), shade);
     if (civ != NULL)
-      ps2_ui_draw_text_box(&surf, 1, 174, y, 120, 20, civ->info.name,
+      ps2_ui_draw_text_box(&surf, 1, 174, y, 120, 20, lp_civ_text(world, player),
                            PS2_ALIGN_LEFT, 0, 0, fg, shade);
     if (player == world->active_player)
       continue;
@@ -4906,18 +5379,6 @@ static const char *lp_command_name(const ps2_live_world_t *w,
 
 /* Index (1..13) of the active player's civilization; selects the per-civ HUD
  * art (SLP 56200+civ and 56213+civ). */
-static int lp_player_civ_of(const ps2_live_world_t *w, int player) {
-  int c;
-  if (w->session != NULL && player >= 0 && player < PS2_SCN_MAX_PLAYERS &&
-      w->session->player_civ[player] != NULL) {
-    for (c = 1; c < (int)GENIE_CIV_COUNT; ++c) {
-      if (w->session->civilizations[c] == w->session->player_civ[player])
-        return c;
-    }
-  }
-  return 1;
-}
-
 static int lp_player_civ(const ps2_live_world_t *w) {
   return lp_player_civ_of(w, w->active_player);
 }
@@ -5590,7 +6051,7 @@ static void lp_panel_owner(const lp_panel_t *p, const ps2_object_t *o) {
   int owner = lp_owner_index(w, o);
   char text[96];
   lp_panel_text(p, 1, p->px + 0xC1, p->py + 0x22, p->pw - 0xC1, 0,
-                ps2_ui_string(0x27F6u + (unsigned)lp_player_civ_of(w, owner)),
+                lp_civ_text(w, owner),
                 PS2_ALIGN_LEFT, 0);
   ps2_live_world_player_name(w, owner, text, sizeof text);
   lp_panel_text(p, 1, p->px + 0xC1, p->py + 0x36, p->pw - 0xC1, 0, text,
@@ -7850,17 +8311,10 @@ int dc_live_play_run(ps2_campaign_session_t *session, const char *data_path,
   lp_cache_init(cache, data_path);
   ps2_memory_set_reclaim(lp_reclaim, cache);
 
-  cam_x = session->world->player[1].view_x;
-  cam_y = session->world->player[1].view_y;
-  if (cam_x <= 0.1f && cam_y <= 0.1f) {
-    ps2_object_t *unit = ps2_live_world_next_player_unit(world, &unit_cursor);
-    if (unit != NULL) {
-      cam_x = unit->x;
-      cam_y = unit->y;
-    } else {
-      cam_x = (float)world->map_copy.width * 0.5f;
-      cam_y = (float)world->map_copy.height * 0.5f;
-    }
+  if (!ps2_live_world_start_view(world, session->random_map ? NULL : &session->world->scenario,
+                                 &cam_x, &cam_y)) {
+    cam_x = (float)world->map_copy.width * 0.5f;
+    cam_y = (float)world->map_copy.height * 0.5f;
   }
 
   if (game->load != NULL) {

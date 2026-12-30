@@ -872,8 +872,6 @@ int ps2_audio_music_start(uint16_t track_id) {
 #ifdef _arch_dreamcast
     if(audio_ensure_snd() != 0)
         return -1;
-    if(snd_stream_init_ex(1, AUDIO_STREAM_BUFFER_BYTES) != 0)
-        return audio_error("cannot initialize AICA for original music");
 #endif
     music.track_id = track_id;
     music.tempo = MUSIC_DEFAULT_STEP;

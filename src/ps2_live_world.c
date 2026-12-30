@@ -6931,6 +6931,7 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
         w->terrain_defs[i].enabled = slot[0];
         w->terrain_defs[i].priority = (int32_t)pri;
         w->terrain_defs[i].alternate = (int16_t)alt;
+        w->terrain_defs[i].blend = slot[0x2C];
       }
       free(tbuf);
     }
@@ -10000,6 +10001,55 @@ static ps2_object_t *spawn_unit_object(ps2_live_world_t *w, int p,
       }
     }
     return NULL;
+  }
+
+  /* 1EC350 at (0,0): the object of this master nearest the map origin. */
+  static const ps2_object_t *live_first_of(const ps2_object_list_t *list, int id) {
+    const ps2_object_t *best = NULL;
+    float best_d = 0.0f;
+    int16_t i;
+    for (i = 0; i < list->count; ++i) {
+      const ps2_object_t *o = list->items[i];
+      float d;
+      if (o == NULL || o->master == NULL || o->master->id != id)
+        continue;
+      d = o->x * o->x + o->y * o->y;
+      if (best == NULL || d < best_d) {
+        best = o;
+        best_d = d;
+      }
+    }
+    return best;
+  }
+
+  /* 2E08C0: a new game opens on the town centre (109, then 444), else on the
+   * player's first object; the starting point stored in the scenario (+61F0)
+   * wins. The view saved with the player (+C6C) is the editor's last one. */
+  int ps2_live_world_start_view(const ps2_live_world_t *w,
+                                const ps2_scenario_t *scenario, float *x, float *y) {
+    const ps2_object_list_t *list = &w->players[w->active_player].objects;
+    const ps2_object_t *o = NULL;
+    float vx, vy;
+    if (list->count > 0) {
+      o = live_first_of(list, 109);
+      if (o == NULL)
+        o = live_first_of(list, 444);
+      if (o == NULL)
+        o = list->items[0];
+    }
+    if (scenario != NULL && scenario->f61F0 != -1) {
+      vx = (float)scenario->f61F0;
+      vy = (float)scenario->f61F4;
+    } else if (o != NULL) {
+      vx = o->x;
+      vy = o->y;
+    } else {
+      return 0;
+    }
+    /* 204920 */
+    *x = fminf(fmaxf(vx, 0.0f), (float)w->map_copy.width - 1.0f);
+    *y = fminf(fmaxf(vy, 0.0f), (float)w->map_copy.height - 1.0f);
+    return 1;
   }
 
   /* 13ACA0 (unit vt+160): idle when its group has no order or, without one,

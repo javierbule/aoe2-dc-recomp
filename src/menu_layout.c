@@ -752,6 +752,57 @@ int ps2_menu_hit(dc_screen_t screen, int x, int y) {
     return -1;
 }
 
+/* Neighbour in a closed chain, as 1F6B40 links the controls. */
+static int chain_step(const int *chain, int count, int current, int step) {
+    for(int i = 0; i < count; ++i)
+        if(chain[i] == current)
+            return chain[(i + step + count) % count];
+    return current;
+}
+
+/* 381DB0: each player's row and the bottom buttons are chains; so is every
+ * column, the civilizations closing with OK, colours and teams with Cancel.
+ * The tree icon sits between the last and the first civilization. */
+static int civ_dialog_move(int current, menu_direction_t direction) {
+    const int step = direction == MENU_UP || direction == MENU_LEFT ? -1 : 1;
+    int chain[5], n = 0;
+    if(direction == MENU_LEFT || direction == MENU_RIGHT) {
+        for(int i = current < 12 ? current % 4 : 12; i < (current < 12 ? 12 : 15);
+            i += current < 12 ? 4 : 1)
+            chain[n++] = i;
+    } else if(current == CIV_DIALOG_TECH) {
+        return step < 0 ? civ_dialog_players - 1 : 0;
+    } else {
+        const int column = current < 12 ? current / 4 : current == 13 ? 0 : 1;
+        for(int i = 0; i < civ_dialog_players; ++i)
+            chain[n++] = column * 4 + i;
+        chain[n++] = column == 0 ? 13 : 14;
+    }
+    return chain_step(chain, n, current, step);
+}
+
+/* One column closing with OK; OK and Cancel are neighbours. */
+static int settings_dialog_move(int current, menu_direction_t direction) {
+    const int ok = SETTINGS_DIALOG_COUNT - 2, cancel = SETTINGS_DIALOG_COUNT - 1;
+    const int step = direction == MENU_UP || direction == MENU_LEFT ? -1 : 1;
+    int chain[SETTINGS_DIALOG_COUNT], n = 0;
+    if(direction == MENU_LEFT || direction == MENU_RIGHT)
+        return current == ok ? cancel : current == cancel ? ok : current;
+    for(int i = 0; i < ok; ++i)
+        if(settings_dialog_item_visible(i))
+            chain[n++] = i;
+    chain[n++] = current == cancel ? cancel : ok;
+    return chain_step(chain, n, current, step);
+}
+
+int ps2_menu_steps(dc_screen_t screen, int choice) {
+    if(screen == DC_SCREEN_GAME_SETTINGS)
+        return choice < 8;
+    if(screen == DC_SCREEN_SETTINGS_DIALOG)
+        return choice < SETTINGS_DIALOG_COUNT - 2;
+    return screen == DC_SCREEN_OPTIONS;
+}
+
 int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
     int best = current, best_score = 0x7fffffff, i, count = ps2_menu_count(screen);
     ps2_item_t from, to;
@@ -769,6 +820,13 @@ int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
         !settings_dialog_item_visible(current)) ||
        (screen == DC_SCREEN_CIV_DIALOG && !civ_dialog_item_visible(current)))
         return ps2_menu_default_focus(screen);
+    if(screen == DC_SCREEN_CIV_DIALOG)
+        return civ_dialog_move(current, direction);
+    if(screen == DC_SCREEN_SETTINGS_DIALOG)
+        return settings_dialog_move(current, direction);
+    if(screen == DC_SCREEN_GAME_SETTINGS && current >= 8 &&
+       (direction == MENU_LEFT || direction == MENU_RIGHT))
+        return current == 8 ? 9 : 8; /* 37C970: start and cancel */
     if(ps2_menu_item(screen, current, &from) != 0)
         return count > 0 ? 0 : current;
     for(i = 0; i < count; ++i) {
@@ -776,9 +834,6 @@ int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
         if(i == current ||
            (screen == DC_SCREEN_GAME_SETTINGS &&
             (i == 0 || i == 2 || i == 3)) ||
-           (screen == DC_SCREEN_SETTINGS_DIALOG &&
-            !settings_dialog_item_visible(i)) ||
-           (screen == DC_SCREEN_CIV_DIALOG && !civ_dialog_item_visible(i)) ||
            ps2_menu_item(screen, i, &to) != 0)
             continue;
         dx = (to.x + to.w / 2) - (from.x + from.w / 2);

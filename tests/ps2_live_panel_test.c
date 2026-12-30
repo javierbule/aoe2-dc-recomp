@@ -58,6 +58,69 @@ static int count_master(const ps2_live_world_t *w, int player, int id) {
     return n;
 }
 
+static int failures_pad;
+
+/* The pad reaches every control of every panel, from any other. */
+static void check_pad_reach(void) {
+    static const int dialogs[] = {
+        DC_LIVE_DIALOG_MENU, DC_LIVE_DIALOG_QUIT, DC_LIVE_DIALOG_RESTART, DC_LIVE_DIALOG_OPTIONS,
+        DC_LIVE_DIALOG_MEMORY, DC_LIVE_DIALOG_GROUPING, DC_LIVE_DIALOG_SHORTCUTS,
+        DC_LIVE_DIALOG_SCREEN, DC_LIVE_DIALOG_DIPLOMACY};
+    static const int counts[] = {9, 2, 2, 12, 4, 15, 24, 7, DC_LIVE_DIPLOMACY_ITEMS};
+    static const int step[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+    for(size_t d = 0; d < sizeof dialogs / sizeof *dialogs; ++d) {
+        const int diplomacy = dialogs[d] == DC_LIVE_DIALOG_DIPLOMACY;
+        for(int c = 0; c < (diplomacy ? 3 * 2 * 2 * 5 : 1); ++c) {
+            dc_live_menu_t menu;
+            int usable[32], n = 0;
+            memset(&menu, 0, sizeof menu);
+            menu.dialog = dialogs[d];
+            menu.diplomacy.popup = -1;
+            if(diplomacy) {
+                menu.player_count = 2 + c % 3;
+                menu.diplomacy.self[0] = 1;
+                menu.diplomacy.market = c / 3 % 2;
+                menu.diplomacy.locked = c / 6 % 2;
+                menu.diplomacy.popup = c / 12 - 1;
+                if(menu.diplomacy.popup >= menu.player_count || menu.diplomacy.popup == 0)
+                    continue;
+                for(int i = 0; i < 4; ++i) {
+                    menu.diplomacy.playing[i] = 1;
+                    menu.diplomacy.have[i] = i == 1 ? 0.0f : 500.0f;
+                }
+            }
+            for(int i = 0; i < counts[d]; ++i) {
+                int found = !diplomacy;
+                for(int y = 0; y < 480 && !found; y += 3)
+                    for(int x = 0; x < 640 && !found; x += 3)
+                        found = dc_live_menu_hit(&menu, x, y) == i;
+                if(found)
+                    usable[n++] = i;
+            }
+            assert(n > 1);
+            for(int from = 0; from < n; ++from) {
+                int seen[32] = {0}, queue[32], head = 0, tail = 0;
+                seen[queue[tail++] = usable[from]] = 1;
+                while(head < tail) {
+                    const int at = queue[head++];
+                    for(int k = 0; k < 4; ++k) {
+                        menu.selected = at;
+                        dc_live_menu_move(&menu, step[k][0], step[k][1]);
+                        if(!seen[menu.selected])
+                            seen[queue[tail++] = menu.selected] = 1;
+                    }
+                }
+                for(int to = 0; to < n; ++to)
+                    if(!seen[usable[to]]) {
+                        fprintf(stderr, "panel %d case %d: the pad cannot go from %d to %d\n",
+                                dialogs[d], c, usable[from], usable[to]);
+                        failures_pad = 1;
+                    }
+            }
+        }
+    }
+}
+
 static void check_formation(void) {
     static const int16_t types[] = {4, 7, 8, 2}, lit[] = {0x42, 0x44, 0x43, 0x41},
                          off[] = {0x2B, 0x3F, 0x3E, 0x28};
@@ -402,6 +465,9 @@ static void check_options(void) {
            w->world_time_ms == before + 150 + PS2_LIVE_TICK_MAX_MS);
 
     dc_live_menu_open(&menu, w, &options);
+    check_pad_reach();
+    assert(!failures_pad);
+
     menu.dialog = DC_LIVE_DIALOG_OPTIONS;
     menu.selected = 7;
     dc_live_menu_adjust(&menu, 1);
@@ -448,10 +514,118 @@ static void check_options(void) {
     stop(w, session);
 }
 
+/* A terrain runs into its neighbours of a lower priority (3213B0): one tile
+ * of water changes the eight around it and nothing else, and one of a lower
+ * priority changes only itself. */
+static void check_shore(const char *data_path) {
+    enum { W = 640, H = 448, VIEW = 300, WATER = 1, GRASS = 0, DIRT = 6 };
+    ps2_campaign_session_t *session;
+    ps2_live_world_t *w = start(5, PS2_RULES_CURRENT, &session, NULL);
+    const int width = w->map_copy.width, cx = width / 2, cy = w->map_copy.height / 2;
+    ps2_scn_tile_t *middle = &w->map_copy.tiles[cy * width + cx];
+    uint16_t *plain = malloc(W * H * sizeof *plain), *mixed = malloc(W * H * sizeof *mixed);
+    assert(plain != NULL && mixed != NULL);
+    for(int i = 0; i < width * w->map_copy.height; ++i) {
+        w->map_copy.tiles[i].terrain = GRASS;
+        w->map_copy.tiles[i].elevation = 0;
+        w->map_copy.tiles[i].f04 = 0;
+        w->visibility_tiles[i] = UINT32_MAX;
+    }
+    assert(dc_live_play_render_host(w, data_path, (float)cx + 0.5f, (float)cy + 0.5f, plain, W, H, W) == 0);
+    for(int pass = 0; pass < 2; ++pass) {
+        /* Half sizes of the diamond that may change, and what lies inside. */
+        const int half = pass == 0 ? 92 : 32;
+        int inside = 0, outside = 0, sx = 0, sy = 0, n = 0;
+        middle->terrain = pass == 0 ? WATER : DIRT;
+        assert(dc_live_play_render_host(w, data_path, (float)cx + 0.5f, (float)cy + 0.5f, mixed, W, H, W) == 0);
+        for(int y = 30; y < VIEW; ++y)
+            for(int x = 0; x < W; ++x)
+                if(plain[y * W + x] != mixed[y * W + x])
+                    sx += x, sy += y, ++n;
+        assert(n > 0);
+        sx /= n;
+        sy /= n;
+        for(int y = 30; y < VIEW; ++y)
+            for(int x = 0; x < W; ++x)
+                if(plain[y * W + x] != mixed[y * W + x]) {
+                    if(abs(x - sx) + 2 * abs(y - sy) <= half + 6)
+                        ++inside;
+                    else
+                        ++outside;
+                }
+        assert(outside == 0);
+        assert(pass == 0 ? inside > 1500 : inside > 300 && inside <= 931);
+    }
+    free(plain);
+    free(mixed);
+    stop(w, session);
+}
+
+/* The fog and the black come into a tile from its neighbours (31EEC0): every
+ * pixel is as it was, under the fog or black, the middle of a tile is always
+ * its own, and what the player sees does not change. */
+static void check_fog_borders(const char *data_path) {
+    enum { W = 640, H = 448, VIEW = 300 };
+    ps2_campaign_session_t *session;
+    ps2_live_world_t *w = start(5, PS2_RULES_CURRENT, &session, NULL);
+    const ps2_visibility_t *vis = w->visibility[w->active_player];
+    const uint32_t seen = vis->owner->fog_visible_mask | vis->owner->fog_explored_mask;
+    const int width = w->map_copy.width, height = w->map_copy.height;
+    const int cx = width / 2, cy = height / 2;
+    const size_t bytes = (size_t)width * (size_t)height * sizeof *w->visibility_tiles;
+    uint16_t *all = malloc(W * H * sizeof *all), *fb = malloc(W * H * sizeof *fb);
+    uint32_t *kept = malloc(bytes);
+    assert(all != NULL && fb != NULL && kept != NULL);
+    w->object_audio_view.map_f8ECE = 1;
+    for(int sloped = 0; sloped < 2; ++sloped) {
+        int dark = 0, dim = 0, lit = 0;
+        for(int i = 0; i < width * height; ++i) {
+            const int x = i % width;
+            w->map_copy.tiles[i].terrain = 0;
+            w->map_copy.tiles[i].f04 = 0;
+            /* A step across the view, with the slopes the map gives it. */
+            w->map_copy.tiles[i].elevation = sloped && x > cx ? 1 : 0;
+            w->visibility_tiles[i] = UINT32_MAX;
+        }
+        assert(dc_live_play_render_host(w, data_path, (float)cx + 0.5f, (float)cy + 0.5f, all, W, H, W) == 0);
+        for(int i = 0; i < width * height; ++i) {
+            const int kind = (i % width * 5 + i / width * 3) % 7;
+            w->visibility_tiles[i] = kind < 4 ? seen : kind < 6 ? vis->owner->fog_explored_mask : 0u;
+        }
+        memcpy(kept, w->visibility_tiles, bytes);
+        assert(dc_live_play_render_host(w, data_path, (float)cx + 0.5f, (float)cy + 0.5f, fb, W, H, W) == 0);
+        assert(memcmp(kept, w->visibility_tiles, bytes) == 0);
+        for(int y = 45; y < VIEW; ++y)
+            for(int x = 60; x < W - 60; ++x) { /* a unit stands at the side */
+                const uint16_t p = all[y * W + x], q = fb[y * W + x];
+                const uint16_t half = (uint16_t)(p >> 1 & 0x7BEF);
+                if(q == p) ++lit;
+                else if(q == 0) ++dark;
+                else if(q == half) ++dim;
+                else assert(!"neither seen, fogged nor black");
+            }
+        assert(lit > 20000 && dim > 20000 && dark > 10000);
+        for(int dy = -3; dy <= 3 && !sloped; ++dy)
+            for(int dx = -3; dx <= 3; ++dx) {
+                const int x = W / 2 + (dx + dy) * 30, y = 172 + (dy - dx) * 15;
+                const uint32_t flags = kept[(cy + dy) * width + cx + dx];
+                const uint16_t p = all[y * W + x], q = fb[y * W + x];
+                if(y < 50 || y > 290) continue;
+                assert(q == (flags == seen ? p : flags != 0 ? (uint16_t)(p >> 1 & 0x7BEF) : 0));
+            }
+    }
+    free(all);
+    free(fb);
+    free(kept);
+    stop(w, session);
+}
+
 int main(int argc, char **argv) {
     FILE *archive = open_game(argc, argv);
     check_tap();
     check_minimap(argv[1]);
+    check_shore(argv[1]);
+    check_fog_borders(argv[1]);
     check_options();
     check_formation();
     check_gather();

@@ -708,6 +708,10 @@ int ps2_live_world_on_screen(const ps2_live_world_t *w, const ps2_object_t *o);
 
 /* Cycles active player's controllable units / town center for L/R focus jump. */
 ps2_object_t *ps2_live_world_next_player_unit(ps2_live_world_t *w, int *cursor);
+/* Where a new game's view starts (2E08C0); 0 when the player has nothing.
+ * scenario is NULL for random maps. */
+int ps2_live_world_start_view(const ps2_live_world_t *w, const ps2_scenario_t *scenario,
+                              float *x, float *y);
 /* Game screen buttons 0xA1/0xAC (251B70/251CD0): next idle civilian or
  * military unit after the object whose id is *last_id, which is updated. */
 /* What the views of the minimap ask about a unit (13ACA0, 309330, 268610). */

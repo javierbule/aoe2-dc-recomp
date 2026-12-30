@@ -3,6 +3,27 @@
 Main changes per release. The [development guide](docs/DEVELOPMENT.md)
 documents each ported routine, its original address and its current limits.
 
+## 0.1.3 (beta)
+
+Experimental pre-release of 2026-12-30. Only fixes on top of 0.1.2. Checked with the
+tests of the project on a Mac and in Flycast, where every menu and the panels of the
+game were also walked with the pad alone. **It has not been tried on a real
+Dreamcast.** The known gaps and the note on the published executable of 0.1.2 still apply.
+
+- **Water, beaches and land no longer look like squares.** The port did not blend a
+  terrain with the ones around it, as the original does. All versions had it.
+- **The fog and the unexplored area have soft edges**, as in the original.
+- **All the missions of William Wallace can be chosen.** 0.1.2 only opened the first.
+- **A game starts looking at your town or your troops** and not at another place.
+- **Every button of the game set-up can be reached with the pad.**
+- **The menu has music again after a game.**
+- The summary of a random game shows the size of the map that was chosen.
+- Diplomacy shows the civilizations in the language of the game.
+- The statistics page no longer announces a help that it does not have.
+
+In Flycast, the two heaviest missions run less than 2% slower than in 0.1.2, and a
+view full of coast about 5% slower.
+
 ## 0.1.2 (beta)
 
 Experimental pre-release of 2026-12-29. Everything since 0.1.1. Checked with the tests of the project on a Mac and in

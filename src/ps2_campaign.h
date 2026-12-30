@@ -119,7 +119,7 @@ int ps2_func_003322F0(void *self, const ps2_campaign_record_t *rec, int arg,
 /* Index of the "cam8" info, as searched by func_00258A80 for Tutorial. */
 int ps2_campaign_find_tutorial(const ps2_campaign_info_t *infos, int count);
 
-/* DC glue, not PS2 code: selects a scenario with func_342AB0 (not forced),
+/* DC glue, not PS2 code: selects a scenario with func_342AB0 (forced, as 255BF0),
  * runs the func_003322F0 gate and reads the scenario through world vt+0x50.
  * The parsed world is released here; engine object construction and gameplay
  * integration are pending. Live registries can be advanced with

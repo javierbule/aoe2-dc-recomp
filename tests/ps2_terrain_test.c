@@ -78,7 +78,7 @@ int verify_terrain_case(const int32_t *cfg, const int32_t *definition_words,
     for(int i = 0; i < TERRAIN_TEST_DEFINITIONS; ++i) {
         definitions[i] = (ps2_terrain_definition_t){
             (int16_t)definition_words[i * 3], definition_words[i * 3 + 1],
-            (uint8_t)definition_words[i * 3 + 2]
+            (uint8_t)definition_words[i * 3 + 2], 0
         };
         population[i].count = (int16_t)(cfg[24] & 7);
         for(int j = 0; j < population[i].count; ++j) {

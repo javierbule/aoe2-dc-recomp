@@ -69,6 +69,32 @@ static void test_ui_tables(const char *elf) {
     assert(ps2_ui_flag_rect(8, 0, r) == 0 && r[0] == 148 && r[1] == 26);
 }
 
+static void check_pad_reach(dc_screen_t screen) {
+    int seen[32] = {0}, queue[32], head = 0, tail = 0, request = 0;
+    ps2_item_t it;
+    if(ps2_menu_count(screen) == 0)
+        return;
+    seen[queue[tail++] = ps2_menu_default_focus(screen)] = 1;
+    while(head < tail) {
+        const int from = queue[head++];
+        for(int d = MENU_UP; d <= MENU_RIGHT; ++d) {
+            const int to = d >= MENU_LEFT && ps2_menu_steps(screen, from)
+                               ? from : ps2_menu_move(screen, from, (menu_direction_t)d);
+            if(!seen[to])
+                seen[queue[tail++] = to] = 1;
+        }
+    }
+    for(int i = 0; i < ps2_menu_count(screen); ++i) {
+        dc_screen_t pressed = screen;
+        if(!seen[i] && ps2_menu_activate(&pressed, i, &request) != PS2_MENU_INVALID &&
+           !(ps2_menu_item(screen, i, &it) == 0 && it.w == 0)) {
+            fprintf(stderr, "screen %d: the pad does not reach item %d of %d\n", screen, i,
+                    ps2_menu_count(screen));
+            assert(0);
+        }
+    }
+}
+
 static void test_navigation(void) {
     static const char *const names[] = {"s1", "s2", "s3", "s4", "s5", "s6", "s7"};
     dc_screen_t screen = DC_SCREEN_MAIN;
@@ -120,7 +146,7 @@ static void test_navigation(void) {
     assert(ps2_menu_item(screen, 9, &it) == 0 && it.w == 0);
     assert(ps2_menu_item(screen, 11, &it) == 0 && it.w == 0);
     assert(ps2_menu_activate(&screen, 9, &request) == PS2_MENU_INVALID);
-    assert(ps2_menu_move(screen, 8, MENU_DOWN) == 15);
+    assert(ps2_menu_move(screen, 8, MENU_DOWN) == 14);
     ps2_menu_set_dialog_victory(7);
     assert(ps2_menu_item(screen, 9, &it) == 0 && it.w > 0);
     assert(ps2_menu_move(screen, 8, MENU_DOWN) == 9);
@@ -230,6 +256,27 @@ static void test_navigation(void) {
     screen = DC_SCREEN_HISTORY;
     assert(ps2_menu_count(screen) == 0);
     assert(ps2_menu_back(&screen) == 3 && screen == DC_SCREEN_MAIN);
+
+    /* And the pad reaches everything that can be pressed. */
+    for(int players = 2; players <= 4; ++players) {
+        ps2_menu_set_dialog_players(players);
+        for(screen = DC_SCREEN_MAIN; screen < DC_SCREEN_COUNT; ++screen)
+            check_pad_reach(screen);
+    }
+    for(screen = DC_SCREEN_CAMPAIGNS; screen < DC_SCREEN_COUNT; ++screen)
+        for(i = 1; ps2_menu_campaign_index(screen) >= 0 && i <= PS2_MENU_MAX_SCENARIOS; ++i) {
+            static const char *const missions[PS2_MENU_MAX_SCENARIOS] = {
+                "One", "Two", "Three", "Four", "Five", "Six", "Seven"};
+            ps2_menu_set_scenarios(screen, missions, i);
+            check_pad_reach(screen);
+            ps2_menu_set_scenarios(screen, NULL, 0);
+        }
+    ps2_menu_set_dialog_players(2);
+    assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 13, MENU_LEFT) == 12);
+    assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 12, MENU_UP) == 1);
+    assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 9, MENU_DOWN) == 14);
+    assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 8, MENU_RIGHT) == 0);
+    assert(ps2_menu_move(DC_SCREEN_SETTINGS_DIALOG, 8, MENU_DOWN) == 14);
 
     /* Every item is reachable by its own hit rect. */
     for(screen = DC_SCREEN_MAIN; screen < DC_SCREEN_COUNT; ++screen)

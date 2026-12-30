@@ -1353,7 +1353,7 @@ static void check_terrain_overlay_priority(void) {
     void *items[9] = {0};
     ps2_terrain_overlay_node_t nodes[4] = {0};
     ps2_terrain_definition_t definitions[5] = {
-        {-1, 10, 0}, {-1, 5, 0}, {-1, 20, 0}, {0, -100, 0}, {1, 100, 0}
+        {-1, 10, 0, 0}, {-1, 5, 0, 0}, {-1, 20, 0, 0}, {0, -100, 0, 0}, {1, 100, 0, 0}
     };
     ps2_terrain_map_view_t view = {
         .map = &map, .definitions = definitions, .definition_count = 5,
@@ -7048,17 +7048,17 @@ static void check_disc(FILE *elf, FILE *alldata, const char *elf_path) {
         assert(n == 1 && cur == 0 && strcmp(list[0], first[i]) == 0);
         ps2_campaign_free_list(list, n);
 
-        /* Menu selection follows the unlock rules and releases the file. */
+        /* Any mission of the campaign can be loaded, and none past its end. */
         {
             char msg[96];
-            assert(ps2_campaign_try_scenario(&rec, 1, msg, sizeof(msg)) == 0);
+            assert(ps2_campaign_try_scenario(&rec, (int)counts[i], msg, sizeof(msg)) == 0);
             assert(strstr(msg, "bloqueado") != NULL);
             assert(ps2_campaign_try_scenario(&rec, 0, msg, sizeof(msg)) == 1);
             assert(strncmp(msg, first[i], strlen(first[i])) == 0 && strstr(msg, "v1.18 OK") != NULL);
             assert(strstr(msg, "u ") != NULL);
             assert(ps2_func_219FB0((const uint8_t *)msg, 1, 0, 0) == 0);
             ps2_func_21A0F0(0);
-            assert(ps2_campaign_session_load(&rec, 1, los, msg, sizeof(msg)) == NULL);
+            assert(ps2_campaign_session_load(&rec, (int)counts[i], los, msg, sizeof(msg)) == NULL);
             assert(strstr(msg, "bloqueado") != NULL);
             assert(ps2_campaign_session_load(&rec, 0, NULL, msg, sizeof(msg)) == NULL);
             assert(strstr(msg, "LOS") != NULL);

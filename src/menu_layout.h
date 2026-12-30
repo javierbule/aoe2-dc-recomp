@@ -86,6 +86,8 @@ int ps2_menu_hit(dc_screen_t screen, int x, int y);
 
 typedef enum { MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT } menu_direction_t;
 /* Nearest item in a direction; returns current if there is none. */
+/* Left and right change the value of this item instead of moving. */
+int ps2_menu_steps(dc_screen_t screen, int choice);
 int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction);
 
 /* Control Instructions pages: Dreamcast controls of 1DA2FF0 (A, B, X, Y, R,

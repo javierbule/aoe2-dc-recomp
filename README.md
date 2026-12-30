@@ -19,7 +19,7 @@ replaces the PS2 hardware services with Dreamcast equivalents:
 | PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
 | Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
 
-Status: **[Beta 0.1.2](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.2)
+Status: **[Beta 0.1.3](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.3)
 (experimental pre-release)**. Packaged Builders are available for Windows, macOS
 and Linux (x86-64). See the [changelog](CHANGELOG.md) for what changed.
 The game boots and plays on **real Dreamcast hardware** and in Flycast:
@@ -121,7 +121,7 @@ It contains only the Builder, no game data. Run it from the folder that holds
 your PS2 image:
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.2 \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.3 \
   "SLES_502.82.iso" -o disc.cdi
 ```
 
@@ -168,7 +168,7 @@ source layout, test targets and generated files. The usual first build is:
 # Public decompilation the engine is recompiled from (not vendored)
 git clone https://github.com/samuelcaldas/age-of-empires-2-decomp \
     third_party/age-of-empires-2-decomp
-# The published 0.1.2 executable also has three small local changes to it;
+# The published 0.1.3 executable also has three small local changes to it;
 # see docs/DEVELOPMENT.md.
 git -C third_party/age-of-empires-2-decomp checkout 505de76dfcb1f3a2eab081a4370d517cb16025ee
 
@@ -192,7 +192,7 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 1. `make builder-payload`.
 2. Follow the [release checklist](builder/README.md#release-checklist), including
    the runtime redistribution review. The tag must match the Builder version
-   (`v0.1.2` for version `0.1.2`).
+   (`v0.1.3` for version `0.1.3`).
 3. Create a draft GitHub release and attach `build/aoe2dc-payload.zip`
    before publishing the release.
 4. The [build-release](.github/workflows/build-release.yml) workflow verifies
