@@ -162,12 +162,12 @@ const ps2_los_span_t *ps2_func_137A40(const ps2_los_tables_t *tables,
     return tables->rows[mode != 0][radius];
 }
 
-static int valid_map(const ps2_scn_map_t *map) {
+static inline int valid_map(const ps2_scn_map_t *map) {
     return map != NULL && map->tiles != NULL &&
         map->width > 0 && map->width <= 200 && map->height > 0 && map->height <= 200;
 }
 
-static int valid_view(const ps2_visibility_t *self) {
+static inline int valid_view(const ps2_visibility_t *self) {
     return self != NULL && self->owner != NULL && self->registry != NULL &&
         valid_map(self->map) && self->counts == self->buffer &&
         self->registry->map == self->map && self->registry->visibility_tiles != NULL &&

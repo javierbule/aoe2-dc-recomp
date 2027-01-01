@@ -4,7 +4,7 @@ import shutil
 import sys
 import tempfile
 
-from . import media
+from . import ffmpeg as ffmpeg_tool, media
 from .assets import export_cursors
 from .cdi import MSINFO_LBA, write_cdi
 from .iso9660 import IsoImage
@@ -60,9 +60,14 @@ def verify(source):
         return disc.check_supported()
 
 
-def build(source, output, payload_dir=None, intros=True, log=print, progress=None):
+def build(source, output, payload_dir=None, intros=True, log=print, progress=None, ffmpeg=None):
+    """`ffmpeg` is the program for the intros; without it, the one of the computer."""
     payload_dir = payload_dir or default_payload_dir()
     check_payload(payload_dir)
+    if intros and not ffmpeg:
+        ffmpeg = ffmpeg_tool.find(log)
+        if not ffmpeg:
+            raise BuildError(ffmpeg_tool.how_to_get())
     progress = progress or (lambda fraction: None)
     out_dir = os.path.dirname(os.path.abspath(output))
     os.makedirs(out_dir, exist_ok=True)
@@ -82,10 +87,7 @@ def build(source, output, payload_dir=None, intros=True, log=print, progress=Non
             files['UI/CURSOR.BIN'], files['UI/CURSORS.BIN'] = pointer, cursors
             progress(0.28)
 
-            ffmpeg = media.find_ffmpeg() if intros else None
-            if intros and not ffmpeg:
-                log('WARNING: ffmpeg not found; intro movies will be skipped.')
-            for i, name in enumerate(media.INTROS if ffmpeg else ()):
+            for i, name in enumerate(media.INTROS if intros else ()):
                 log('Converting intro %s...' % name)
                 entry = disc.find('PPS_PAL/%s_2.PSS' % name)
                 if entry is None:

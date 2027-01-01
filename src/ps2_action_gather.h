@@ -12,6 +12,7 @@ typedef struct ps2_action_gather_view {
     const ps2_action_queue_view_t *queue; /* action vt+64, children vt+18 */
     float step;                          /* actual owner's world+AC */
     int32_t game_f9C4;                   /* actual gp-7640 game+9C4 */
+    int32_t built_only; /* 34C2F0 as in the original; 0 for the older rules */
     void *game;                          /* actual gp-7640 game object */
     int (*game_44)(void *game, int32_t a1, int32_t a2, int32_t a3,
                    int32_t a4, int32_t a5); /* game vt+44 */

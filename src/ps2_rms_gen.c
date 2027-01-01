@@ -12,8 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* What the original has and this does not: the cliffs (228AD0). */
-
 enum {
     MAX_LANDS = 40, MAX_TERRAINS = 64, MAX_HILLS = 64, MAX_OBJECTS = 128, MAX_ROADS = 16,
     MAX_SYMBOLS = 128, MAX_NESTING = 32, ROAD_TERRAINS = 40, ROAD_POINTS = 40,
@@ -62,6 +60,18 @@ typedef struct {
     uint8_t constant;
 } symbol_t;
 
+/* A piece of a cliff, on a block of 3x3 tiles. */
+typedef struct {
+    float x, y;
+    int16_t id, x3, y3; /* id -1 once another piece took its place */
+    uint8_t frame;
+} cliff_t;
+
+/* What 2DA2D0 keeps between two calls. */
+typedef struct {
+    int last_x, last_y, x, y, from;
+} cliff_line_t;
+
 typedef struct {
     float total;
     uint16_t next, prev;
@@ -70,7 +80,7 @@ typedef struct {
 typedef struct {
     float x, y;
     int16_t id; /* -1 once something took its place (30FF80) */
-    uint8_t player;
+    uint8_t player, frame; /* frame: only the cliffs choose theirs */
     uint16_t next; /* on the same tile */
 } placed_t;
 
@@ -84,6 +94,12 @@ struct ps2_rms_gen {
     object_t object[MAX_OBJECTS];
     int lands, terrains, hills, objects, roads, base_terrain, failed;
     road_t *road;
+    /* 228AD0: the cliffs the script asks for, and the pieces they are made of. */
+    int has_cliffs, least_cliffs, most_cliffs, least_length, most_length, curl;
+    int from_water, apart_cliffs;
+    cliff_t *cliff;
+    int cliffs, cliff_room;
+    cliff_line_t line;
     /* Work space of one stage. */
     ps2_scn_map_t *map;
     int width, height, count;
@@ -127,7 +143,8 @@ typedef enum {
     K_AVOID_PLAYERS, K_HEIGHTS, K_FLAT, K_ROAD_PLAYERS, K_ROAD_TEAMS, K_ROAD_ALL, K_ROAD_SAME,
     K_DEFAULT_CHANGE, K_CHANGE, K_COST, K_SIZE, K_OBJECT, K_OBJECT_COUNT, K_VARIANCE, K_GROUPS,
     K_RADIUS, K_LOOSE, K_TIGHT, K_ON_TERRAIN, K_GAIA, K_EVERY_PLAYER, K_ON_LAND, K_NEAR, K_FAR,
-    K_APART, K_APART_ONCE, K_ZONE_MARGIN, K_PER_SIZE, K_PER_PLAYERS
+    K_APART, K_APART_ONCE, K_ZONE_MARGIN, K_PER_SIZE, K_PER_PLAYERS, K_LEAST_CLIFFS,
+    K_MOST_CLIFFS, K_LEAST_LENGTH, K_MOST_LENGTH, K_CURL, K_APART_CLIFFS, K_FROM_WATER
 } word_key_t;
 
 typedef struct {
@@ -146,10 +163,10 @@ static const keyword_t keywords[] = {
     {"<ELEVATION_GENERATION>", K_HILLS, ""}, {"<CLIFF_GENERATION>", K_CLIFFS, ""},
     {"<TERRAIN_GENERATION>", K_TERRAINS, ""}, {"<CONNECTION_GENERATION>", K_ROADS, ""},
     {"<OBJECTS_GENERATION>", K_OBJECTS, ""},
-    {"random_placement", K_IGNORED, ""}, {"min_number_of_cliffs", K_IGNORED, "n"},
-    {"max_number_of_cliffs", K_IGNORED, "n"}, {"min_length_of_cliff", K_IGNORED, "n"},
-    {"max_length_of_cliff", K_IGNORED, "n"}, {"cliff_curliness", K_IGNORED, "n"},
-    {"min_distance_cliffs", K_IGNORED, "n"}, {"min_terrain_distance", K_IGNORED, "n"},
+    {"random_placement", K_IGNORED, ""}, {"min_number_of_cliffs", K_LEAST_CLIFFS, "n"},
+    {"max_number_of_cliffs", K_MOST_CLIFFS, "n"}, {"min_length_of_cliff", K_LEAST_LENGTH, "n"},
+    {"max_length_of_cliff", K_MOST_LENGTH, "n"}, {"cliff_curliness", K_CURL, "n"},
+    {"min_distance_cliffs", K_APART_CLIFFS, "n"}, {"min_terrain_distance", K_FROM_WATER, "n"},
     {"base_terrain", K_BASE_TERRAIN, "c"}, {"create_player_lands", K_PLAYER_LANDS, ""},
     {"create_land", K_LAND, ""}, {"terrain_type", K_TERRAIN_TYPE, "c"},
     {"land_percent", K_LAND_PERCENT, "n"}, {"number_of_tiles", K_TILES, "n"},
@@ -506,6 +523,19 @@ static void object_command(parser_t *p, int key) {
     }
 }
 
+static void cliff_command(ps2_rms_gen_t *g, int key, int n) {
+    switch(key) {
+    case K_LEAST_CLIFFS: g->least_cliffs = n; break;
+    case K_MOST_CLIFFS: g->most_cliffs = n; break;
+    case K_LEAST_LENGTH: g->least_length = n; break;
+    case K_MOST_LENGTH: g->most_length = n; break;
+    case K_CURL: g->curl = n; break;
+    case K_APART_CLIFFS: g->apart_cliffs = n; break;
+    case K_FROM_WATER: g->from_water = n; break;
+    default: break;
+    }
+}
+
 static void run_command(parser_t *p, int key) {
     if(key >= K_PLAYERS && key <= K_OBJECTS) {
         p->section = key;
@@ -516,12 +546,23 @@ static void run_command(parser_t *p, int key) {
             p->road = -1;
         else if(key == K_OBJECTS)
             p->object = -1;
+        else if(key == K_CLIFFS && !p->g->has_cliffs) {
+            p->g->has_cliffs = 1;
+            p->g->least_cliffs = 3;
+            p->g->most_cliffs = 9;
+            p->g->least_length = 5;
+            p->g->most_length = 9;
+            p->g->curl = 36;
+            p->g->from_water = p->g->apart_cliffs = 2;
+        }
     } else if(key == K_OPEN || key == K_CLOSE)
         p->braces = key == K_OPEN;
     else if(p->section == K_LANDS)
         land_command(p, key);
     else if(p->section == K_HILLS)
         hill_command(p, key);
+    else if(p->section == K_CLIFFS)
+        cliff_command(p->g, key, p->arg[0]);
     else if(p->section == K_TERRAINS)
         terrain_command(p, key);
     else if(p->section == K_ROADS)
@@ -613,8 +654,10 @@ ps2_rms_gen_t *ps2_rms_gen_parse(const ps2_rms_gen_input_t *input) {
         g->in = *input;
         g->width = g->height = input->size;
         g->count = input->size * input->size;
-        /* 238670. The maps of the port are smaller than those of the original. */
-        add_symbol(&p, input->size <= 76 ? "TINY_MAP" : input->size <= 104 ? "SMALL_MAP" :
+        /* 238670 and 2FEAB0. The maps of before 1.0 had other names. */
+        add_symbol(&p, input->sizes ? (input->size < 144 ? "TINY_MAP" :
+                                       input->size < 168 ? "SMALL_MAP" : "MEDIUM_MAP") :
+                       input->size <= 76 ? "TINY_MAP" : input->size <= 104 ? "SMALL_MAP" :
                        input->size <= 128 ? "MEDIUM_MAP" : "LARGE_MAP", 0, 0);
         if(input->regicide || input->deathmatch)
             add_symbol(&p, input->regicide ? "REGICIDE" : "DEATH_MATCH", 0, 0);
@@ -1508,6 +1551,384 @@ static void make_way(ps2_rms_gen_t *g, const road_t *road, int from, int to) {
     }
 }
 
+/* ---- 228AD0: cliffs, on blocks of 3x3 tiles. ---- */
+
+enum { CLIFF_FIRST = 264, CLIFF_LAST = 273, CLIFF_TERRAIN = 0x10, LIST_CLIFF = 100 };
+/* The sides of a block, and 2D9AF0. */
+enum { SIDE_X1, SIDE_Y1, SIDE_X0, SIDE_Y0, SIDES };
+
+static int opposite(int side) {
+    return (side + 2) % SIDES;
+}
+
+/* 2D9200: the pieces by how the cliff leaves the block through each side: 0 it
+ * does not, 1 or -1 it does, with the high ground on one hand or on the other. */
+typedef struct {
+    int8_t side[SIDES];
+    int16_t id;
+    uint8_t frame;
+    int16_t other; /* 0 when there is only one */
+    uint8_t other_frame;
+    float x, y;
+} piece_t;
+
+static const piece_t pieces[] = {
+    {{1, 0, 0, 0}, 264, 16, 0, 0, 1.5f, 1.5f}, {{0, 1, 0, 0}, 264, 18, 0, 0, 1.5f, 1.5f},
+    {{0, 0, 1, 0}, 264, 17, 0, 0, 1.5f, 1.5f}, {{0, 0, 0, 1}, 264, 19, 0, 0, 1.5f, 1.5f},
+    {{-1, 0, 0, 0}, 266, 20, 0, 0, 1.5f, 1.5f}, {{0, -1, 0, 0}, 265, 22, 0, 0, 1.5f, 1.5f},
+    {{0, 0, -1, 0}, 266, 21, 0, 0, 1.5f, 1.5f}, {{0, 0, 0, -1}, 265, 23, 0, 0, 1.5f, 1.5f},
+    {{-1, 1, 0, 0}, 270, 0, 0, 0, 1.5f, 2.0f}, {{0, -1, -1, 0}, 272, 9, 0, 0, 1.0f, 2.0f},
+    {{0, 0, 1, -1}, 268, 6, 0, 0, 1.0f, 1.5f}, {{1, 0, 0, 1}, 264, 3, 0, 0, 1.5f, 1.5f},
+    {{1, -1, 0, 0}, 267, 12, 0, 0, 2.0f, 1.5f}, {{0, 1, 1, 0}, 264, 15, 0, 0, 1.5f, 1.5f},
+    {{0, 0, -1, 1}, 269, 14, 0, 0, 1.5f, 1.0f}, {{-1, 0, 0, -1}, 271, 13, 0, 0, 2.0f, 1.0f},
+    {{1, 0, 1, 0}, 264, 4, 264, 5, 1.5f, 1.5f}, {{0, 1, 0, 1}, 264, 1, 264, 2, 1.5f, 1.5f},
+    {{-1, 0, -1, 0}, 266, 11, 266, 10, 1.5f, 1.5f},
+    {{0, -1, 0, -1}, 265, 8, 265, 7, 1.5f, 1.5f}
+};
+
+/* 2D9610 */
+static const piece_t *piece_for(const int side[SIDES]) {
+    for(size_t i = 0; i < sizeof pieces / sizeof *pieces; ++i) {
+        int same = 1;
+        for(int k = 0; k < SIDES; ++k)
+            same &= pieces[i].side[k] == side[k];
+        if(same)
+            return &pieces[i];
+    }
+    return NULL;
+}
+
+/* 2D92C0 and 2D94C0: the piece that stands on a block, and its sides. */
+static cliff_t *cliff_on(ps2_rms_gen_t *g, int x3, int y3, int side[SIDES]) {
+    memset(side, 0, SIDES * sizeof *side);
+    for(int i = g->cliffs - 1; i >= 0; --i) {
+        cliff_t *c = &g->cliff[i];
+        if(c->id < 0 || c->x3 != x3 || c->y3 != y3)
+            continue;
+        for(size_t k = 0; k < sizeof pieces / sizeof *pieces; ++k)
+            if((pieces[k].id == c->id && pieces[k].frame == c->frame) ||
+               (pieces[k].other == c->id && pieces[k].other_frame == c->frame)) {
+                for(int s = 0; s < SIDES; ++s)
+                    side[s] = pieces[k].side[s];
+                break;
+            }
+        return c;
+    }
+    return NULL;
+}
+
+/* 2D96A0 */
+static void put_cliff(ps2_rms_gen_t *g, int x3, int y3, const int side[SIDES]) {
+    const piece_t *piece = piece_for(side);
+    int other;
+    if(piece == NULL || g->failed)
+        return;
+    other = piece->other != 0 && ps2_func_1AAB30() * 2 >= 0x8000;
+    if(g->cliffs == g->cliff_room) {
+        const int room = g->cliff_room == 0 ? 128 : g->cliff_room * 2;
+        cliff_t *more = realloc(g->cliff, (size_t)room * sizeof *more);
+        if(more == NULL) {
+            (void)gen_error("no memory for the cliffs");
+            g->failed = 1;
+            return;
+        }
+        g->cliff = more;
+        g->cliff_room = room;
+    }
+    g->cliff[g->cliffs++] = (cliff_t){
+        .x = piece->x + (float)(x3 * 3), .y = piece->y + (float)(y3 * 3), .x3 = (int16_t)x3,
+        .y3 = (int16_t)y3, .id = other ? piece->other : piece->id,
+        .frame = other ? piece->other_frame : piece->frame};
+}
+
+/* 2D9920: the piece beyond that side no longer joins this block. */
+static void part_cliff(ps2_rms_gen_t *g, int x3, int y3, int side) {
+    int joins[SIDES];
+    cliff_t *c;
+    x3 += (side == SIDE_X1) - (side == SIDE_X0);
+    y3 += (side == SIDE_Y1) - (side == SIDE_Y0);
+    if((c = cliff_on(g, x3, y3, joins)) == NULL)
+        return;
+    c->id = -1;
+    joins[opposite(side)] = 0;
+    put_cliff(g, x3, y3, joins);
+}
+
+/* The two other sides of a block, tried again once the new one is there. */
+static int try_side(int joins[SIDES], int side, int *value) {
+    if(side < 0)
+        return 0;
+    joins[side] = *value;
+    if(piece_for(joins) == NULL) {
+        joins[side] = 0;
+        return 0;
+    }
+    *value = 0;
+    return 1;
+}
+
+static void part_others(ps2_rms_gen_t *g, int x3, int y3, int joins[SIDES], int side) {
+    for(int i = 0; i < SIDES; ++i)
+        if(i != side && joins[i] != 0) {
+            part_cliff(g, x3, y3, i);
+            joins[i] = 0;
+        }
+}
+
+/* 2D9B10: the cliff goes out of a block through `side`. `value` is how, 0 to
+ * choose; `keep` a side that stays as it is, or -1. Returns how it goes out. */
+static int join_cliff(ps2_rms_gen_t *g, int x3, int y3, int side, int value, int keep) {
+    int joins[SIDES], first = -1, second = -1, first_value = 0, second_value = 0;
+    cliff_t *c = cliff_on(g, x3, y3, joins);
+    if(joins[side] != 0 && (value == 0 || value == joins[side]))
+        return joins[side];
+    if(c != NULL)
+        c->id = -1;
+    if(keep == side || keep < 0) {
+        int count = 0;
+        for(int i = 0; i < SIDES; ++i)
+            count += i != side && joins[i] != 0;
+        for(int i = 0; count == 2 && i < SIDES; ++i) {
+            if(i == side || joins[i] == 0)
+                continue;
+            if(first < 0) {
+                first = i;
+                first_value = joins[i];
+            } else {
+                second = i;
+                second_value = joins[i];
+            }
+            joins[i] = 0;
+        }
+    } else
+        for(int i = 0; i < SIDES; ++i)
+            if(i != keep) {
+                part_cliff(g, x3, y3, i);
+                joins[i] = 0;
+            }
+    if(value == 0) {
+        int done = 0;
+        for(value = 1; !done; value = -1) {
+            joins[side] = value;
+            done = try_side(joins, first, &first_value) ||
+                   try_side(joins, second, &second_value) || piece_for(joins) != NULL;
+            if(done || value < 0)
+                break;
+        }
+        if(!done)
+            part_others(g, x3, y3, joins, side);
+        if(first_value != 0)
+            part_cliff(g, x3, y3, first);
+        if(second_value != 0)
+            part_cliff(g, x3, y3, second);
+    } else {
+        joins[side] = value;
+        if(first >= 0 && !try_side(joins, first, &first_value))
+            part_cliff(g, x3, y3, first);
+        if(second >= 0 && !try_side(joins, second, &second_value))
+            part_cliff(g, x3, y3, second);
+        if(piece_for(joins) == NULL)
+            part_others(g, x3, y3, joins, side);
+    }
+    put_cliff(g, x3, y3, joins);
+    return value;
+}
+
+/* 2DA2D0: a tile of the line of a cliff. */
+static void cliff_step(ps2_rms_gen_t *g, int x, int y) {
+    cliff_line_t *at = &g->line;
+    int x3 = x / 3, y3 = y / 3, side, value;
+    at->x = x3;
+    at->y = y3;
+    if((at->last_x == x3 && at->last_y == y3) || x3 * 3 + 2 >= g->width ||
+       y3 * 3 + 2 >= g->height)
+        return;
+    if(at->last_x != -1 && at->last_y != -1) { /* one direction at a time */
+        if(x - at->last_x * 3 >= 0 && x - at->last_x * 3 < 3)
+            x3 = at->last_x;
+        else
+            y3 = at->last_y;
+        if(x3 == at->last_x && y3 == at->last_y)
+            return;
+    }
+    if(at->last_x == -1) {
+        at->last_x = x3;
+        at->last_y = y3;
+        at->from = -1;
+        return;
+    }
+    side = at->last_x < x3 ? SIDE_X1 : x3 < at->last_x ? SIDE_X0 :
+           at->last_y < y3 ? SIDE_Y1 : SIDE_Y0;
+    value = join_cliff(g, at->last_x, at->last_y, side, 0, at->from);
+    at->from = opposite(side);
+    at->last_x = x3;
+    at->last_y = y3;
+    (void)join_cliff(g, x3, y3, at->from, value, -1);
+}
+
+/* 2DA600 and 1CD3D0 between the middles of two blocks, side by side or the same. */
+static void cliff_line(ps2_rms_gen_t *g, int x, int y, int to_x, int to_y) {
+    if(g->line.x != x / 3 || g->line.y != y / 3)
+        g->line = (cliff_line_t){-1, -1, -1, -1, -1};
+    cliff_step(g, x, y);
+    while(x != to_x || y != to_y) {
+        x += (x < to_x) - (x > to_x);
+        y += (y < to_y) - (y > to_y);
+        cliff_step(g, x, y);
+    }
+}
+
+/* The terrain that keeps the woods off, with what 2DA730 does to the beaches
+ * around that touch no water. */
+static void cliff_ground(ps2_rms_gen_t *g, int x, int y, int to_x, int to_y) {
+    const int x0 = x < to_x ? x : to_x, x1 = x < to_x ? to_x : x;
+    const int y0 = y < to_y ? y : to_y, y1 = y < to_y ? to_y : y;
+    for(int row = y0; row <= y1; ++row)
+        for(int col = x0; col <= x1; ++col)
+            *terrain_at(g, col, row) = CLIFF_TERRAIN;
+    for(int row = y0 - 4; row <= y1 + 4; ++row)
+        for(int col = x0 - 4; col <= x1 + 4; ++col) {
+            int wet = 0;
+            if(row < 0 || col < 0 || row >= g->height || col >= g->width ||
+               *terrain_at(g, col, row) != BEACH)
+                continue;
+            for(int i = 0; i < 8; ++i) {
+                const int nx = col + round_tile[i].x, ny = row + round_tile[i].y;
+                wet |= nx >= 0 && ny >= 0 && nx < g->width && ny < g->height &&
+                       is_water(*terrain_at(g, nx, ny));
+            }
+            if(!wet)
+                *terrain_at(g, col, row) = CLIFF_TERRAIN;
+        }
+}
+
+/* 229420 */
+static void clear_blocks(ps2_rms_gen_t *g, int x3, int y3, int radius) {
+    for(int y = y3 - radius < 0 ? 0 : y3 - radius; y <= y3 + radius && y < g->height / 3; ++y)
+        for(int x = x3 - radius < 0 ? 0 : x3 - radius; x <= x3 + radius && x < g->width / 3; ++x) {
+            const int n = y * g->width + x;
+            if(g->grid[n] == 0)
+                continue;
+            g->grid[n] = 0;
+            take_out(g, n);
+        }
+}
+
+/* 228B60: where a cliff can go. A block has its height and one in the grid. */
+static void list_blocks(ps2_rms_gen_t *g) {
+    const int wide = g->width / 3, high = g->height / 3;
+    empty_list(g, MAIN_LIST);
+    empty_list(g, LIST_CLIFF);
+    memset(g->grid, 1, (size_t)g->count);
+    for(int y3 = 0; y3 < high; ++y3)
+        for(int x3 = 0; x3 < wide; ++x3) {
+            const int n = y3 * g->width + x3;
+            int level = -1, flat = 1, water = 0;
+            for(int i = 0; i < 9; ++i) {
+                const int x = x3 * 3 + i % 3, y = y3 * 3 + i / 3;
+                if(is_water(*terrain_at(g, x, y)))
+                    water = 1;
+                else if(level < 0)
+                    level = *height_at(g, x, y);
+                else
+                    flat &= level == *height_at(g, x, y);
+            }
+            if(flat && !water) {
+                if(g->grid[n] != 0) {
+                    g->grid[n] = (uint8_t)(level + 1);
+                    put_sorted(g, MAIN_LIST, x3, y3, 0.0f);
+                }
+                continue;
+            }
+            if(water)
+                clear_blocks(g, x3, y3, g->from_water);
+            g->grid[n] = 0;
+        }
+    for(int i = 0; i < g->lands; ++i) /* 22FE24: 15 tiles for all of them */
+        clear_blocks(g, g->land[i].x / 3, g->land[i].y / 3,
+                     (g->in.clearings ? 15 : g->land[i].base) / 3 + 2);
+    for(int y3 = 0; y3 < high; ++y3)
+        for(int x3 = 0; x3 < wide; ++x3) {
+            const int n = y3 * g->width + x3;
+            if(g->grid[n] != 0 && (y3 < 1 || g->grid[n - g->width] == 0) &&
+               (x3 < 1 || g->grid[n - 1] == 0) &&
+               (y3 >= high - 1 || g->grid[n + g->width] == 0) &&
+               (x3 >= wide - 1 || g->grid[n + 1] == 0)) {
+                g->grid[n] = 0;
+                take_out(g, n);
+            }
+        }
+    shuffle(g, MAIN_LIST);
+}
+
+/* 2292D0: to the next block, if it is as high as the first and free. */
+static int next_block(const ps2_rms_gen_t *g, int way, int *x3, int *y3, int level) {
+    static const int8_t go[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+    int x, y;
+    while(way > 3)
+        way -= 3;
+    while(way < 0)
+        way += 3;
+    x = *x3 + go[way][0];
+    y = *y3 + go[way][1];
+    if(x < 0 || y < 0 || x >= g->width / 3 || y >= g->height / 3 ||
+       g->grid[y * g->width + x] != level)
+        return 0;
+    *x3 = x;
+    *y3 = y;
+    return 1;
+}
+
+/* 228F20 */
+static void make_cliff(ps2_rms_gen_t *g) {
+    const int length = g->least_length + draw(g->most_length - g->least_length);
+    int x3, y3, level = 0, way, from_x = -1, from_y = -1;
+    if(length <= 2)
+        return;
+    while(level == 0) {
+        if(!take_first(g, MAIN_LIST, &x3, &y3))
+            return;
+        level = g->grid[y3 * g->width + x3];
+    }
+    put_sorted(g, LIST_CLIFF, x3, y3, 0.0f);
+    g->grid[y3 * g->width + x3] = 0;
+    way = (ps2_func_1AAB30() << 2) / 0x7FFF;
+    for(int i = 0; i < length; ++i) {
+        const int turn = draw(100);
+        if(turn < g->curl >> 1)
+            way = way < 1 ? 3 : way - 1;
+        else if(turn < g->curl)
+            way = way > 2 ? 0 : way + 1;
+        if(!next_block(g, way, &x3, &y3, level) && !next_block(g, way + 1, &x3, &y3, level) &&
+           !next_block(g, way - 1, &x3, &y3, level) &&
+           (i > 0 || !next_block(g, way - 2, &x3, &y3, level)))
+            break;
+        put_sorted(g, LIST_CLIFF, x3, y3, 0.0f);
+        g->grid[y3 * g->width + x3] = 0;
+    }
+    while(take_first(g, LIST_CLIFF, &x3, &y3)) {
+        if(from_x == -1) {
+            from_x = x3;
+            from_y = y3;
+        }
+        cliff_ground(g, from_x * 3 + 1, from_y * 3 + 1, x3 * 3 + 1, y3 * 3 + 1);
+        cliff_line(g, from_x * 3 + 1, from_y * 3 + 1, x3 * 3 + 1, y3 * 3 + 1);
+        from_x = x3;
+        from_y = y3;
+        clear_blocks(g, x3, y3, g->apart_cliffs);
+    }
+}
+
+static void make_cliffs(ps2_rms_gen_t *g) {
+    int count;
+    g->line = (cliff_line_t){-1, -1, -1, -1, -1};
+    list_blocks(g);
+    count = g->least_cliffs + draw(g->most_cliffs - g->least_cliffs);
+    for(int i = 0; i < count && !g->failed; ++i)
+        make_cliff(g);
+    empty_list(g, MAIN_LIST);
+}
+
 int ps2_rms_gen_land(ps2_rms_gen_t *g, ps2_scn_map_t *map) {
     if(g == NULL || map == NULL || map->tiles == NULL || map->width != g->width ||
        map->height != g->height)
@@ -1529,11 +1950,13 @@ int ps2_rms_gen_land(ps2_rms_gen_t *g, ps2_scn_map_t *map) {
         smooth_heights(g);
     }
     ps2_scn_map_rebuild_geometry(map);
+    if(g->in.cliffs && g->has_cliffs)
+        make_cliffs(g);
     mark_starts(g);
     for(int i = 0; i < g->terrains; ++i)
         grow_terrain(g, &g->terrain[i]);
     for(int i = 0; i < g->count; ++i)
-        if(map->tiles[i].terrain == 0x10)
+        if(map->tiles[i].terrain == CLIFF_TERRAIN)
             map->tiles[i].terrain = 0;
     close_terrain(g, WATER);
     make_beaches(g, 0);
@@ -1550,7 +1973,7 @@ int ps2_rms_gen_land(ps2_rms_gen_t *g, ps2_scn_map_t *map) {
         make_beaches(g, 1);
     }
     end_work(g);
-    return 1;
+    return g->failed ? -1 : 1;
 }
 
 /* ---- 22D1A0: objects. ---- */
@@ -2191,7 +2614,7 @@ static int give_units(ps2_rms_gen_t *g, ps2_campaign_session_t *session) {
         }
         sp->units[sp->unit_count++] = (ps2_scn_unit_t){
             .x = at->x, .y = at->y, .id = world->next_object_id++, .type = at->id, .state = 2,
-            .garrison = -1};
+            .garrison = -1, .angle = (float)at->frame};
     }
     return 1;
 }
@@ -2210,6 +2633,15 @@ int ps2_rms_gen_objects(ps2_rms_gen_t *g, ps2_campaign_session_t *session) {
     else {
         memset(g->first, 0xFF, (size_t)g->count * sizeof *g->first);
         memset(g->grid, 1, (size_t)g->count);
+        for(int i = 0; i < g->cliffs; ++i) { /* they stood before anything grew */
+            const cliff_t *c = &g->cliff[i];
+            const int before = g->placed_count;
+            if(c->id < 0)
+                continue;
+            create(g, 0, c->id, c->x, c->y, 0);
+            if(g->placed_count > before)
+                g->placed[before].frame = c->frame;
+        }
         result = grow_trees(g);
         for(int i = 0; result > 0 && i < g->objects && !g->failed; ++i)
             place_object(g, &g->object[i]);
@@ -2237,5 +2669,6 @@ void ps2_rms_gen_release(ps2_rms_gen_t *g) {
     free(g->first);
     free(g->placed);
     free(g->road);
+    free(g->cliff);
     free(g);
 }

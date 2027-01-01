@@ -7,7 +7,8 @@
 
 enum { TYPES = 14, DOCK = 45, TOWN = 109, RELIC = 285, KING = 434, WALL = 117 };
 
-static const int sizes[4] = {72, 96, 120, 144};
+static const int sizes[4] = {96, 120, 144, 168};
+static const int old_sizes[4] = {72, 96, 120, 144}; /* those of before 1.0 */
 
 static ps2_campaign_session_t *draw_map(ps2_rms_config_t map) {
     char message[256] = "";
@@ -102,17 +103,81 @@ static void check_objects(const ps2_campaign_session_t *s, const ps2_rms_config_
         }
         if(p > 0) {
             assert(towns == 1 && scouts == 1);
-            assert(kings == regicide && villagers == (regicide ? 10 : 3));
+            /* On the small islands of Migration 22E030 can run out of places, one map in
+             * a hundred. The menu does not offer it against computers. */
+            assert((kings == regicide && villagers == (regicide ? 10 : 3)) ||
+                   (cfg->map_index == 11 && regicide && kings <= 1 && villagers <= 10));
         }
     }
     assert(total == s->unit_count);
+}
+
+/* The pieces of a cliff meet: where one goes out of its block of 3x3 tiles, the
+ * next comes in, with the high ground on the same hand. All on level ground. */
+static int nearest_cliff = 99; /* in blocks, to any town */
+
+static int check_cliffs(const ps2_campaign_session_t *s) {
+    static const struct { int8_t side[4]; int16_t id; uint8_t frames[2]; } piece[] = {
+        {{1, 0, 0, 0}, 264, {16, 16}}, {{0, 1, 0, 0}, 264, {18, 18}},
+        {{0, 0, 1, 0}, 264, {17, 17}}, {{0, 0, 0, 1}, 264, {19, 19}},
+        {{-1, 0, 0, 0}, 266, {20, 20}}, {{0, -1, 0, 0}, 265, {22, 22}},
+        {{0, 0, -1, 0}, 266, {21, 21}}, {{0, 0, 0, -1}, 265, {23, 23}},
+        {{-1, 1, 0, 0}, 270, {0, 0}}, {{0, -1, -1, 0}, 272, {9, 9}},
+        {{0, 0, 1, -1}, 268, {6, 6}}, {{1, 0, 0, 1}, 264, {3, 3}},
+        {{1, -1, 0, 0}, 267, {12, 12}}, {{0, 1, 1, 0}, 264, {15, 15}},
+        {{0, 0, -1, 1}, 269, {14, 14}}, {{-1, 0, 0, -1}, 271, {13, 13}},
+        {{1, 0, 1, 0}, 264, {4, 5}}, {{0, 1, 0, 1}, 264, {1, 2}},
+        {{-1, 0, -1, 0}, 266, {11, 10}}, {{0, -1, 0, -1}, 265, {8, 7}}};
+    static const int go[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+    static int8_t side[56 * 56][4];
+    static uint8_t here[56 * 56];
+    const ps2_scn_map_t *map = &s->world->map;
+    const ps2_scn_player_t *gaia = &s->world->player[0];
+    const int wide = map->width / 3, high = map->height / 3;
+    int count = 0;
+    memset(side, 0, sizeof side);
+    memset(here, 0, sizeof here);
+    for(int i = 0; i < gaia->unit_count; ++i) {
+        const ps2_scn_unit_t *u = &gaia->units[i];
+        const int x = (int)u->x / 3, y = (int)u->y / 3;
+        size_t k = 0;
+        if(u->type < 264 || u->type > 273)
+            continue;
+        for(int p = 1; p < s->world->player_count; ++p) { /* 22F950; the town is beside its start */
+            const int dx = abs(x - (int)s->world->player[p].view_x / 3);
+            const int dy = abs(y - (int)s->world->player[p].view_y / 3);
+            if((dx > dy ? dx : dy) < nearest_cliff)
+                nearest_cliff = dx > dy ? dx : dy;
+        }
+        while(k < sizeof piece / sizeof *piece &&
+              (piece[k].id != u->type || (piece[k].frames[0] != (int)u->angle &&
+                                          piece[k].frames[1] != (int)u->angle)))
+            ++k;
+        assert(k < sizeof piece / sizeof *piece && x < wide && y < high && !here[y * wide + x]);
+        here[y * wide + x] = 1;
+        memcpy(side[y * wide + x], piece[k].side, 4);
+        for(int t = 0; t < 9; ++t)
+            assert(map->tiles[(y * 3 + t / 3) * map->width + x * 3 + t % 3].elevation ==
+                   map->tiles[y * 3 * map->width + x * 3].elevation);
+        ++count;
+    }
+    for(int y = 0; y < high; ++y)
+        for(int x = 0; x < wide; ++x)
+            for(int k = 0; k < 4; ++k) {
+                const int nx = x + go[k][0], ny = y + go[k][1], out = side[y * wide + x][k];
+                if(out == 0)
+                    continue;
+                assert(nx >= 0 && ny >= 0 && nx < wide && ny < high);
+                assert(side[ny * wide + nx][(k + 2) % 4] == out);
+            }
+    return count;
 }
 
 static void check_maps(void) {
     int maps = 0, worst = 99;
     unsigned most = 0;
     for(int type = 0; type < TYPES; ++type) {
-        int beaches = 0, walls = 0;
+        int beaches = 0, walls = 0, cliffs = 0;
         for(int k = 0; k < 4 * 9; ++k) {
             const ps2_rms_config_t cfg = {
                 .map_index = type, .map_size = sizes[k % 4], .player_count = 2 + k / 4 % 3,
@@ -123,6 +188,7 @@ static void check_maps(void) {
             int relics;
             beaches += check_beaches(&s->world->map);
             check_objects(s, &cfg, &relics);
+            cliffs += check_cliffs(s);
             if(cfg.map_size >= 120 && type != 11 && relics < worst)
                 worst = relics;
             if(s->unit_count > most)
@@ -141,8 +207,11 @@ static void check_maps(void) {
         }
         /* Water in Arabia (0) is rare; Fortress (6) alone has walls. */
         assert((beaches > 0 || type == 0) && (walls > 0) == (type == 6));
+        /* The scripts of Archipelago, Islands and Rivers ask for no cliffs. */
+        assert((cliffs > 0) == (type != 1 && type != 9 && type != 12));
     }
-    assert(worst == 5);
+    printf("the nearest cliff, %d blocks from a town\n", nearest_cliff);
+    assert(worst == 5 && nearest_cliff >= 6 && nearest_cliff < 99);
     printf("%d maps with their beaches, nothing out of place, at most %u objects\n", maps, most);
 }
 
@@ -152,16 +221,26 @@ static void check_old_maps(void) {
         0xddd3f7c5, 0xa5b4d0a9, 0x04446c12, 0x9f3bb757, 0x1eb1f191,
         0x94acc4fd, 0x60f64b66, 0xb9336299, 0xc14b6d2d, 0x4d4a69d5,
         0xabc26ab0, 0xb54a79ce, 0xa18bb44f, 0x70995579};
+    static const uint32_t no_cliffs[TYPES] = { /* 0.1.3 */
+        0x8275172e, 0x58f31f8a, 0x669222c4, 0x9737b7f9, 0xd0021799,
+        0x2b32ab5d, 0x1edb74fc, 0x807cd19e, 0x1ab0d012, 0x0927d5c7,
+        0x2d83efcc, 0x982e687b, 0xd5fd6e49, 0xe1ee1976};
+    static const uint32_t near_cliffs[TYPES] = { /* PS2_RULES_NUMBERS */
+        0xc66dcfb4, 0x58f31f8a, 0x46d3e590, 0x28dd51e7, 0xc79444b8,
+        0x11bb5eca, 0x645a9f67, 0x81b3b042, 0xb47840d3, 0x0927d5c7,
+        0xb6aec55a, 0xb979a64e, 0xd5fd6e49, 0x2d8916dc};
     static const int rules[3] = {PS2_RULES_FIRST, PS2_RULES_START, PS2_RULES_COUNTS};
     int wrong = 0;
-    for(int type = 0; type < TYPES; ++type) {
+    for(int k = 0; k < 3 * TYPES; ++k) {
+        const int type = k % TYPES, late = k / TYPES;
         ps2_campaign_session_t *s = draw_map((ps2_rms_config_t){
-            .map_index = type, .map_size = sizes[type % 4], .player_count = 2 + type % 3,
+            .map_index = type, .map_size = old_sizes[type % 4], .player_count = 2 + type % 3,
             .player_civ = 3, .ai_civ = 7, .seed = 1234u + (uint32_t)type,
-            .game_mode = type % 3, .rules = (int16_t)rules[type % 3]});
+            .game_mode = type % 3, .rules = (int16_t)(
+                late == 2 ? PS2_RULES_NUMBERS : late ? PS2_RULES_MISSIONS : rules[type % 3])});
         const uint32_t sum = sum_of(s);
-        if(sum != known[type]) {
-            fprintf(stderr, "old map %d: 0x%08x\n", type, sum);
+        if(sum != (late == 2 ? near_cliffs : late ? no_cliffs : known)[type]) {
+            fprintf(stderr, "old map %d: 0x%08x\n", k, sum);
             ++wrong;
         }
         ps2_campaign_session_release(s);

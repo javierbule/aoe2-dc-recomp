@@ -454,13 +454,16 @@ int ps2_func_34C180(ps2_action_state_t *self, int32_t state,
                          self->secondary->id) < 0)
                 return -1;
         } else if(owner->master->fD8 == -1) {
-            if(ca_notify(owner, owner->id, 0x202, 0x261, self->gather_f50, 0) < 0)
+            if(ca_notify(owner, owner->id, 0x202, 0x261, self->gather_f50,
+                         view->gather != NULL && view->gather->built_only ? -1 : 0) < 0)
                 return -1;
         } else {
             if(view->gather == NULL || view->gather->find_1EC080 == NULL)
                 return ca_error("missing kind5 find_1EC080");
             if(view->gather->find_1EC080(&owner->owner->objects, owner->master->fD8,
-                                         owner->master->fDA, 0, 2, NULL,
+                                         owner->master->fDA,
+                                              view->gather->built_only ? 1 : 0, 2,
+                                              view->gather->built_only ? owner : NULL,
                                          owner->x, owner->y, &found) < 0)
                 return -1;
             owner = self->owner;
@@ -884,6 +887,8 @@ int ps2_func_348300(ps2_action_state_t *self, int32_t mode,
         return ca_error("missing kind9 func_3499D0");
     if(view->attack->func_3499D0(self, &word, view->attack, &dummy) < 0)
         return -1;
+    if(view->attack->start_by_result) /* 348398: from here on the answer rules */
+        mode = dummy;
     if(mode == 2 && ca_set_state(self, 0xD, view) < 0)
         return -1;
     owner = self->owner;

@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "../src/dc_credits.h"
+#include "../src/dc_instructions.h"
 #include "../src/menu_layout.h"
 #include "../src/ps2_ui.h"
 #include "../src/disc_read.h"
@@ -25,6 +27,93 @@ static void test_sector_reads(void) {
     }
     assert(disc_read_exact(file, sizeof(input) - 4u, output, 5) < 0);
     fclose(file);
+}
+
+/* 1DA7A10, 1DA7670, 1DA71E0 and 1DA7DB0. */
+static void test_instruction_pages(void) {
+    dc_instr_demo_t demo;
+    dc_instr_demo_input_t in = {.now = 1000, .x = 100, .y = 200, .pressed = 1};
+    int x = 0, y = 0;
+    assert(!dc_instructions_is_demo(DC_SCREEN_INSTR_PAD) && dc_instructions_is_demo(DC_SCREEN_INSTR_DRAG));
+    for(int page = 0; page < 2; ++page) {
+        dc_instructions_demo_open(&demo, (dc_screen_t)(DC_SCREEN_INSTR_COMMAND + page), 1000);
+        in = (dc_instr_demo_input_t){.now = 1000, .x = 100, .y = 200, .pressed = 1};
+        assert(!dc_instructions_demo_update(&demo, &in) && demo.state == 0);
+        in.pressed = 0;
+        in.now = 1500; /* it blinks */
+        assert(dc_instructions_demo_update(&demo, &in) && demo.bright);
+        assert(dc_instructions_demo_move(&demo, &in.x, &in.y)); /* to the icon, and a press there */
+        in.pressed = 1;
+        assert(dc_instructions_demo_update(&demo, &in) && demo.state == 1 && demo.sound == 0x4016);
+        in.pressed = 0;
+        in.now = 6499;
+        assert(!dc_instructions_demo_update(&demo, &in) && demo.state == 1);
+        in.now = 6500; /* five seconds */
+        assert(dc_instructions_demo_update(&demo, &in) && demo.state == 0);
+        in.key = 1; /* the button of the pad, that ends it too */
+        assert(dc_instructions_demo_update(&demo, &in) && demo.state == 1);
+        assert(dc_instructions_demo_update(&demo, &in) && demo.state == 0);
+        assert(dc_instructions_demo_move(&demo, &in.x, &in.y));
+        assert(ps2_menu_hit(DC_SCREEN_INSTR_COMMAND, in.x, in.y) == 0);
+    }
+    dc_instructions_demo_open(&demo, DC_SCREEN_INSTR_DRAG, 0);
+    assert(!dc_instructions_demo_move(&demo, &x, &y));
+    in = (dc_instr_demo_input_t){.now = 100, .x = 200, .y = 200, .pressed = 1, .held = 1};
+    assert(!dc_instructions_demo_update(&demo, &in) && demo.state == 0); /* beside the field */
+    in.x = 535;
+    in.y = 190;
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 1);
+    in.pressed = 0;
+    in.x = 600;
+    in.y = 290;
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 1);
+    in.held = 0;
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 2 && demo.chosen == 2);
+    in.pressed = 1; /* again, and this time all of them from the other corner */
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 0 && demo.chosen == 0);
+    in.held = 1;
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 1);
+    in.pressed = in.held = 0;
+    in.x = in.y = 0; /* it does not leave the field */
+    assert(dc_instructions_demo_update(&demo, &in) && demo.state == 2 && demo.chosen == 7);
+}
+
+/* First and last column with ink in each row of a letter, drawn alone. */
+static int letter_rows(int font, unsigned letter, int first[32], int last[32]) {
+    static uint16_t px[32 * 32];
+    ps2_surface_t s = {px, 32, 32, 32};
+    const char text[2] = {(char)letter, 0};
+    int rows = 0;
+    memset(px, 0, sizeof px);
+    ps2_ui_draw_text(&s, font, 4, 4, text, 0xFFFF, 0); /* the edge is as the background */
+    for(int y = 0; y < 32; ++y) {
+        int a = 0, b = 31;
+        while(a < 32 && px[y * 32 + a] == 0)
+            ++a;
+        if(a == 32 && rows > 0)
+            break;
+        if(a == 32)
+            continue;
+        while(px[y * 32 + b] == 0)
+            --b;
+        first[rows] = a;
+        last[rows++] = b;
+    }
+    return rows;
+}
+
+static void test_accents(void) {
+    int a[32], b[32], c[32], d[32];
+    for(int font = 0; font < 6; ++font) {
+        for(int i = 0; i < 6; ++i) {
+            const int side = i & 1 ? 1 : -1; /* grave, acute */
+            assert(letter_rows(font, (unsigned char)"\350\351\362\363\371\372"[i], a, b) >= 2);
+            assert((a[0] + b[0] - a[1] - b[1]) * side > 0);
+        }
+        assert(ps2_ui_text_width(font, "\362") == ps2_ui_text_width(font, "\363"));
+        assert(letter_rows(font, 0xDC, a, b) >= 2 && letter_rows(font, 0xC4, c, d) >= 2);
+        assert(a[0] == a[1] && b[0] == b[1] && b[0] - a[0] == d[0] - c[0]);
+    }
 }
 
 static void test_ui_tables(const char *elf) {
@@ -101,10 +190,17 @@ static void test_navigation(void) {
     int request, i;
     ps2_item_t it;
 
-    assert(ps2_menu_count(DC_SCREEN_MAIN) == 6);
+    assert(ps2_menu_count(DC_SCREEN_MAIN) == 7); /* the six of the original and the credits */
     assert(ps2_menu_item(DC_SCREEN_MAIN, 0, &it) == 0 && it.label_id == 9500);
     assert(it.x == 367 && it.y == 70 && it.w == 224 && it.h == 34);
     assert(ps2_menu_item(DC_SCREEN_MAIN, 5, &it) == 0 && it.y == 70 + 38 * 5);
+    assert(ps2_menu_item(DC_SCREEN_MAIN, 6, &it) == 0 && it.label_id == DC_CREDITS_LABEL);
+    assert(it.x == 367 && it.y == 70 + 38 * 6 && it.w == 224 && it.h == 34);
+    assert(ps2_menu_hit(DC_SCREEN_MAIN, 400, 310) == 6);
+    assert(ps2_menu_move(DC_SCREEN_MAIN, 5, MENU_DOWN) == 6);
+    assert(ps2_menu_activate(&screen, 6, &request) == PS2_MENU_PORT_CREDITS);
+    assert(screen == DC_SCREEN_PORT_CREDITS && ps2_menu_count(screen) == 0);
+    assert(ps2_menu_back(&screen) == 6 && screen == DC_SCREEN_MAIN);
     /* Main pictures map to their list rows on the root list. */
     assert(ps2_menu_hit(DC_SCREEN_MAIN, 300, 60) == 0);
     assert(ps2_menu_hit(DC_SCREEN_MAIN, 120, 300) == 5);
@@ -112,13 +208,21 @@ static void test_navigation(void) {
     assert(ps2_menu_move(DC_SCREEN_MAIN, 0, MENU_DOWN) == 1);
     assert(ps2_menu_move(DC_SCREEN_MAIN, 0, MENU_UP) == 0);
 
-    assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_NOT_PORTED);
+    assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_MULTIPLAYER);
     assert(screen == DC_SCREEN_MAIN);
     assert(ps2_menu_activate(&screen, 3, &request) == PS2_MENU_HISTORY);
     assert(screen == DC_SCREEN_HISTORY);
     assert(ps2_menu_back(&screen) == 3 && screen == DC_SCREEN_MAIN);
     assert(ps2_menu_activate(&screen, 4, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_MAIN_PLAYER);
+    { /* 258530: every row has its help */
+        static const unsigned help[5] = {50007, 50008, 50010, 50009, 31037};
+        for(int i = 0; i < 5; ++i) {
+            ps2_item_t row;
+            assert(ps2_menu_item(screen, i, &row) == 0 && row.help_id == help[i]);
+            assert(ps2_ui_string(row.help_id)[0] != '\0');
+        }
+    }
     assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_PLAYER);
     assert(screen == DC_SCREEN_MAIN_PLAYER);
     assert(ps2_menu_back(&screen) == 4);
@@ -127,11 +231,23 @@ static void test_navigation(void) {
     assert(screen == DC_SCREEN_MAIN_SINGLE && ps2_menu_list_title(screen) == 9500);
     assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_GAME_MODE);
     assert(screen == DC_SCREEN_GAME_SETTINGS);
-    assert(ps2_menu_count(screen) == 10);
-    assert(ps2_menu_default_focus(screen) == 1);
+    assert(ps2_menu_count(screen) == 12);
+    assert(ps2_menu_default_focus(screen) == 8);
     assert(ps2_menu_item(screen, 1, &it) == 0 && it.label_id == 0x25db);
     assert(ps2_menu_item(screen, 2, &it) == 0 && it.label_id == 0x25da);
     assert(ps2_menu_item(screen, 8, &it) == 0 && it.label_id == 0x25ee);
+    assert(ps2_menu_activate(&screen, 10, &request) == PS2_MENU_RESET_SETTINGS);
+    assert(ps2_menu_activate(&screen, 11, &request) == PS2_MENU_SAVE_SETTINGS);
+    assert(screen == DC_SCREEN_GAME_SETTINGS);
+    assert(ps2_menu_move(screen, 11, MENU_RIGHT) == 8 && ps2_menu_move(screen, 10, MENU_RIGHT) == 11);
+    assert(ps2_menu_move(screen, 8, MENU_LEFT) == 11 && ps2_menu_move(screen, 9, MENU_RIGHT) == 10);
+    /* 37C970: the table over Start and the settings over Reset, each one place. */
+    assert(ps2_menu_move(screen, 8, MENU_UP) == 4 && ps2_menu_move(screen, 4, MENU_DOWN) == 8);
+    assert(ps2_menu_move(screen, 9, MENU_UP) == 1 && ps2_menu_move(screen, 1, MENU_DOWN) == 10);
+    assert(ps2_menu_move(screen, 11, MENU_DOWN) == 4 && ps2_menu_move(screen, 4, MENU_RIGHT) == 1);
+    assert(!ps2_menu_steps(screen, 1) && !ps2_menu_steps(screen, 4));
+    assert(ps2_menu_hit(screen, 40, 80) == 4 && ps2_menu_hit(screen, 40, 170) == 4 &&
+           ps2_menu_hit(screen, 600, 380) == 1);
     assert(ps2_menu_item(screen, 0, &it) == 0);
     assert(ps2_menu_hit(screen, it.x + it.w / 2, it.y + it.h / 2) == -1);
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_INVALID);
@@ -144,24 +260,39 @@ static void test_navigation(void) {
     assert(ps2_menu_item(screen, 0, &it) == 0 && it.label_id == 0x34c9);
     assert(ps2_menu_item(screen, 8, &it) == 0 && it.label_id == 0x34ce);
     assert(ps2_menu_item(screen, 9, &it) == 0 && it.w == 0);
-    assert(ps2_menu_item(screen, 11, &it) == 0 && it.w == 0);
+    assert(ps2_menu_item(screen, 11, &it) == 0 && it.x == 109 && it.y == 335 && it.w == 213);
     assert(ps2_menu_activate(&screen, 9, &request) == PS2_MENU_INVALID);
-    assert(ps2_menu_move(screen, 8, MENU_DOWN) == 14);
-    ps2_menu_set_dialog_victory(7);
+    /* 384960: the boxes under the rows, Lock Teams and Cancel beside them. */
+    assert(ps2_menu_move(screen, 8, MENU_DOWN) == 11 && ps2_menu_move(screen, 11, MENU_DOWN) == 12);
+    assert(ps2_menu_move(screen, 12, MENU_DOWN) == 14 && ps2_menu_move(screen, 14, MENU_DOWN) == 0);
+    assert(ps2_menu_move(screen, 11, MENU_RIGHT) == 13 && ps2_menu_move(screen, 13, MENU_LEFT) == 11);
+    assert(ps2_menu_move(screen, 13, MENU_UP) == 8 && ps2_menu_move(screen, 13, MENU_DOWN) == 15);
+    assert(ps2_menu_move(screen, 15, MENU_UP) == 13 && ps2_menu_move(screen, 15, MENU_DOWN) == 0);
+    assert(ps2_menu_steps(screen, 10) && !ps2_menu_steps(screen, 11) && !ps2_menu_steps(screen, 13));
+    assert(ps2_menu_activate(&screen, 13, &request) == PS2_MENU_SETTING);
+    /* 385390: a regicide has no resources and no victory, a death match no resources. */
+    ps2_menu_set_dialog(7, 1);
+    for(i = 0; i < 14; ++i)
+        assert(ps2_menu_item(screen, i, &it) == 0 && (it.w == 0) == (i == 4 || (i >= 8 && i <= 10)));
+    assert(ps2_menu_move(screen, 3, MENU_DOWN) == 5 && ps2_menu_move(screen, 7, MENU_DOWN) == 11);
+    ps2_menu_set_dialog(8, 2);
+    for(i = 0; i < 14; ++i)
+        assert(ps2_menu_item(screen, i, &it) == 0 && (it.w == 0) == (i == 4 || i == 9));
+    ps2_menu_set_dialog(7, 0);
     assert(ps2_menu_item(screen, 9, &it) == 0 && it.w > 0);
     assert(ps2_menu_move(screen, 8, MENU_DOWN) == 9);
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_SETTING);
     assert(ps2_menu_activate(&screen, 14, &request) == PS2_MENU_APPLY_SETTINGS);
     assert(screen == DC_SCREEN_GAME_SETTINGS);
-    ps2_menu_set_dialog_victory(0);
+    ps2_menu_set_dialog(0, 0);
     assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_OPEN_SETTINGS);
     screen = DC_SCREEN_SETTINGS_DIALOG;
     assert(ps2_menu_activate(&screen, 15, &request) == PS2_MENU_CANCEL_SETTINGS);
     assert(screen == DC_SCREEN_GAME_SETTINGS);
-    assert(ps2_menu_move(screen, 0, MENU_DOWN) == 1);
+    assert(ps2_menu_move(screen, 0, MENU_DOWN) == 8);
     ps2_menu_set_dialog_players(2);
     assert(ps2_menu_activate(&screen, 6, &request) == PS2_MENU_INVALID);
-    assert(ps2_menu_activate(&screen, 5, &request) == PS2_MENU_OPEN_CIVS);
+    assert(ps2_menu_activate(&screen, 4, &request) == PS2_MENU_OPEN_CIVS);
     assert(screen == DC_SCREEN_CIV_DIALOG && ps2_menu_count(screen) == 15);
     assert(ps2_menu_item(screen, 2, &it) == 0 && it.w == 0);
     assert(ps2_menu_item(screen, 1, &it) == 0 && it.x == 245 && it.y == 172);
@@ -207,7 +338,7 @@ static void test_navigation(void) {
     assert(ps2_menu_item(screen, 2, &it) == 0 && it.frame == 9 && it.focus_frame == 9);
     assert(ps2_menu_item(screen, 6, &it) == 0 && it.label_id == 11251);
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_SCENARIO);
-    assert(ps2_menu_activate(&screen, 7, &request) == PS2_MENU_NOT_PORTED);
+    assert(ps2_menu_activate(&screen, 7, &request) == PS2_MENU_PLAYER);
     assert(ps2_menu_activate(&screen, 6, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_CAMPAIGNS);
 
@@ -225,14 +356,20 @@ static void test_navigation(void) {
     assert(ps2_menu_item(screen, 7, &it) == 0 && it.label_id == 11252);
     assert(ps2_menu_back(&screen) == 2 && screen == DC_SCREEN_MAIN);
 
-    assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_NOT_PORTED);
+    assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_MULTIPLAYER);
     assert(screen == DC_SCREEN_MAIN);
-    assert(ps2_menu_activate(&screen, 6, &request) == PS2_MENU_INVALID);
+    assert(ps2_menu_activate(&screen, 7, &request) == PS2_MENU_INVALID);
     assert(ps2_menu_activate(&screen, 5, &request) == PS2_MENU_NAVIGATE);
-    assert(screen == DC_SCREEN_OPTIONS && ps2_menu_count(screen) == 7);
+    assert(screen == DC_SCREEN_OPTIONS && ps2_menu_count(screen) == 13);
     assert(ps2_menu_item(screen, 0, &it) == 0 && it.label_id == 9543);
-    assert(ps2_menu_item(screen, 1, &it) == 0 && it.label_id == 9514);
+    assert(ps2_menu_item(screen, 1, &it) == 0 && it.label_id == 9529);
+    assert(ps2_menu_activate(&screen, 1, &request) == PS2_MENU_HOTKEYS);
+    assert(screen == DC_SCREEN_OPTIONS);
+    assert(ps2_menu_item(screen, 2, &it) == 0 && it.label_id == 9544);
+    assert(ps2_menu_activate(&screen, 2, &request) == PS2_MENU_SETTING);
+    assert(!ps2_menu_steps(screen, 2) && ps2_menu_steps(screen, 3) && !ps2_menu_steps(screen, 12));
     assert(ps2_menu_activate(&screen, 5, &request) == PS2_MENU_SETTING);
+    assert(ps2_menu_activate(&screen, 11, &request) == PS2_MENU_SETTING); /* the resolution */
     /* Instructions -> controller page -> back keeps the page's row. */
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_INSTRUCTIONS && ps2_menu_count(screen) == 6);
@@ -249,7 +386,7 @@ static void test_navigation(void) {
     assert(ps2_menu_activate(&screen, 0, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_INSTRUCTIONS);
     assert(ps2_menu_back(&screen) == 0 && screen == DC_SCREEN_OPTIONS);
-    assert(ps2_menu_activate(&screen, 6, &request) == PS2_MENU_NAVIGATE);
+    assert(ps2_menu_activate(&screen, 12, &request) == PS2_MENU_NAVIGATE);
     assert(screen == DC_SCREEN_MAIN);
     screen = DC_SCREEN_OPTIONS;
     assert(ps2_menu_back(&screen) == 5 && screen == DC_SCREEN_MAIN);
@@ -276,7 +413,7 @@ static void test_navigation(void) {
     assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 12, MENU_UP) == 1);
     assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 9, MENU_DOWN) == 14);
     assert(ps2_menu_move(DC_SCREEN_CIV_DIALOG, 8, MENU_RIGHT) == 0);
-    assert(ps2_menu_move(DC_SCREEN_SETTINGS_DIALOG, 8, MENU_DOWN) == 14);
+    assert(ps2_menu_move(DC_SCREEN_SETTINGS_DIALOG, 8, MENU_DOWN) == 11);
 
     /* Every item is reachable by its own hit rect. */
     for(screen = DC_SCREEN_MAIN; screen < DC_SCREEN_COUNT; ++screen)
@@ -284,9 +421,9 @@ static void test_navigation(void) {
             assert(ps2_menu_item(screen, i, &it) == 0);
             if(screen == DC_SCREEN_GAME_SETTINGS && i == 0)
                 assert(ps2_menu_hit(screen, it.x + it.w / 2, it.y + it.h / 2) == -1);
-            else if((screen == DC_SCREEN_GAME_SETTINGS && (i == 2 || i == 3)) ||
-                    (screen == DC_SCREEN_SETTINGS_DIALOG &&
-                     ((i == 9 || i == 10) || (i >= 11 && i <= 13))) ||
+            else if((screen == DC_SCREEN_GAME_SETTINGS &&
+                     (i == 2 || i == 3 || (i >= 5 && i <= 7))) ||
+                    (screen == DC_SCREEN_SETTINGS_DIALOG && (i == 9 || i == 10)) ||
                     (screen == DC_SCREEN_CIV_DIALOG && i < 12 && i % 4 >= 2))
                 assert(it.w == 0 && it.h == 0);
             else
@@ -391,12 +528,18 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s AGE2.ELF\n", argv[0]);
         return 2;
     }
+    test_instruction_pages();
     test_sector_reads();
     test_ui_tables(argv[1]);
+    test_accents();
     test_languages(argv[1]);
     test_navigation();
     ps2_ui_unload();
     assert(ps2_ui_title_label() == NULL);
+    /* the same after a second load */
+    assert(ps2_ui_load(argv[1]) == 0 && ps2_ui_load(argv[1]) == 0);
+    test_accents();
+    ps2_ui_unload();
     puts("menu_layout: ok");
     return 0;
 }

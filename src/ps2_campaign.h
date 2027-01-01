@@ -143,7 +143,32 @@ enum {
     PS2_RULES_TRANSPORTS = 10,   /* computers cross the water with transports */
     PS2_RULES_BEACHES = 11,      /* 22F520 draws the random maps; docks need a beach */
     PS2_RULES_MISSIONS = 12,     /* 305CB0: first ages and what a mission forbids */
-    PS2_RULES_CURRENT = PS2_RULES_MISSIONS
+    PS2_RULES_CLIFFS = 13,       /* 228AD0: cliffs on the random maps; 2DCC30: pictures */
+    PS2_RULES_SITES = 14,        /* 298900: where the computers build; 1C7860: slopes and what nobody saw */
+    PS2_RULES_PERSONALITY = 15,  /* 143AD0: the character of each computer is drawn */
+    PS2_RULES_STACKED = 16,      /* master+172: what a finished town centre or gate leaves */
+    PS2_RULES_PLAN = 17,         /* 283A10: computers plan what they build and try again */
+    PS2_RULES_SPREAD = 18,       /* 29B680: a place is looked for in several steps */
+    PS2_RULES_FISHING = 19,      /* 295A40 and 296540 to the letter: fish and docks */
+    PS2_RULES_ATTACKERS = 20,    /* groups that attack by themselves (sn 0x24, 0x3A) */
+    PS2_RULES_ROUTES = 21,       /* 1E9150: no way around something leaves the map */
+    PS2_RULES_HEIGHTS = 22,      /* 277450: blows from above; 276CA0: spoilt meat; 2C4A80: villagers; 26E940: foundations */
+    PS2_RULES_WALLS = 23,        /* 26E560: a wall takes the shape its neighbours ask for */
+    PS2_RULES_TRIGGERS = 24,     /* 301A90: where the triggers create and send */
+    PS2_RULES_NUMBERS = 25,      /* 2B9B30: sn 0x94 of the computers; a patrol goes on where it was */
+    PS2_RULES_MINDS = 26,        /* 2C3630: animals, kings, carts and boats with nothing to do; the computers to
+                                  * the letter; 14C480, 14D2A0, 148050: calls for help, who is attacked and when */
+    PS2_RULES_CLEARINGS = 27,    /* 22F950: no cliff within 15 tiles of where a land starts */
+    PS2_RULES_HEARD = 28,        /* 2902A0: the computers hear the numbers that people write */
+    PS2_RULES_EVENTS = 29,       /* 303720, 302E00, 302350 and 3014A0: when the triggers look and what stops them;
+                                  * 238670: the names of the map sizes in the scripts */
+    PS2_RULES_REGICIDE = 30,     /* 310960: a regicide is always won by conquest */
+    PS2_RULES_DELETES = 31,      /* 282530, 282650: what a computer pulls down */
+    PS2_RULES_REACHES = 32,      /* 2A2360: a group of a computer that cannot get to a target takes another */
+    PS2_RULES_GROUND = 33,       /* 266D20: all that a game starts with stands on the ground */
+    PS2_RULES_WAYS = 34,         /* 1DDE40: a computer attacks what only walls are around */
+    PS2_RULES_EXITS = 35,        /* 1EA7E0: a way out of what a unit touches counts on any side */
+    PS2_RULES_CURRENT = PS2_RULES_EXITS
 };
 
 typedef struct {
@@ -178,6 +203,9 @@ typedef struct {
     char version[5];
     ps2_object_task_bank_t *commands;
     genie_unit_t *compact_definitions; /* owned, only after compacting */
+    uint8_t people;       /* bit of each player that is a person; 0 only player 1 */
+    uint32_t seed;        /* of the random map */
+    uint8_t local_player; /* who plays at this screen; 0 is player 1 */
     int player_setup_pending; /* non-identity resources lack live app/trigger setup */
 } ps2_campaign_session_t;
 

@@ -5,7 +5,7 @@
 #include <string.h>
 #include <time.h>
 
-_Static_assert(sizeof(dc_saves_view_t) <= PS2_LIVE_SAVE_UI_SIZE, "no room in the save");
+_Static_assert(sizeof(dc_saves_view_t) + sizeof(dc_saves_net_t) <= PS2_LIVE_SAVE_UI_SIZE, "no room in the save");
 
 static int blocks_for(size_t size) {
     return (int)((size + DC_SAVES_PACKAGE + DC_SAVES_BLOCK - 1) / DC_SAVES_BLOCK);
@@ -33,6 +33,36 @@ void dc_saves_set_view(ps2_live_save_info_t *info, float camera_x, float camera_
     memcpy(info->ui, &view, sizeof view);
 }
 
+dc_saves_net_t dc_saves_net(const ps2_live_save_info_t *info) {
+    dc_saves_net_t net;
+    memcpy(&net, info->ui + sizeof(dc_saves_view_t), sizeof net);
+    return net;
+}
+
+void dc_saves_set_net(ps2_live_save_info_t *info, uint32_t id, int32_t turn, uint32_t sum,
+                      int player) {
+    const dc_saves_net_t net = {.id = id, .turn = (uint32_t)turn, .sum = sum,
+                                .player = (uint8_t)player};
+    memcpy(info->ui + sizeof(dc_saves_view_t), &net, sizeof net);
+}
+
+uint32_t dc_saves_played_ms(const ps2_live_save_info_t *info) {
+    const dc_saves_view_t view = dc_saves_view(info);
+    const uint32_t high = dc_saves_net(info).played;
+    return (high << 16 | (uint32_t)view.played[1] << 8 | view.played[0]) * 1000u;
+}
+
+void dc_saves_set_played(ps2_live_save_info_t *info, uint32_t ms) {
+    dc_saves_view_t view = dc_saves_view(info);
+    dc_saves_net_t net = dc_saves_net(info);
+    const uint32_t seconds = ms / 1000u;
+    view.played[0] = (uint8_t)seconds;
+    view.played[1] = (uint8_t)(seconds >> 8);
+    net.played = (uint8_t)(seconds >> 16);
+    memcpy(info->ui, &view, sizeof view);
+    memcpy(info->ui + sizeof view, &net, sizeof net);
+}
+
 void dc_saves_label(const ps2_live_save_info_t *info, int date, char *out, size_t size) {
     static const unsigned campaigns[5] = {0x8877, 0x8895, 0x88B3, 0x88D1, 0x894A};
     static const unsigned modes[3] = {9226, 9228, 9227};
@@ -45,7 +75,7 @@ void dc_saves_label(const ps2_live_save_info_t *info, int date, char *out, size_
         length = snprintf(out, size, "%s %s",
                           ps2_ui_string(modes[info->rms.game_mode >= 0 && info->rms.game_mode < 3
                                               ? info->rms.game_mode : 0]),
-                          ps2_rms_map_name(info->rms.map_index));
+                          ps2_ui_string(ps2_rms_map_text(info->rms.map_index)));
     if(date && length >= 0 && (size_t)length < size)
         snprintf(out + length, size - (size_t)length, " %02d/%02d/%02d %02d:%02d:%02d",
                  view.year, view.month, view.day, view.hour, view.minute, view.second);
@@ -292,6 +322,11 @@ static int list_new(const dc_saves_t *s) {
 
 static int list_last(const dc_saves_t *s) {
     return s->count + (s->mode == DC_SAVES_SAVE);
+}
+
+int dc_saves_works(const dc_saves_t *s) {
+    return s->result == DC_SAVES_OPEN && s->shown && s->step >= DC_SAVES_CHECKING &&
+           s->step <= DC_SAVES_DELETING;
 }
 
 int dc_saves_update(dc_saves_t *s, uint32_t now_ms) {

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dc_credits.h"
 #include "dc_instructions_text.h"
 #include "ps2_ui.h"
 
@@ -26,10 +27,12 @@ typedef struct {
     unsigned help_id;
 } list_row_t;
 
-/* func_002587C0: labels via func_002094A0, help via func_001FBEE0. */
+/* func_002587C0: labels via func_002094A0, help via func_001FBEE0. The last one
+ * is of this port, in the place where a seventh row of the original would be. */
 static const list_row_t main_rows[] = {
     {9500, NULL, 31000}, {9501, NULL, 31001}, {9503, NULL, 31003},
-    {9505, NULL, 31005}, {9507, NULL, 31002}, {9506, NULL, 31006}
+    {9505, NULL, 31005}, {9507, NULL, 31002}, {9506, NULL, 31006},
+    {DC_CREDITS_LABEL, NULL, DC_CREDITS_HELP}
 };
 /* func_002580F0 (Single Player). */
 static const list_row_t single_rows[] = {
@@ -38,19 +41,20 @@ static const list_row_t single_rows[] = {
 };
 /* Player list built after 0x258558: Save, Load/New, Delete, Change Name, Cancel. */
 static const list_row_t player_rows[] = {
-    {9290, NULL, 0}, {9291, NULL, 0}, {9216, NULL, 0}, {9294, NULL, 0}, {9275, NULL, 31037}
+    {9290, NULL, 50007}, {9291, NULL, 50008}, {9216, NULL, 50010}, {9294, NULL, 50009},
+    {9275, NULL, 31037}
 };
 static const unsigned settings_labels[] = {
     0, 0x25db, 0x25da, 0x25b7, 0x25d1, 0x25d1, 0x25d1, 0x25d1,
-    0x25ee, 0x0fa2
+    0x25ee, 0x0fa2, 0x2660, 0x244a
 };
-/* scr3_1 panes: title tab (188,10,264,30), player table (24,40,366,149) with
- * rows every 27 pixels from y=72 (func_003752D0), settings pane (390,40). */
+/* scr3_1 panes: title tab (188,10,264,30), player table (24,40,366,149) and
+ * settings pane (390,40): each opens its dialog as a whole (func_003752D0). */
 static const int settings_rects[][4] = {
     {188, 10, 264, 30}, {390, 40, 229, 352}, {390, 40, 0, 0},
-    {390, 40, 0, 0}, {28, 72, 253, 24}, {28, 99, 253, 24},
-    {28, 126, 253, 24}, {28, 153, 253, 24}, {162, 398, 156, 30},
-    {330, 398, 140, 30}
+    {390, 40, 0, 0}, {24, 40, 366, 149}, {0, 0, 0, 0},
+    {0, 0, 0, 0}, {0, 0, 0, 0}, {132, 398, 166, 30},
+    {306, 398, 140, 30}, {454, 398, 156, 30}, {20, 398, 104, 30}
 };
 static const unsigned settings_dialog_labels[] = {
     0x34c9, 0x34e5, 0x34c7, 0x34c8, 0x34ca, 0x34cc, 0x34d2,
@@ -61,8 +65,8 @@ static const int settings_dialog_rects[][4] = {
     {318, 48, 234, 26}, {318, 74, 234, 26}, {318, 100, 234, 26},
     {318, 126, 234, 26}, {318, 152, 234, 26}, {318, 178, 234, 26},
     {318, 204, 234, 26}, {318, 230, 234, 26}, {318, 256, 234, 26},
-    {318, 282, 234, 26}, {318, 308, 234, 26}, {301, 334, 20, 20},
-    {301, 360, 20, 20}, {512, 334, 20, 20},
+    {318, 282, 234, 26}, {318, 308, 234, 26}, {109, 335, 213, 22},
+    {109, 361, 213, 22}, {320, 335, 213, 22}, /* 384F60 */
     {196, 397, 110, 30}, {334, 397, 110, 30}
 };
 /* Class 0x900 constructor (0x3802E0): title (230,14,180,32), column headers
@@ -73,15 +77,14 @@ static const int civ_dialog_cols[3][2] = {{245, 140}, {423, 24}, {507, 24}};
 static const unsigned civ_dialog_help[3] = {0x75fa, 0x7604, 0x7603};
 #define CIV_DIALOG_COUNT 15
 #define CIV_DIALOG_TECH 12
-/* Options rows: Instructions (9543, first row of the SMENU list 1DA0230 with
- * help 0x79B2), then 9514/9515/9516/9518/9526 and Back (9306). */
-static const unsigned options_labels[] = {9543, 9514, 9515, 9516, 9518, 9526, 9306};
-static const unsigned options_help[] = {31154, 31151, 31150, 31156, 31153, 31152, 31037};
-static const int options_rects[][4] = {
-    {92, 70, 456, 26}, {92, 100, 456, 26}, {92, 130, 456, 26},
-    {92, 160, 456, 26}, {92, 190, 456, 26}, {92, 220, 456, 26},
-    {250, 330, 140, 30}
-};
+/* Options: the list of SMENU 1DA0230 in its order (Adjust Screen, the speeds, the
+ * volumes, the sound, garrison, L3 and R3), then the taunts (9526), the
+ * resolution (dc_video_text) and Back (9306). Closer rows than its 27 to make room. */
+static const unsigned options_labels[] = {9543, 9529, 9544, 9518, 9515, 9514, 9516, 13517,
+                                          9527, 9530, 9526, 0, 9306};
+static const unsigned options_help[] = {31154, 31160, 31155, 31153, 31150, 31151, 31156, 30275,
+                                        31161, 31162, 31152, 0, 31037};
+enum { OPTIONS_X = 92, OPTIONS_Y = 60, OPTIONS_STEP = 21, OPTIONS_W = 456 };
 
 /* SMENU 1DA4F40: rows at (157,150+28i,327,22), Back 4002 at (246,338,148). */
 static const unsigned instructions_labels[] = {55000, 55001, 55003, 55004, 55005};
@@ -129,6 +132,7 @@ static int instruction_row_of(dc_screen_t screen) {
     return -1;
 }
 #define OPTIONS_COUNT ((int)(sizeof(options_labels) / sizeof(options_labels[0])))
+enum { SETTINGS_START = 8, SETTINGS_CANCEL, SETTINGS_RESET, SETTINGS_SAVE };
 #define SETTINGS_COUNT ((int)(sizeof(settings_labels) / sizeof(settings_labels[0])))
 #define SETTINGS_DIALOG_COUNT ((int)(sizeof(settings_dialog_labels) / sizeof(settings_dialog_labels[0])))
 
@@ -155,7 +159,7 @@ static const slot_t slots[] = {
  * +0x82C; it then shows "Campaign Menu" (11251) instead of "Main Menu". */
 static int tutorial_from_campaigns;
 static int game_settings_focus = 1;
-static int settings_dialog_victory;
+static int settings_dialog_victory, settings_dialog_mode;
 static int civ_dialog_players = 2;
 
 static const char *scenario_names[PS2_MENU_CAMPAIGNS][PS2_MENU_MAX_SCENARIOS];
@@ -164,8 +168,22 @@ static unsigned scenario_completed[PS2_MENU_CAMPAIGNS];
 
 #define ROWS(a) ((int)(sizeof(a) / sizeof(a[0])))
 
-void ps2_menu_set_dialog_victory(int victory) {
+void ps2_menu_set_dialog(int victory, int mode) {
     settings_dialog_victory = victory;
+    settings_dialog_mode = mode;
+}
+
+/* 385390, and 37ECC0 for the pane of the game settings: a regicide has no
+ * victory to choose, and neither it nor a death match has resources. */
+int ps2_menu_setting_shown(int victory, int mode, int row) {
+    enum { REGICIDE = 1, DEATHMATCH = 2 };
+    if(row == 4)
+        return mode != REGICIDE && mode != DEATHMATCH;
+    if(row == 8)
+        return mode != REGICIDE;
+    if(row == 9 || row == 10)
+        return mode != REGICIDE && victory == row - 2;
+    return 1;
 }
 
 void ps2_menu_set_dialog_players(int count) {
@@ -177,13 +195,7 @@ static int civ_dialog_item_visible(int choice) {
 }
 
 static int settings_dialog_item_visible(int choice) {
-    if(choice >= 11 && choice <= 13)
-        return 0;
-    if(choice == 9)
-        return settings_dialog_victory == 7;
-    if(choice == 10)
-        return settings_dialog_victory == 8;
-    return 1;
+    return ps2_menu_setting_shown(settings_dialog_victory, settings_dialog_mode, choice);
 }
 
 int ps2_menu_campaign_index(dc_screen_t screen) {
@@ -354,11 +366,12 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out) {
         return 0;
     }
     if(screen == DC_SCREEN_OPTIONS) {
+        const int back = choice == OPTIONS_COUNT - 1;
         out->kind = PS2_ITEM_BUTTON;
-        out->x = options_rects[choice][0];
-        out->y = options_rects[choice][1];
-        out->w = options_rects[choice][2];
-        out->h = options_rects[choice][3];
+        out->x = back ? 250 : OPTIONS_X;
+        out->y = back ? 378 : OPTIONS_Y + choice * OPTIONS_STEP;
+        out->w = back ? 140 : OPTIONS_W;
+        out->h = back ? 28 : OPTIONS_STEP - 1;
         out->label_id = options_labels[choice];
         out->help_id = options_help[choice];
         set_rect(out->label, out->x, out->y, out->w, out->h);
@@ -549,6 +562,7 @@ static int main_row_of(dc_screen_t screen) {
         case DC_SCREEN_HISTORY: return 3;
         case DC_SCREEN_MAIN_PLAYER: return 4;
         case DC_SCREEN_OPTIONS: return 5;
+        case DC_SCREEN_PORT_CREDITS: return 6;
         default: return 0;
     }
 }
@@ -561,7 +575,7 @@ int ps2_menu_default_focus(dc_screen_t screen) {
     if(ps2_menu_campaign_index(screen) >= 0)
         return 0; /* First campaign mission is the initial selection. */
     if(screen == DC_SCREEN_GAME_SETTINGS)
-        return 1; /* The title tab is text, not an interactive setting. */
+        return SETTINGS_START; /* 3752D0 */
     return 0;
 }
 
@@ -616,13 +630,16 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
         case DC_SCREEN_MAIN: {
             static const dc_screen_t targets[] = {
                 DC_SCREEN_MAIN_SINGLE, DC_SCREEN_COUNT, DC_SCREEN_TUTORIAL,
-                DC_SCREEN_HISTORY, DC_SCREEN_MAIN_PLAYER, DC_SCREEN_OPTIONS};
+                DC_SCREEN_HISTORY, DC_SCREEN_MAIN_PLAYER, DC_SCREEN_OPTIONS,
+                DC_SCREEN_PORT_CREDITS};
             if(targets[choice] == DC_SCREEN_COUNT)
-                return PS2_MENU_NOT_PORTED;
+                return PS2_MENU_MULTIPLAYER;
             if(targets[choice] == DC_SCREEN_TUTORIAL)
                 tutorial_from_campaigns = 0;
             *screen = targets[choice];
-            return *screen == DC_SCREEN_HISTORY ? PS2_MENU_HISTORY : PS2_MENU_NAVIGATE;
+            return *screen == DC_SCREEN_HISTORY        ? PS2_MENU_HISTORY
+                   : *screen == DC_SCREEN_PORT_CREDITS ? PS2_MENU_PORT_CREDITS
+                                                       : PS2_MENU_NAVIGATE;
         }
         case DC_SCREEN_MAIN_SINGLE:
             if(choice == 0) {
@@ -648,12 +665,14 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 *screen = DC_SCREEN_CIV_DIALOG;
                 return PS2_MENU_OPEN_CIVS;
             }
-            if(choice > 0 && choice < SETTINGS_COUNT - 2)
-                return PS2_MENU_SETTING;
             if(choice == 0)
                 return PS2_MENU_INVALID;
-            if(choice == SETTINGS_COUNT - 2)
+            if(choice == SETTINGS_START)
                 return PS2_MENU_START_GAME;
+            if(choice == SETTINGS_RESET)
+                return PS2_MENU_RESET_SETTINGS;
+            if(choice == SETTINGS_SAVE)
+                return PS2_MENU_SAVE_SETTINGS;
             ps2_menu_back(screen);
             return PS2_MENU_NAVIGATE;
         case DC_SCREEN_SETTINGS_DIALOG:
@@ -680,6 +699,8 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 *screen = DC_SCREEN_INSTRUCTIONS;
                 return PS2_MENU_NAVIGATE;
             }
+            if(choice == 1)
+                return PS2_MENU_HOTKEYS;
             if(choice < OPTIONS_COUNT - 1)
                 return PS2_MENU_SETTING;
             ps2_menu_back(screen);
@@ -726,7 +747,7 @@ ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *reques
                 ps2_menu_back(screen);
                 return PS2_MENU_NAVIGATE;
             }
-            return PS2_MENU_NOT_PORTED; /* Save */
+            return PS2_MENU_PLAYER; /* Save: 255990 opens 33DAF0(2), as 2591A0 does */
         }
     }
 }
@@ -781,26 +802,42 @@ static int civ_dialog_move(int current, menu_direction_t direction) {
     return chain_step(chain, n, current, step);
 }
 
-/* One column closing with OK; OK and Cancel are neighbours. */
+/* 384960: one column with Team Together, All Techs and OK under it. Lock Teams
+ * and Cancel are beside it, between its last row and its first. */
 static int settings_dialog_move(int current, menu_direction_t direction) {
-    const int ok = SETTINGS_DIALOG_COUNT - 2, cancel = SETTINGS_DIALOG_COUNT - 1;
-    const int step = direction == MENU_UP || direction == MENU_LEFT ? -1 : 1;
+    enum { TOGETHER = 11, TECHS, LOCK, OK, CANCEL };
+    const int step = direction == MENU_UP ? -1 : 1;
     int chain[SETTINGS_DIALOG_COUNT], n = 0;
     if(direction == MENU_LEFT || direction == MENU_RIGHT)
-        return current == ok ? cancel : current == cancel ? ok : current;
-    for(int i = 0; i < ok; ++i)
+        return current == OK ? CANCEL : current == CANCEL ? OK :
+               current == TOGETHER ? LOCK : current == LOCK ? TOGETHER : current;
+    for(int i = 0; i < TOGETHER; ++i)
         if(settings_dialog_item_visible(i))
             chain[n++] = i;
-    chain[n++] = current == cancel ? cancel : ok;
+    if(current == LOCK)
+        return direction == MENU_UP ? chain[n - 1] : CANCEL;
+    if(current == CANCEL)
+        return direction == MENU_UP ? LOCK : chain[0];
+    chain[n++] = TOGETHER;
+    chain[n++] = TECHS;
+    chain[n++] = OK;
     return chain_step(chain, n, current, step);
 }
 
+/* 37C970: the table is over Start and the settings are over Reset. */
+static int game_settings_move(int current, menu_direction_t direction) {
+    static const int row[] = {SETTINGS_SAVE, SETTINGS_START, SETTINGS_CANCEL, SETTINGS_RESET};
+    if(direction == MENU_LEFT || direction == MENU_RIGHT)
+        return current == 1 ? 4 : current == 4 ? 1 :
+               chain_step(row, 4, current, direction == MENU_LEFT ? -1 : 1);
+    return current == 1 ? SETTINGS_RESET : current == 4 ? SETTINGS_START :
+           current == SETTINGS_RESET || current == SETTINGS_CANCEL ? 1 : 4;
+}
+
 int ps2_menu_steps(dc_screen_t screen, int choice) {
-    if(screen == DC_SCREEN_GAME_SETTINGS)
-        return choice < 8;
     if(screen == DC_SCREEN_SETTINGS_DIALOG)
-        return choice < SETTINGS_DIALOG_COUNT - 2;
-    return screen == DC_SCREEN_OPTIONS;
+        return choice < 11;
+    return screen == DC_SCREEN_OPTIONS && choice > 2 && choice < OPTIONS_COUNT - 1;
 }
 
 int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
@@ -824,17 +861,13 @@ int ps2_menu_move(dc_screen_t screen, int current, menu_direction_t direction) {
         return civ_dialog_move(current, direction);
     if(screen == DC_SCREEN_SETTINGS_DIALOG)
         return settings_dialog_move(current, direction);
-    if(screen == DC_SCREEN_GAME_SETTINGS && current >= 8 &&
-       (direction == MENU_LEFT || direction == MENU_RIGHT))
-        return current == 8 ? 9 : 8; /* 37C970: start and cancel */
+    if(screen == DC_SCREEN_GAME_SETTINGS)
+        return game_settings_move(current, direction);
     if(ps2_menu_item(screen, current, &from) != 0)
         return count > 0 ? 0 : current;
     for(i = 0; i < count; ++i) {
         int dx, dy, along, across, score;
-        if(i == current ||
-           (screen == DC_SCREEN_GAME_SETTINGS &&
-            (i == 0 || i == 2 || i == 3)) ||
-           ps2_menu_item(screen, i, &to) != 0)
+        if(i == current || ps2_menu_item(screen, i, &to) != 0)
             continue;
         dx = (to.x + to.w / 2) - (from.x + from.w / 2);
         dy = (to.y + to.h / 2) - (from.y + from.h / 2);

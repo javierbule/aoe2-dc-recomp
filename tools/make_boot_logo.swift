@@ -29,7 +29,13 @@ title.draw(at: NSPoint(x: 97, y: 35), withAttributes: [
     .font: NSFont.systemFont(ofSize: 18, weight: .semibold),
     .foregroundColor: NSColor.black
 ])
-let version = "Beta 0.1.3" as NSString
+// The version is written only in the Builder.
+let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+let source = try String(contentsOf: root.appendingPathComponent("builder/aoe2dc_builder/__init__.py"), encoding: .utf8)
+guard let line = source.split(separator: "\n").first(where: { $0.hasPrefix("__version__ = '") }) else {
+    fatalError("No version in the Builder")
+}
+let version = "Versi\u{f3}n \(line.split(separator: "'")[1])" as NSString
 version.draw(at: NSPoint(x: 97, y: 13), withAttributes: [
     .font: NSFont.systemFont(ofSize: 14),
     .foregroundColor: NSColor.black

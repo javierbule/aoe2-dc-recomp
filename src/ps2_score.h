@@ -29,10 +29,25 @@ typedef struct {
     ps2_event_t events[PS2_EVENT_POOL_COUNT];
 } ps2_score_history_t;
 
-/* 27AC90/27B4B0: one call per simulated second, resources 37 and 40.
+/* 27AC90/27B4B0: one call per simulated second, resources 37 and 40. 1 when
+ * it took a sample.
  * The event list belongs to the live owner, not to snapshots. */
-void ps2_score_history_second(ps2_score_history_t *history,
-                              ps2_event_t *head, float civilian, float military);
+int ps2_score_history_second(ps2_score_history_t *history,
+                             ps2_event_t *head, float civilian, float military);
+
+/* The rest of 27AC90: what each player's battles are told by. */
+enum { PS2_SCORE_BATTLE_LOSSES = 4, PS2_SCORE_BATTLE_FOES = 8 };
+typedef struct {
+    int32_t value[PS2_SCORE_BATTLE_LOSSES]; /* killed, razed and both lost, at the last sample */
+    int32_t worth;                          /* units and buildings, then */
+    int32_t foe[PS2_SCORE_BATTLE_FOES];     /* taken from each player before this battle */
+    int32_t fighting;
+    float size;
+} ps2_score_battle_t;
+
+/* After each sample. A battle that ends goes to the events as a kind 11. */
+int ps2_score_battle_sample(ps2_score_battle_t *battle, const float *resources,
+                            const ps2_event_view_t *events);
 
 typedef struct {
     uint8_t type;      /* 0 attribute, 3 best-of-players, 4 maximum, 7 difference */

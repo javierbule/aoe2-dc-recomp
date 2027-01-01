@@ -13,8 +13,11 @@ typedef struct {
     int size, players; /* players without Gaia */
     int teams_together;
     int regicide, deathmatch;
+    int cliffs; /* PS2_RULES_CLIFFS */
+    int clearings; /* PS2_RULES_CLEARINGS */
     uint8_t allies[PS2_SCN_MAX_PLAYERS]; /* bit q: players p and q are allies */
     /* The words of the script, one after another. */
+    int sizes; /* the names of the original for the sizes */
     void (*word)(const void *context, int index, char *out, size_t room);
     const void *context;
     int words;

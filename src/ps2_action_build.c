@@ -97,7 +97,10 @@ static int build_progress(ps2_action_state_t *self, const ps2_action_build_view_
     }
     target = self->target;
     if(target != NULL) {
-        int r = ps2_func_26EAB0(target, amount);
+        int r = view->start != NULL ? view->start(target) : 1;
+        if(r < 0)
+            return -1;
+        r = ps2_func_26EAB0(target, amount);
         if(r < 0)
             return -1;
         if(r == 0)

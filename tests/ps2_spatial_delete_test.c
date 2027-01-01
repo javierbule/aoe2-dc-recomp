@@ -1089,7 +1089,8 @@ static void check_collision_candidates(void) {
            state.banks[0].closed.count == 1);
     state.banks[0].closed = (ps2_path_candidate_array_t){.count = 1};
     assert(ps2_func_1E6B00(&state, 0) == -1 && sentinel.next == first &&
-           state.banks[0].closed.count == 1 && state.banks[0].closed.capacity == 2);
+           state.banks[0].closed.count == 1 && /* and it stays as it was */
+           state.banks[0].closed.capacity == 0);
     sentinel.next = NULL;
     state.banks[0].closed = (ps2_path_candidate_array_t){0};
     state.recycled = (ps2_path_candidate_array_t){0};
@@ -1143,7 +1144,7 @@ static void check_polygon_storage(void) {
     polygon.record_capacity = 3;
     ps2_path_polygon_record_t *original_records = polygon.records;
     assert(ps2_func_1E46E0(&polygon, polygon.records, 0) == -1 &&
-           polygon.record_capacity == 203 && polygon.record_count == 3 &&
+           polygon.record_capacity == 3 && polygon.record_count == 3 &&
            polygon.records == original_records && polygon.records[0].id == 197);
     polygon.record_capacity = 3;
     assert(ps2_func_1E46E0(&polygon, &record, 256) == 1 &&
@@ -1162,7 +1163,7 @@ static void check_polygon_storage(void) {
            shared.instances == 0 && shared.scratch == NULL && shared.capacity == 0);
     polygon = (ps2_path_polygon_view_t){.record_count = 1};
     assert(ps2_func_1E46E0(&polygon, &record, 0) == -1 &&
-           polygon.record_count == 1 && polygon.record_capacity == 200);
+           polygon.record_count == 1 && polygon.record_capacity == 0);
     float borrowed[4][2] = {{0}};
     polygon = (ps2_path_polygon_view_t){
         .records = malloc(sizeof(*polygon.records)), .records_owned = 1,

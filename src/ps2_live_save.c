@@ -1,5 +1,7 @@
 #include "ps2_live_save.h"
+#include "ps2_ai_plan.h"
 #include "ps2_ai_script.h"
+#include "ps2_ai_site.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,7 +20,8 @@
  * ------------------------------------------------------------------------ */
 
 enum { WRITE, READ, HASH };
-enum { PROB_BITS = 15, SAME_SLOTS = 4096, PREV_SLOTS = 48, PREV_WORDS = 176,
+enum { PROB_BITS = 15, CHANCE_BITS = 12, CHANCE_PARTS = 1 << (PROB_BITS - CHANCE_BITS),
+       SAME_SLOTS = 4096, PREV_SLOTS = 48, PREV_WORDS = 176,
        HABITS = 16, HABIT_WORDS = 512,
        IDS = PS2_OBJECT_REGISTRY_CAPACITY, ID_BYTES = IDS / 8 };
 
@@ -34,7 +37,9 @@ typedef struct {
     uint64_t low;
     uint32_t range, code, pending;
     uint8_t cache;
-    uint16_t *fast, *slow;
+    /* A quick and a slow chance of each. In parts, because after a long game there is
+     * room in all but not for 128 KB in one piece. */
+    uint16_t (*chance[CHANCE_PARTS])[2];
     uint8_t *seen;                 /* times each chance was used, up to 30 */
     uint8_t *same;
     uint32_t (*prev)[PREV_WORDS]; /* last record of each kind */
@@ -47,6 +52,7 @@ typedef struct {
     uint8_t *gone, *saved;         /* object id bitmaps */
     ps2_object_t *leaks;           /* see remove_differing */
     int32_t leak_count;
+    int arrow;                     /* the object at hand is one in flight */
     ps2_object_t *spare_object;    /* destinations while only checking */
     ps2_action_state_t *spare_action;
     ps2_behavior_state_t *spare_behavior;
@@ -119,9 +125,11 @@ static uint8_t next_byte(codec_t *c) {
 
 static int bit(codec_t *c, uint32_t context, uint32_t node, int value) {
     uint32_t key = context * 0x9E3779B1u, p, bound;
+    uint16_t *chance;
     key ^= key >> 15;
     key = ((key + node) * 0x85EBCA6Bu) >> (32 - PROB_BITS);
-    p = ((uint32_t)c->fast[key] + c->slow[key]) >> 2; /* chance of 0, 15 bits */
+    chance = c->chance[key >> CHANCE_BITS][key & ((1u << CHANCE_BITS) - 1u)];
+    p = ((uint32_t)chance[0] + chance[1]) >> 2; /* chance of 0, 15 bits */
     p = p < 16u ? 16u : p > 32752u ? 32752u : p;
     bound = (c->range >> 15) * p;
     if(c->mode == WRITE) {
@@ -156,11 +164,11 @@ static int bit(codec_t *c, uint32_t context, uint32_t node, int value) {
         if(n < 30)
             c->seen[key] = (uint8_t)(n + 1u);
         if(value) {
-            c->fast[key] -= (uint16_t)(c->fast[key] * quick >> 16);
-            c->slow[key] -= (uint16_t)(c->slow[key] * slow >> 16);
+            chance[0] -= (uint16_t)(chance[0] * quick >> 16);
+            chance[1] -= (uint16_t)(chance[1] * slow >> 16);
         } else {
-            c->fast[key] += (uint16_t)((65535u - c->fast[key]) * quick >> 16);
-            c->slow[key] += (uint16_t)((65535u - c->slow[key]) * slow >> 16);
+            chance[0] += (uint16_t)((65535u - chance[0]) * quick >> 16);
+            chance[1] += (uint16_t)((65535u - chance[1]) * slow >> 16);
         }
     }
     return value;
@@ -360,7 +368,8 @@ enum { S_LISTS = 1, S_EFFECTS, S_TERRAIN, S_OBJECT, S_LINK, S_ACTION, S_ACTION_L
        S_FOOTPRINT, S_SELECTION, S_DIPLOMACY, S_FLAGS, S_MASTER, S_STATE, S_KNOWN, S_GRID, S_END,
        /* S_END + n belongs to the long records above; new sections go after. */
        S_PATROL = S_END + 60, S_VICTORY, S_MARKET, S_GROUP, S_REGION, S_SCRIPT, S_AI_UNITS,
-       S_AI_SHIPS };
+       S_AI_SHIPS, S_AI_SITES, S_AI_PLAN, S_GHOST, S_AI_NOTICE, S_ARROW,
+       S_WAYPOINT = S_ARROW + 3 };
 
 #define CTX(section, index) ((uint32_t)(section) << 14 | (uint32_t)(index))
 
@@ -442,7 +451,8 @@ static int flag(codec_t *c, unsigned section, unsigned index, unsigned near, int
  * References.
  * ------------------------------------------------------------------------ */
 
-/* Arrows in flight are not saved, so nothing may point at one. */
+/* Arrows in flight go apart (arrows()), after what they point at, and nothing
+ * may point at one. */
 static int kept(const ps2_object_t *o) {
     return o != NULL && o->master != NULL && o->pool_type != 0x3C;
 }
@@ -585,7 +595,7 @@ static void actions(codec_t *c, ps2_object_t *owner, ps2_object_action_list_t *l
             prev += 100;
         save_link(c, S_ACTION_LINK, 1, &a->target, prev);
         save_link(c, S_ACTION_LINK, 2, &a->secondary, prev != NULL ? prev + 1 : NULL);
-        if(c->mode != READ && a->missile_hits != NULL)
+        if(c->mode != READ && a->missile_hits != NULL && !c->arrow)
             (void)fail(c, "a unit holds an arrow's hit list");
         graphics[0] = &a->graphic;
         graphics[1] = &a->attack_g64;
@@ -860,8 +870,7 @@ static void object(codec_t *c, int32_t id, ps2_object_t *o, int32_t *last_master
         master = o->master->id;
         owner = o->owner->number;
         pool = o->pool_type;
-        if(!find_master(c, o, &from) || o->f88 != NULL ||
-           o->sprites == NULL)
+        if(!find_master(c, o, &from) || o->sprites == NULL)
             (void)fail(c, "an object has state that cannot be saved");
         for(unsigned i = 0; i < 4; ++i)
             have |= (lists[i] != NULL ? 1u : 0u) << i;
@@ -884,7 +893,8 @@ static void object(codec_t *c, int32_t id, ps2_object_t *o, int32_t *last_master
     have = field(c, CTX(S_LINK, 3), 'b', have, links != NULL ? links[2] : 0);
     placed = field(c, CTX(S_LINK, 4), 'b', placed, links != NULL ? links[3] : 0);
     if(master >= PS2_OBJECT_MASTER_LIMIT || from < 0 || from >= c->info->players ||
-       (pool != 0x0A && pool != 0x14 && pool != 0x19 && pool != 0x1E && pool != 0x28 &&
+       (c->arrow ? pool != 0x3C || (have & 1u) == 0 :
+        pool != 0x0A && pool != 0x14 && pool != 0x19 && pool != 0x1E && pool != 0x28 &&
         pool != 0x32 && pool != 0x46 && pool != 0x50) || have > 15u) {
         (void)fail(c, "a saved object is not valid");
         return;
@@ -919,7 +929,13 @@ static void object(codec_t *c, int32_t id, ps2_object_t *o, int32_t *last_master
     save_link(c, S_LINK, 9, &o->f130, links != NULL ? links + 8 : NULL);
     for(unsigned i = 0; i < 4; ++i)
         save_link(c, S_LINK, 10 + i, &o->child[i], links != NULL ? links + 9 + i : NULL);
+    /* +8E is the room of its waypoints, which are read again one by one. */
+    const int16_t room = o->f8E;
+    if(c->mode != READ)
+        o->f8E = 0;
     record(c, S_OBJECT, object_members, COUNT(object_members), o, prev);
+    if(c->mode != READ)
+        o->f8E = room;
     directions(c, o);
     c->owner = owner;
     c->hint.known = 0;
@@ -1253,22 +1269,34 @@ static void terrain(codec_t *c) {
 
 static void explored(codec_t *c, uint16_t *seen) {
     int32_t width = c->info->width;
-    size_t tiles = (size_t)width * (size_t)c->info->height;
-    for(size_t i = 0; i < tiles && !c->bad; ++i) {
-        unsigned left = i % (size_t)width != 0 ? seen[i - 1] : 0;
-        unsigned up = i >= (size_t)width ? seen[i - (size_t)width] : 0;
-        unsigned next = i >= (size_t)width && (i + 1) % (size_t)width != 0 ?
-            seen[i - (size_t)width + 1] : up;
-        unsigned corner = i >= (size_t)width && i % (size_t)width != 0 ?
-            seen[i - (size_t)width - 1] : up;
-        unsigned value = c->mode == WRITE ? seen[i] : 0, now = 0;
-        for(int32_t p = 0; p < c->info->players; ++p) {
-            unsigned near = (left >> p & 1u) | (up >> p & 1u) << 1 | (next >> p & 1u) << 2 |
-                            (corner >> p & 1u) << 3;
-            now |= (unsigned)flag(c, S_SEEN, (unsigned)p, near, (int)(value >> p & 1u)) << p;
-        }
-        seen[i] = (uint16_t)now;
+    /* Row by row: the whole map only when loading, into a game that has just begun. */
+    uint16_t *rows = calloc((size_t)width * 2u, sizeof *rows), *row = rows, *above;
+    if(rows == NULL) {
+        (void)fail(c, "no memory for the explored map");
+        return;
     }
+    above = rows + width;
+    for(int32_t y = 0; y < c->info->height && !c->bad; ++y) {
+        uint16_t *swap = above;
+        above = row;
+        row = swap;
+        for(int32_t x = 0; x < width && !c->bad; ++x) {
+            size_t i = (size_t)y * (size_t)width + (size_t)x;
+            unsigned left = x != 0 ? row[x - 1] : 0, up = above[x];
+            unsigned next = x + 1 < width ? above[x + 1] : up, corner = x != 0 ? above[x - 1] : up;
+            unsigned value = c->mode == WRITE ? c->w->visibility_tiles[i] >> 16 & 0xFFFFu : 0;
+            unsigned now = 0;
+            for(int32_t p = 0; p < c->info->players; ++p) {
+                unsigned near = (left >> p & 1u) | (up >> p & 1u) << 1 | (next >> p & 1u) << 2 |
+                                (corner >> p & 1u) << 3;
+                now |= (unsigned)flag(c, S_SEEN, (unsigned)p, near, (int)(value >> p & 1u)) << p;
+            }
+            row[x] = (uint16_t)now;
+            if(seen != NULL)
+                seen[i] = (uint16_t)now;
+        }
+    }
+    free(rows);
 }
 
 /* The order inside a player's lists decides who acts or is chosen first. */
@@ -1377,6 +1405,8 @@ static void footprints(codec_t *c) {
         ps2_object_selection_t *s = w != NULL ? &w->player_selections[p] : NULL;
         int32_t count = within(c, S_FOOTPRINT, 0, f != NULL ? f->count : 0, 0, 0,
                                PS2_OBJECT_FOOTPRINT_CAPACITY);
+        if(c->mode == READ && f != NULL)
+            f->count = 0; /* the buildings of the start were watched */
         for(int32_t i = 0; i < count && !c->bad; ++i) {
             int32_t id = within(c, S_FOOTPRINT, 1, c->mode == WRITE ? f->ids[i] : 0, 0, 0,
                                 IDS - 1);
@@ -1412,6 +1442,48 @@ static void footprints(codec_t *c) {
     }
 }
 
+/* Who aims at the buildings, and what the units cannot get to. */
+static void minds(codec_t *c, ps2_live_world_t *w) {
+    if(c->info->rms.rules < PS2_RULES_MINDS)
+        return;
+    w->building_attacker_next = (uint8_t)within(c, S_WORLD, 4002, w->building_attacker_next, 0,
+                                                0, PS2_LIVE_BUILDING_ATTACKERS - 1);
+    for(int i = 0; i < PS2_LIVE_BUILDING_ATTACKERS; ++i) {
+        ps2_live_attacker_t *at = &w->building_attackers[i];
+        if(!(at->used = (int16_t)flag(c, S_WORLD, 4003, 0, at->used)))
+            continue;
+        at->building = (int16_t)whole(c, S_WORLD, 4004, at->building, 0);
+        at->attacker = (int16_t)whole(c, S_WORLD, 4005, at->attacker, 0);
+    }
+    for(int i = 0; i < PS2_LIVE_UNREACHED; ++i) {
+        ps2_live_unreached_t *at = &w->unreached[i];
+        const int32_t now = (int32_t)w->world_time_ms;
+        if(!flag(c, S_WORLD, 4006, 0, at->until != 0)) {
+            memset(at, 0, sizeof *at);
+            continue;
+        }
+        at->unit = (int16_t)whole(c, S_WORLD, 4007, at->unit, 0);
+        at->target = (int16_t)whole(c, S_WORLD, 4008, at->target, 0);
+        at->until = (uint32_t)whole(c, S_WORLD, 4009, (int32_t)at->until, now);
+    }
+    for(int p = 0; p < PS2_SCN_MAX_PLAYERS; ++p) { /* and their battles, for the time line */
+        ps2_score_battle_t *b = &w->score_battle[p];
+        if(!flag(c, S_WORLD, 4010, 0, p > 0 && w->score_history[p].count > 0))
+            continue;
+        for(int i = 0; i < PS2_SCORE_BATTLE_LOSSES; ++i)
+            b->value[i] = whole(c, S_WORLD, 4011, b->value[i], 0);
+        b->worth = whole(c, S_WORLD, 4012, b->worth, 0);
+        for(int i = 0; i < PS2_SCORE_BATTLE_FOES; ++i)
+            b->foe[i] = whole(c, S_WORLD, 4013, b->foe[i], 0);
+        if((b->fighting = flag(c, S_WORLD, 4014, 0, b->fighting))) {
+            int32_t bits;
+            memcpy(&bits, &b->size, sizeof bits);
+            bits = whole(c, S_WORLD, 4015, bits, 0);
+            memcpy(&b->size, &bits, sizeof bits);
+        }
+    }
+}
+
 static void world(codec_t *c) {
     ps2_live_world_t *w = c->w != NULL ? c->w : c->spare_world;
     int32_t base = c->w != NULL ? c->w->scn_id_count : 0, extra = 0;
@@ -1422,6 +1494,7 @@ static void world(codec_t *c) {
     if(c->mode == WRITE)
         base = w->save_base->count >> 16;
     record(c, S_WORLD, world_members, COUNT(world_members), w, NULL);
+    minds(c, w);
     if(c->mode == READ &&
        (w->selected_count < 0 || w->selected_count > PS2_LIVE_MAX_SELECTION ||
         w->attack_alert_count < 0 || w->attack_alert_count > PS2_LIVE_ATTACK_ALERTS ||
@@ -1661,6 +1734,91 @@ static int any_patrol(const codec_t *c) {
     return 0;
 }
 
+/* 1BB940 and 1DEB80: the points that somebody will go through with their next
+ * order, or has ahead in this one, first of the units and then of the groups. */
+static void waypoints(codec_t *c) {
+    static float ahead[PS2_LIVE_WAYPOINTS][3];
+    ps2_live_world_t *w = c->w;
+    int32_t id = 0;
+    ps2_group_t *g = w != NULL ? w->group_sentinel.next : NULL;
+    for(int groups = 0; groups < 2 && !c->bad;) {
+        int32_t count = 0;
+        ps2_object_t *o = NULL;
+        if(c->mode == WRITE && !groups) {
+            for(count = 0; id < IDS; ++id)
+                if(has(c->saved, id) && w->registry.objects[id] != NULL &&
+                   (count = ps2_live_world_points_ahead(w->registry.objects[id], ahead,
+                                                        PS2_LIVE_WAYPOINTS)) != 0)
+                    break;
+        } else if(c->mode == WRITE) {
+            while(g != &w->group_sentinel && (g->count < 1 || g->waypoint_count < 1))
+                g = g->next;
+            count = g != &w->group_sentinel ? g->waypoint_count : 0;
+            id = count > 0 ? g->id : 0;
+        }
+        count = within(c, S_WAYPOINT, 0, count, 1, 0, PS2_LIVE_WAYPOINTS);
+        if(c->bad)
+            return;
+        if(count == 0) {
+            ++groups;
+            id = 0;
+            continue;
+        }
+        id = (int32_t)field(c, CTX(S_WAYPOINT, 1), 'i', (uint32_t)id, 0);
+        if(c->mode == READ && w != NULL && !groups)
+            o = id >= 0 && id < IDS && has(c->saved, id) ? w->registry.objects[id] : NULL;
+        else if(c->mode == READ && w != NULL && ps2_func_333B30(&w->group_view, id, &g) < 0)
+            g = NULL;
+        if(c->mode == READ && w != NULL && (groups ? g == NULL : o == NULL)) {
+            (void)fail(c, "a saved waypoint is not valid");
+            return;
+        }
+        for(int32_t i = 0; i < count && !c->bad; ++i) {
+            float point[3] = {0.0f, 0.0f, 0.0f};
+            if(c->mode == WRITE && groups)
+                memcpy(point, g->waypoints[i], sizeof point);
+            else if(c->mode == WRITE)
+                memcpy(point, ahead[i], sizeof point);
+            for(unsigned k = 0; k < 3; ++k)
+                store_word((uint8_t *)&point[k], 4,
+                           field(c, CTX(S_WAYPOINT, 2 + k), 'f',
+                                 load_word((uint8_t *)&point[k], 4), 0));
+            if(c->bad)
+                return;
+            if(!isfinite(point[1]) || !(point[0] >= 0.0f && point[0] <= (float)c->info->width) ||
+               !(point[2] >= 0.0f && point[2] <= (float)c->info->height) ||
+               (c->mode == READ && w != NULL &&
+                (groups ? ps2_group_add_waypoint(g, point)
+                        : ps2_func_1DEB80(o, point[0], point[2], point[1])) < 0))
+                (void)fail(c, "a saved waypoint is not valid");
+            else if(c->mode == READ && w != NULL && !groups) /* 1DEB80 moves the corners */
+                o->f88[o->f8C - 1] = (ps2_object_vector_t){.x = point[0], .y = point[1], .z = point[2]};
+        }
+        if(c->mode == WRITE && groups)
+            g = g->next;
+        else
+            ++id;
+    }
+}
+
+static int any_waypoint(const codec_t *c) {
+    const ps2_live_world_t *w = c->w;
+    float ahead[1][3];
+    for(int32_t i = 0; i < IDS; ++i)
+        if(has(c->saved, i) && w->registry.objects[i] != NULL &&
+           ps2_live_world_points_ahead(w->registry.objects[i], ahead, 1) != 0)
+            return 1;
+    for(const ps2_group_t *g = w->group_sentinel.next; g != &w->group_sentinel; g = g->next)
+        if(g->count > 0 && g->waypoint_count > 0)
+            return 1;
+    return 0;
+}
+
+/* The last mark: 0xA4 when waypoints follow. */
+static uint32_t last_mark(const codec_t *c) {
+    return c->mode == WRITE && any_waypoint(c) ? 0xA4 : 0xA5;
+}
+
 #define G(kind, name) M(ps2_group_t, kind, name)
 #define GV(kind, name) V(ps2_group_t, kind, name)
 static const member_t group_members[] = {
@@ -1832,7 +1990,7 @@ static void ai_walk(codec_t *c, ps2_ai_walk_t *walk) {
 static void ai_group(codec_t *c, ps2_ai_group_t *g) {
     float *last[2] = {&g->last_x, &g->last_y};
     g->type = (uint8_t)within(c, S_AI_UNITS, 20, g->type, 100, 100, 0x6D);
-    g->state = (uint8_t)within(c, S_AI_UNITS, 21, g->state, 1, 0, 0x12);
+    g->state = (uint8_t)within(c, S_AI_UNITS, 21, g->state, 1, 0, PS2_AI_BRING);
     g->tries = (uint8_t)within(c, S_AI_UNITS, 22, g->tries, 0, 0, 255);
     g->blocked = (uint8_t)flag(c, S_AI_UNITS, 23, 0, g->blocked);
     g->count = (int16_t)within(c, S_AI_UNITS, 24, g->count, 1, 1, PS2_AI_GROUP_MEMBERS);
@@ -1852,6 +2010,85 @@ static void ai_group(codec_t *c, ps2_ai_group_t *g) {
     for(int i = 0; i < g->count && !c->bad; ++i)
         g->ids[i] = (int16_t)within(c, S_AI_UNITS, 32, g->ids[i], i > 0 ? g->ids[i - 1] + 1 : 0, 0,
                                     IDS - 1);
+}
+
+static void ai_picks(codec_t *c, ps2_ai_units_t *u, int checking) {
+    const int32_t count = within(c, S_AI_UNITS, 36, u->pick_count, 0, 0, IDS);
+    int32_t last = -1;
+    if(c->mode == READ && !checking && count > u->pick_capacity) {
+        ps2_ai_pick_t *picks = realloc(u->picks, (size_t)count * sizeof *picks);
+        if(picks == NULL) {
+            (void)fail(c, "no memory for the saved game");
+            return;
+        }
+        u->picks = picks;
+        u->pick_capacity = count;
+    }
+    for(int32_t i = 0; i < count && !c->bad; ++i) {
+        ps2_ai_pick_t none = {0}, *at = checking ? &none : &u->picks[i];
+        const int32_t id = c->mode != READ ? at->id : 0;
+        at->id = (int16_t)(last + 1 + within(c, S_AI_UNITS, 37, id - last - 1, 0, 0, IDS - 2 - last));
+        at->times = (uint8_t)within(c, S_AI_UNITS, 38, at->times, 1, 0, 255);
+        last = at->id;
+    }
+    if(c->mode == READ && !checking)
+        u->pick_count = c->bad ? 0 : count;
+}
+
+static void ai_sightings(codec_t *c, ps2_ai_units_t *u, int checking) {
+    const int32_t count = within(c, S_AI_UNITS, 39, u->sighting_count, 0, 0, PS2_AI_SIGHTINGS);
+    int32_t last = -1;
+    uint32_t when = 0;
+    if(c->mode == READ && !checking && count > u->sighting_capacity) {
+        ps2_ai_sighting_t *all = realloc(u->sightings, (size_t)count * sizeof *all);
+        if(all == NULL) {
+            (void)fail(c, "no memory for the saved game");
+            return;
+        }
+        u->sightings = all;
+        u->sighting_capacity = count;
+    }
+    for(int32_t i = 0; i < count && !c->bad; ++i) {
+        ps2_ai_sighting_t none = {0}, *at = checking ? &none : &u->sightings[i];
+        const int32_t id = c->mode != READ ? at->id : 0;
+        at->id = (int16_t)(last + 1 + within(c, S_AI_UNITS, 40, id - last - 1, 0, 0, IDS - 2 - last));
+        at->master = (int16_t)within(c, S_AI_UNITS, 41, at->master, 0, 0, INT16_MAX);
+        at->player = (uint8_t)within(c, S_AI_UNITS, 42, at->player, 1, 1, c->info->players - 1);
+        at->x = (uint8_t)within(c, S_AI_UNITS, 43, at->x, 0, 0, c->info->width - 1);
+        at->y = (uint8_t)within(c, S_AI_UNITS, 44, at->y, 0, 0, c->info->height - 1);
+        at->counted = (uint8_t)flag(c, S_AI_UNITS, 45, 1, at->counted);
+        when = at->when = field(c, CTX(S_AI_UNITS, 46), 't', at->when, when);
+        last = at->id;
+    }
+    if(c->mode == READ && !checking)
+        u->sighting_count = c->bad ? 0 : count;
+    u->recounted_ms = field(c, CTX(S_AI_UNITS, 47), 't', u->recounted_ms, 0);
+    u->looked = (uint8_t)flag(c, S_AI_UNITS, 48, 1, u->looked);
+    u->renewed_ms = field(c, CTX(S_AI_UNITS, 49), 't', u->renewed_ms, 0);
+}
+
+static void ai_killers(codec_t *c, ps2_ai_units_t *u, int checking) {
+    const int32_t count = within(c, S_AI_UNITS, 50, u->killer_count, 0, 0, PS2_AI_KILLERS);
+    if(c->mode == READ && !checking && count > u->killer_capacity) {
+        ps2_ai_killer_t *all = realloc(u->killers, (size_t)count * sizeof *all);
+        if(all == NULL) {
+            (void)fail(c, "no memory for the saved game");
+            return;
+        }
+        u->killers = all;
+        u->killer_capacity = count;
+    }
+    for(int32_t i = 0; i < count && !c->bad; ++i) {
+        ps2_ai_killer_t none = {0}, *at = checking ? &none : &u->killers[i];
+        at->id = (int16_t)within(c, S_AI_UNITS, 51, at->id, 0, 0, IDS - 1);
+        at->player = (uint8_t)within(c, S_AI_UNITS, 52, at->player, 1, 1, c->info->players - 1);
+        at->x = (uint8_t)within(c, S_AI_UNITS, 53, at->x, 0, 0, c->info->width - 1);
+        at->y = (uint8_t)within(c, S_AI_UNITS, 54, at->y, 0, 0, c->info->height - 1);
+        at->radius = (uint8_t)within(c, S_AI_UNITS, 55, at->radius, 4, 4, 255);
+        at->when = field(c, CTX(S_AI_UNITS, 56), 't', at->when, 0);
+    }
+    if(c->mode == READ && !checking)
+        u->killer_count = c->bad ? 0 : count;
 }
 
 /* What the computers do with groups of units: ps2_ai_units.h. */
@@ -1899,6 +2136,17 @@ static void ai_units(codec_t *c) {
                 return;
             }
             ai_group(c, g);
+            if(c->info->rms.rules >= PS2_RULES_ATTACKERS)
+                g->alone = (uint8_t)flag(c, S_AI_UNITS, 33, 0, g->alone);
+        }
+        if(c->info->rms.rules >= PS2_RULES_ATTACKERS) {
+            u->grown_ms = field(c, CTX(S_AI_UNITS, 34), 't', u->grown_ms, 0);
+            u->may_attack = (uint8_t)flag(c, S_AI_UNITS, 35, 0, u->may_attack);
+            ai_picks(c, u, u == &blank);
+        }
+        if(c->info->rms.rules >= PS2_RULES_MINDS) {
+            ai_sightings(c, u, u == &blank);
+            ai_killers(c, u, u == &blank);
         }
     }
 }
@@ -1938,6 +2186,147 @@ static void ai_ships(codec_t *c) {
                 (void)fail(c, "a saved transport of a computer is not valid");
             else
                 u->groups[group].ship = (int16_t)ship;
+        }
+    }
+}
+
+static int any_ai_site(const codec_t *c) {
+    for(int p = 0; p < c->info->players && p < PS2_SCN_MAX_PLAYERS; ++p) {
+        const ps2_ai_player_t *ai = c->w->ai_players[p];
+        if(ai != NULL && ai->sites != NULL &&
+           (ai->sites->place[0].state != 0 || ai->sites->fight[0].used != 0 ||
+            ai->sites->danger[0].used != 0))
+            return 1;
+    }
+    return 0;
+}
+
+/* ps2_ai_site.h. Both lists fill from the start and lose nothing. */
+static void ai_sites(codec_t *c) {
+    for(int p = 0; p < c->info->players && p < PS2_SCN_MAX_PLAYERS && !c->bad; ++p) {
+        ps2_ai_player_t *ai = c->w != NULL ? c->w->ai_players[p] : NULL;
+        ps2_ai_sites_t *s = ai != NULL ? ai->sites : NULL;
+        ps2_ai_place_t place = {0};
+        ps2_ai_fight_t fight = {0};
+        ps2_ai_danger_t danger = {0};
+        int32_t places = 0, fights = 0, dangers = 0;
+        while(c->mode == WRITE && s != NULL && places < PS2_AI_PLACES && s->place[places].state != 0)
+            ++places;
+        while(c->mode == WRITE && s != NULL && fights < PS2_AI_FIGHTS && s->fight[fights].used)
+            ++fights;
+        while(c->mode == WRITE && s != NULL && dangers < PS2_AI_DANGERS && s->danger[dangers].used)
+            ++dangers;
+        places = within(c, S_AI_SITES, 0, places, 0, 0, PS2_AI_PLACES);
+        fights = within(c, S_AI_SITES, 1, fights, 0, 0, PS2_AI_FIGHTS);
+        dangers = within(c, S_AI_SITES, 12, dangers, 0, 0, PS2_AI_DANGERS);
+        if(c->bad || (c->w != NULL && s == NULL && places + fights + dangers > 0)) {
+            (void)fail(c, "a computer that builds is not the same");
+            return;
+        }
+        if(c->mode == READ && s != NULL)
+            memset(s, 0, sizeof *s);
+        for(int32_t i = 0; i < places && !c->bad; ++i) {
+            if(c->mode == WRITE)
+                place = s->place[i];
+            place.state = (uint8_t)within(c, S_AI_SITES, 2, place.state, PS2_AI_PLACE_BUILT,
+                                          PS2_AI_PLACE_BUILT, PS2_AI_PLACE_FAILED);
+            place.master = (int16_t)within(c, S_AI_SITES, 3, place.master, 0, 0, 1000);
+            place.x = (uint8_t)within(c, S_AI_SITES, 4, place.x, 0, 0, c->info->width);
+            place.y = (uint8_t)within(c, S_AI_SITES, 5, place.y, 0, 0, c->info->height);
+            if(c->mode == READ && s != NULL)
+                s->place[i] = place;
+        }
+        for(int32_t i = 0; i < fights && !c->bad; ++i) {
+            if(c->mode == WRITE)
+                fight = s->fight[i];
+            fight.used = 1;
+            fight.x0 = (uint8_t)within(c, S_AI_SITES, 6, fight.x0, 0, 0, c->info->width - 1);
+            fight.y0 = (uint8_t)within(c, S_AI_SITES, 7, fight.y0, 0, 0, c->info->height - 1);
+            fight.x1 = (uint8_t)within(c, S_AI_SITES, 8, fight.x1, fight.x0, 0, c->info->width - 1);
+            fight.y1 = (uint8_t)within(c, S_AI_SITES, 9, fight.y1, fight.y0, 0, c->info->height - 1);
+            fight.against = (uint8_t)within(c, S_AI_SITES, 10, fight.against, 0, 0,
+                                            PS2_SCN_MAX_PLAYERS - 1);
+            fight.when = field(c, CTX(S_AI_SITES, 11), 't', fight.when, 0);
+            if(c->mode == READ && s != NULL)
+                s->fight[i] = fight;
+        }
+        for(int32_t i = 0; i < dangers && !c->bad; ++i) {
+            if(c->mode == WRITE)
+                danger = s->danger[i];
+            danger.used = 1;
+            danger.x = (uint8_t)within(c, S_AI_SITES, 13, danger.x, 0, 0, c->info->width - 1);
+            danger.y = (uint8_t)within(c, S_AI_SITES, 14, danger.y, 0, 0, c->info->height - 1);
+            danger.when = field(c, CTX(S_AI_SITES, 15), 't', danger.when, 0);
+            if(c->mode == READ && s != NULL)
+                s->danger[i] = danger;
+        }
+    }
+}
+
+static int any_ai_plan(const codec_t *c) {
+    for(int p = 0; p < c->info->players && p < PS2_SCN_MAX_PLAYERS; ++p) {
+        const ps2_ai_player_t *ai = c->w->ai_players[p];
+        if(ai != NULL && ai->plan != NULL && ai->plan->last_uid != 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* ps2_ai_plan.h. */
+static void ai_plans(codec_t *c) {
+    for(int p = 0; p < c->info->players && p < PS2_SCN_MAX_PLAYERS && !c->bad; ++p) {
+        ps2_ai_player_t *ai = c->w != NULL ? c->w->ai_players[p] : NULL;
+        ps2_ai_plan_t *plan = ai != NULL ? ai->plan : NULL;
+        ps2_ai_plan_item_t item = {0};
+        struct { int32_t looking, mine; float middle[2]; } now = {0};
+        int32_t last = 0, count = 0, wonder = 0;
+        if(c->mode == WRITE && plan != NULL) {
+            now.looking = plan->looking;
+            now.mine = plan->mine;
+            memcpy(now.middle, plan->middle, sizeof now.middle);
+            last = plan->last_uid;
+            count = plan->count;
+            wonder = plan->wonder;
+        }
+        last = within(c, S_AI_PLAN, 0, last, 0, 0, INT32_MAX);
+        count = within(c, S_AI_PLAN, 1, count, 0, 0, PS2_AI_PLAN_ITEMS);
+        wonder = flag(c, S_AI_PLAN, 2, 0, wonder);
+        now.looking = within(c, S_AI_PLAN, 9, now.looking, 0, 0, INT32_MAX);
+        if(now.looking) {
+            now.mine = within(c, S_AI_PLAN, 10, now.mine, -1, -1, 3);
+            for(int k = 0; k < 2; ++k)
+                store_word((uint8_t *)&now.middle[k], 4,
+                           field(c, CTX(S_AI_PLAN, 11), 'f',
+                                 load_word((const uint8_t *)&now.middle[k], 4), 0));
+            if(!c->bad && !(now.middle[0] >= 0.0f && now.middle[0] <= 512.0f &&
+                            now.middle[1] >= 0.0f && now.middle[1] <= 512.0f))
+                (void)fail(c, "a saved place is not valid");
+        }
+        if(c->bad || (c->w != NULL && plan == NULL && last != 0)) {
+            (void)fail(c, "a computer that plans is not the same");
+            return;
+        }
+        if(c->mode == READ && plan != NULL) {
+            ps2_ai_site_end(plan->search);
+            memset(plan, 0, sizeof *plan);
+            plan->looking = now.looking;
+            plan->mine = now.mine;
+            memcpy(plan->middle, now.middle, sizeof now.middle);
+            plan->last_uid = last;
+            plan->count = count;
+            plan->wonder = (uint8_t)wonder;
+        }
+        for(int32_t i = 0; i < count && !c->bad; ++i) {
+            if(c->mode == WRITE)
+                item = plan->item[i];
+            item.uid = within(c, S_AI_PLAN, 3, item.uid, 1, 1, INT32_MAX);
+            item.attempts = within(c, S_AI_PLAN, 4, item.attempts, 0, INT32_MIN, INT32_MAX);
+            item.type = (int16_t)within(c, S_AI_PLAN, 5, item.type, 0, 0, 1000);
+            item.skip = (uint8_t)flag(c, S_AI_PLAN, 6, 0, item.skip);
+            item.going = (uint8_t)flag(c, S_AI_PLAN, 7, 0, item.going);
+            item.forward = (uint8_t)flag(c, S_AI_PLAN, 8, 0, item.forward);
+            if(c->mode == READ && plan != NULL)
+                plan->item[i] = item;
         }
     }
 }
@@ -2011,10 +2400,6 @@ static void script(codec_t *c, ps2_ai_script_t *s, ps2_ai_script_state_t *before
                                          (j & 1u ? c->info->height : c->info->width) - 1);
             dx = abs(g->x2 - g->x1);
             dy = abs(g->y2 - g->y1);
-            if(!c->bad && dx != 0 && dy != 0 && dx != dy) {
-                (void)fail(c, "a piece of wall is not straight");
-                return;
-            }
             g->length = (int16_t)within(c, S_SCRIPT, base + 4, g->length, (dx > dy ? dx : dy) + 1,
                                         1, 400);
             g->unseen = (int16_t)within(c, S_SCRIPT, base + 5, g->unseen, g->length, 0, 400);
@@ -2024,6 +2409,20 @@ static void script(codec_t *c, ps2_ai_script_t *s, ps2_ai_script_state_t *before
             g->gates = (uint8_t)within(c, S_SCRIPT, base + 9, g->gates, 0, 0, 255);
             last = *g;
         }
+    }
+}
+
+/* What each villager was sent for and has brought. */
+static void tasks(codec_t *c, ps2_ai_script_t *s, unsigned base) {
+    int32_t last = 0;
+    if(c->info->rms.rules < PS2_RULES_NUMBERS || c->bad)
+        return;
+    s->task_count = within(c, S_SCRIPT, base, s->task_count, 0, 0, PS2_AI_TASKS);
+    for(int i = 0; i < s->task_count && !c->bad; ++i) {
+        ps2_ai_task_t *t = &s->tasks[i];
+        last = t->id = whole(c, S_SCRIPT, base + 1, t->id, last);
+        t->kind = within(c, S_SCRIPT, base + 2, t->kind, 0, 0, 3);
+        t->brought = within(c, S_SCRIPT, base + 3, t->brought, 0, 0, 2000000);
     }
 }
 
@@ -2040,7 +2439,10 @@ static void scripts(codec_t *c) {
         if(s == NULL)
             (void)fail(c, "a computer's memory has no computer");
         else
+        {
             script(c, s, before);
+            tasks(c, s, offsetof(ps2_ai_script_state_t, taunt) / 4u + 12u);
+        }
     }
     if(spare != NULL)
         for(int k = 0; k < PS2_AI_WALLS; ++k)
@@ -2055,6 +2457,237 @@ static int objectives_read(const codec_t *c) {
     return c->w->objectives_changed == 0 && ps2_triggers_objective_touched(c->w);
 }
 
+/* What is remembered of a lost object under the fog (type 25, 1A9F40): whose it
+ * was and what it was. 1AA560 works +80 out again. */
+static int any_ghost(const codec_t *c) {
+    for(int32_t i = 0; i < IDS; ++i)
+        if(kept(c->w->registry.objects[i]) && c->w->registry.objects[i]->pool_type == 0x19)
+            return 1;
+    return 0;
+}
+
+static void ghosts(codec_t *c) {
+    ps2_live_world_t *w = c->w;
+    int32_t id = 0;
+    for(;; ++id) {
+        ps2_object_t *o = NULL;
+        int32_t owner, master;
+        int has_master, has_source;
+        if(c->mode == WRITE)
+            while(id < IDS && !(kept(w->registry.objects[id]) &&
+                                w->registry.objects[id]->pool_type == 0x19))
+                ++id;
+        id = whole(c, S_GHOST, 0, id < IDS ? id : -1, -1);
+        if(c->bad || id < 0)
+            return;
+        o = id >= IDS ? NULL : w != NULL ? w->registry.objects[id] : c->spare_object;
+        if(o == NULL || (w != NULL && o->pool_type != 0x19)) {
+            (void)fail(c, "a saved memory is not valid");
+            return;
+        }
+        has_master = flag(c, S_GHOST, 1, 0, o->ghost_master != NULL);
+        if(!has_master)
+            continue; /* it is being put away */
+        owner = within(c, S_GHOST, 2, o->ghost_owner, 2, 0, c->info->players - 1);
+        master = within(c, S_GHOST, 3, c->mode == WRITE ? o->ghost_master->id : 0, 0, 0,
+                        PS2_OBJECT_MASTER_LIMIT - 1);
+        o->ghost_id = (int16_t)within(c, S_GHOST, 4, o->ghost_id, -1, -1, IDS - 1);
+        has_source = flag(c, S_GHOST, 5, 0, c->mode == WRITE && o->ghost_source != NULL &&
+                                              o->ghost_id >= 0 &&
+                                              w->registry.objects[o->ghost_id] == o->ghost_source);
+        o->ghost_f84 = field(c, CTX(S_GHOST, 6), 'i', o->ghost_f84, 0);
+        o->ghost_f88 = (uint8_t)field(c, CTX(S_GHOST, 7), 'b', o->ghost_f88, 0);
+        o->ghost_f89 = (uint8_t)field(c, CTX(S_GHOST, 8), 'b', o->ghost_f89, 0);
+        o->ghost_f8A = (uint8_t)field(c, CTX(S_GHOST, 9), 'b', o->ghost_f8A, 0);
+        o->ghost_f8B = (uint8_t)field(c, CTX(S_GHOST, 10), 'b', o->ghost_f8B, 0);
+        if(c->mode == READ && w != NULL && !c->bad) {
+            o->ghost_owner = (int16_t)owner;
+            o->ghost_master = w->players[owner].master[master];
+            o->ghost_color = w->players[owner].color;
+            o->ghost_source = has_source && o->ghost_id >= 0
+                                  ? w->registry.objects[o->ghost_id] : NULL;
+            if(o->ghost_master == NULL)
+                (void)fail(c, "a saved memory is not valid");
+        }
+    }
+}
+
+/* What the computers were told and when they last made room; a while later it
+ * says nothing any more. */
+static int recent_notice(const ps2_live_world_t *w, uint32_t when) {
+    return when != 0 && w->world_time_ms - when < 3000u;
+}
+
+static int any_notice(const codec_t *c) {
+    int n = c->w->ai_notices.count;
+    for(int p = 0; p < PS2_AI_NOTICE_PLAYERS; ++p)
+        n += recent_notice(c->w, c->w->ai_notices.exit_ms[p]) +
+             recent_notice(c->w, c->w->ai_notices.beach_ms[p]);
+    return n > 0;
+}
+
+static void notices(codec_t *c) {
+    ps2_live_world_t *w = c->w;
+    int32_t count = within(c, S_AI_NOTICE, 0, w != NULL ? w->ai_notices.count : 0, 0, 0,
+                           PS2_AI_NOTICES);
+    for(int32_t i = 0; i < count && !c->bad; ++i) {
+        ps2_ai_notice_t one = c->mode == WRITE ? w->ai_notices.waiting[i] : (ps2_ai_notice_t){0};
+        one.event = (int16_t)within(c, S_AI_NOTICE, 1, one.event, 0x68, 0, 0x400);
+        one.object = (int16_t)within(c, S_AI_NOTICE, 2, one.object, 0, 0, IDS - 1);
+        one.player = (int16_t)within(c, S_AI_NOTICE, 3, one.player, 0, 0,
+                                     PS2_AI_NOTICE_PLAYERS - 1);
+        if(c->mode == READ && w != NULL)
+            w->ai_notices.waiting[i] = one;
+    }
+    if(c->mode == READ && w != NULL)
+        w->ai_notices.count = c->bad ? 0 : count;
+    for(int p = 0; p < 2 * PS2_AI_NOTICE_PLAYERS && !c->bad; ++p) {
+        uint32_t *at = w == NULL ? NULL : p < PS2_AI_NOTICE_PLAYERS ? &w->ai_notices.exit_ms[p]
+                                 : &w->ai_notices.beach_ms[p - PS2_AI_NOTICE_PLAYERS];
+        uint32_t when = c->mode == WRITE && recent_notice(w, *at) ? *at : 0;
+        when = field(c, CTX(S_AI_NOTICE, 4), 't', when, 0);
+        if(c->mode == READ && at != NULL)
+            *at = when;
+    }
+}
+
+/* Games saved before did not say whose those were: they are forgotten. */
+static void forget_ghosts(codec_t *c) {
+    for(int32_t i = 0; i < IDS && !c->bad; ++i) {
+        ps2_object_t *o = c->w->registry.objects[i];
+        if(kept(o) && o->pool_type == 0x19 && o->state < 7 && o->ghost_color == NULL &&
+           o->vtable->state7(o) < 0)
+            (void)fail(c, "an object could not be removed");
+    }
+}
+
+/* What flies: 1EBE80 writes the objects of the class 3C as any other (only the
+ * trails, +62, are left out) and 1EBCC0 makes them again. As in 34E610, whom
+ * it has already gone through (+7C) is forgotten and the way it hits (+80) is
+ * that of its kind. */
+static int flies(const codec_t *c, const ps2_object_t *o) {
+    return o != NULL && o->master != NULL && o->pool_type == 0x3C && o->fCC != NULL &&
+           o->x >= 0.0f && o->x < (float)c->info->width && o->y >= 0.0f &&
+           o->y < (float)c->info->height;
+}
+
+static int any_arrow(const codec_t *c) {
+    for(int32_t i = 0; i < IDS; ++i)
+        if(flies(c, c->w->registry.objects[i]))
+            return 1;
+    return 0;
+}
+
+#define K(kind, name) M(ps2_action_state_t, kind, name)
+static const member_t arrow_action_members[] = {
+    K('f', missile_f64), K('f', missile_f68), K('f', missile_f6C), K('f', missile_f70),
+    K('f', missile_f74), K('f', missile_f78)
+};
+static const member_t arrow_members[] = {
+    O('f', missile_f100), O('b', missile_f106), O('b', missile_f107)
+};
+
+/* Its place in the lists of its player, from the first on: who acts before. */
+static void arrow_place(codec_t *c, uint8_t *flying, int32_t p, unsigned k) {
+    ps2_live_world_t *w = c->w;
+    ps2_object_list_t *list = w == NULL ? NULL : k == 0 ? &w->players[p].objects :
+        k == 1 ? &w->players[p].flag1_objects : &w->players[p].flag4_objects;
+    int32_t last = -1;
+    for(int32_t at = 0; !c->bad; ++at) {
+        int32_t id = 0;
+        if(c->mode == WRITE)
+            while(at < list->count && !flies(c, list->items[at]))
+                ++at;
+        if(!flag(c, S_ARROW, 2, k, c->mode == WRITE && at < list->count))
+            return;
+        if(c->mode == WRITE)
+            id = list->items[at]->id;
+        at = within(c, S_ARROW, 3, at, last + 1, last + 1, 5000);
+        id = within(c, S_ARROW, 4, id, 0, 0, IDS - 1);
+        last = at;
+        if(c->bad)
+            return;
+        if(!has(flying, id)) {
+            (void)fail(c, "a saved arrow is not valid");
+            return;
+        }
+        flying[id >> 3] &= (uint8_t)~(1u << (id & 7));
+        if(c->mode == READ && w != NULL) {
+            ps2_object_t *o = w->registry.objects[id];
+            if(at > list->count || list->count >= list->capacity || o->owner != &w->players[p]) {
+                (void)fail(c, "a saved list has a wrong object");
+                return;
+            }
+            for(int32_t i = list->count++; i > at; --i) {
+                list->items[i] = list->items[i - 1];
+                list->items[i]->player_index = (int16_t)i;
+            }
+            list->items[at] = o;
+            o->player_index = (int16_t)at;
+        }
+    }
+}
+
+static void arrows(codec_t *c) {
+    ps2_live_world_t *w = c->w;
+    uint8_t *flying = calloc(ID_BYTES, 1);
+    int32_t master = -1, id = 0;
+    const uint32_t random = ps2_random_get_state();
+    if(flying == NULL) {
+        (void)fail(c, "no memory for the saved game");
+        return;
+    }
+    c->arrow = 1;
+    for(int32_t before = -1; !c->bad; before = id++) {
+        ps2_object_t *o;
+        ps2_action_node_t *node;
+        if(c->mode == WRITE)
+            while(id < IDS && !flies(c, w->registry.objects[id]))
+                ++id;
+        if(!flag(c, S_ARROW, 0, 0, c->mode == WRITE && id < IDS))
+            break;
+        id = within(c, S_ARROW, 1, id, before + 1, before + 1, IDS - 1);
+        if(c->bad)
+            break;
+        if(has(c->saved, id)) {
+            (void)fail(c, "a saved arrow is not valid");
+            break;
+        }
+        flying[id >> 3] |= (uint8_t)(1u << (id & 7));
+        object(c, id, c->mode == WRITE ? w->registry.objects[id] : NULL, &master);
+        if(c->bad)
+            break;
+        o = w != NULL ? w->registry.objects[id] : c->spare_object;
+        record(c, S_ARROW + 1, arrow_members, COUNT(arrow_members), o, NULL);
+        node = w != NULL ? o->fCC->head : NULL;
+        for(unsigned n = 0; n < 200 && flag(c, S_ARROW, 5, n != 0, c->mode == WRITE && node != NULL);
+            ++n) {
+            if(c->mode == READ && w != NULL && node == NULL) {
+                (void)fail(c, "a saved arrow is not valid");
+                break;
+            }
+            record(c, S_ARROW + 2, arrow_action_members,
+                   COUNT(arrow_action_members), node != NULL ? node->action : c->spare_action,
+                   NULL);
+            node = node != NULL ? node->next : NULL;
+        }
+        if(c->mode == READ && w != NULL && !c->bad)
+            for(node = o->fCC->head; node != NULL; node = node->next)
+                if(node->action->kind == 8)
+                    node->action->missile_f80 = o->master->f12D;
+        if(c->mode == READ && w != NULL && !c->bad &&
+           (o->master->type != 0x3C || resolve_object(c, o) < 0))
+            (void)fail(c, "a saved arrow is not valid");
+    }
+    c->arrow = 0;
+    if(c->mode == READ && w != NULL)
+        ps2_func_119858(random); /* its pictures have drawn some */
+    for(int32_t p = 0; p < c->info->players && !c->bad; ++p)
+        for(unsigned k = 0; k < 3; ++k)
+            arrow_place(c, flying, p, k);
+    free(flying);
+}
+
 /* The mark of what a game has that others do not, from the highest under
  * `below` to 0xA8: only what there is takes room. */
 static uint32_t end_mark(codec_t *c, uint32_t below) {
@@ -2062,7 +2695,12 @@ static uint32_t end_mark(codec_t *c, uint32_t below) {
     if(c->bad)
         return 0;
     if(c->mode == WRITE)
-        mark = below > 0xAE && objectives_read(c) ? 0xAE :
+        mark = below > 0xB3 && any_arrow(c) ? 0xB3 :
+               below > 0xB2 && any_notice(c) ? 0xB2 :
+               below > 0xB1 && any_ai_plan(c) ? 0xB1 :
+               below > 0xB0 && any_ghost(c) ? 0xB0 :
+               below > 0xAF && any_ai_site(c) ? 0xAF :
+               below > 0xAE && objectives_read(c) ? 0xAE :
                below > 0xAD && any_ai_ship(c) ? 0xAD :
                below > 0xAC && any_ai_units(c) ? 0xAC :
                below > 0xAB && any_script(c) ? 0xAB :
@@ -2132,6 +2770,8 @@ static void regions(codec_t *c) {
     for(int32_t i = 0; i < IDS && !c->bad && c->mode == READ && w != NULL; ++i) {
         ps2_object_t *o = w->registry.objects[i];
         if(o != NULL && o->fC6 > 0 && o->master->type == GENIE_UNIT_BUILDING &&
+           (c->info->rms.rules < PS2_RULES_MINDS ||
+            (o->state <= 2 && !ps2_func_26AD20(o, 8))) &&
            ps2_object_mark_region(o, &w->region_table) < 0)
             (void)fail(c, "the ground of an object could not be loaded");
     }
@@ -2177,20 +2817,19 @@ static void body(codec_t *c) {
     }
     if(!c->bad)
         membership(c);
-    seen = c->bad ? NULL : calloc(tiles, sizeof *seen);
-    if(!c->bad && seen == NULL)
+    seen = c->bad || c->mode != READ || w == NULL ? NULL : calloc(tiles, sizeof *seen);
+    if(!c->bad && c->mode == READ && w != NULL && seen == NULL)
         (void)fail(c, "no memory for the saved game");
     if(!c->bad) {
-        if(c->mode == WRITE)
-            for(size_t i = 0; i < tiles; ++i)
-                seen[i] = (uint16_t)(w->visibility_tiles[i] >> 16);
         explored(c, seen);
-        if(c->mode == READ && w != NULL && !c->bad &&
+        if(seen != NULL && !c->bad &&
            ps2_live_world_restore_sight(w, seen) < 0)
             (void)fail(c, "the explored map could not be loaded");
         for(int32_t i = 0; i < c->leak_count && !c->bad; ++i)
             if(ps2_live_world_restore_leak(w, &c->leaks[i]) < 0)
                 (void)fail(c, "the explored map could not be loaded");
+        if(c->mode == READ && w != NULL && !c->bad && ps2_live_world_restore_heights(w) < 0)
+            (void)fail(c, "the heights could not be loaded");
     }
     free(seen);
     if(!c->bad)
@@ -2207,7 +2846,28 @@ static void body(codec_t *c) {
         /* 0xA8: units know the place they hold. In games saved before, it is
          * wherever they are. 0xA7: the victory follows; 0xA6: patrols follow. Games saved before
          * they existed have 0xA5, and their time limit is worked out. */
-        end = end_mark(c, 0xAF);
+        end = end_mark(c, 0xB4);
+        if(end == 0xB3) { /* something is in the air */
+            arrows(c);
+            end = end_mark(c, 0xB3);
+        }
+        if(end == 0xB2) { /* the computers have just been told something */
+            notices(c);
+            end = end_mark(c, 0xB2);
+        }
+        if(end == 0xB1) { /* what the computers want to build */
+            ai_plans(c);
+            end = end_mark(c, 0xB1);
+        }
+        if(end == 0xB0) { /* something remembered under the fog */
+            ghosts(c);
+            end = end_mark(c, 0xB0);
+        } else if(c->mode == READ && w != NULL && !c->bad)
+            forget_ghosts(c);
+        if(end == 0xAF) { /* where the computers have built and fought */
+            ai_sites(c);
+            end = end_mark(c, 0xAF);
+        }
         if(end == 0xAE) { /* nothing follows: the mark says it all */
             if(c->mode == READ && w != NULL)
                 w->objectives_changed = 0;
@@ -2238,13 +2898,13 @@ static void body(codec_t *c) {
         if(end == 0xA8)
             end = c->bad ? 0 : TREE(c, CTX(S_END, 1), 8,
                                     c->mode != WRITE ? 0xA5 : any_victory(c) ? 0xA7 :
-                                    any_patrol(c) ? 0xA6 : 0xA5);
+                                    any_patrol(c) ? 0xA6 : last_mark(c));
         else if(c->mode == READ && w != NULL && !c->bad)
             hold_places(c);
         if(end == 0xA7) {
             victory(c);
             end = c->bad ? 0 : TREE(c, CTX(S_END, 1), 8,
-                                    c->mode == WRITE && any_patrol(c) ? 0xA6 : 0xA5);
+                                    c->mode == WRITE && any_patrol(c) ? 0xA6 : last_mark(c));
         } else if(c->mode == READ && w != NULL && !c->bad &&
                   w->victory.mode == PS2_LIVE_VICTORY_TIME) {
             w->victory.time_left -= (float)w->world_time_ms / 500.0f;
@@ -2253,6 +2913,10 @@ static void body(codec_t *c) {
         }
         if(end == 0xA6) {
             patrols(c);
+            end = c->bad ? 0 : TREE(c, CTX(S_END, 1), 8, last_mark(c));
+        }
+        if(end == 0xA4) {
+            waypoints(c);
             end = c->bad ? 0 : TREE(c, CTX(S_END, 1), 8, 0xA5);
         }
         if(!c->bad && end != 0xA5)
@@ -2267,7 +2931,8 @@ static void body(codec_t *c) {
 enum { HEADER = 8 + sizeof(ps2_live_save_info_t) + 12 };
 
 static void codec_close(codec_t *c) {
-    free(c->fast);
+    for(unsigned i = 0; i < CHANCE_PARTS; ++i)
+        free(c->chance[i]);
     free(c->seen);
     free(c->same);
     free(c->prev);
@@ -2294,7 +2959,17 @@ static int codec_open(codec_t *c, int mode, ps2_live_world_t *w,
     c->pending = 1;
     if(mode == HASH)
         return 0;
-    c->fast = malloc(probs * 2u * sizeof *c->fast);
+    if(mode == READ && w == NULL) { /* the largest piece, so the first */
+        void *part = calloc(1, offsetof(ps2_live_world_t, object_pool));
+        c->spare_world = part;
+    }
+    for(unsigned i = 0; i < CHANCE_PARTS; ++i) {
+        c->chance[i] = malloc(sizeof *c->chance[i] << CHANCE_BITS);
+        if(c->chance[i] == NULL)
+            return fail(c, "no memory for the saved game");
+        for(size_t k = 0; k < (size_t)1 << CHANCE_BITS; ++k)
+            c->chance[i][k][0] = c->chance[i][k][1] = 0x8000u;
+    }
     c->seen = calloc(probs, 1);
     c->same = calloc(SAME_SLOTS, 1);
     c->prev = calloc(PREV_SLOTS, sizeof *c->prev);
@@ -2306,18 +2981,14 @@ static int codec_open(codec_t *c, int mode, ps2_live_world_t *w,
         c->spare_behavior = calloc(1, sizeof *c->spare_behavior);
         c->spare_player = calloc(1, sizeof *c->spare_player);
         c->spare_ai = calloc(1, sizeof *c->spare_ai);
-        c->spare_world = calloc(1, sizeof *c->spare_world);
         if(c->spare_object == NULL || c->spare_action == NULL || c->spare_behavior == NULL ||
            c->spare_player == NULL || c->spare_ai == NULL || c->spare_world == NULL)
             return fail(c, "no memory to check the saved game");
     }
-    if(c->fast == NULL || c->seen == NULL || c->same == NULL || c->prev == NULL || c->habit == NULL ||
+    if(c->seen == NULL || c->same == NULL || c->prev == NULL || c->habit == NULL ||
        c->gone == NULL)
         return fail(c, "no memory for the saved game");
     c->saved = c->gone + ID_BYTES;
-    c->slow = c->fast + probs;
-    for(size_t i = 0; i < probs * 2u; ++i)
-        c->fast[i] = 0x8000u;
     return 0;
 }
 

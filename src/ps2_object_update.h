@@ -58,6 +58,10 @@ struct ps2_object_update_view {
     const ps2_object_production_cancel_view_t *production;
     int (*building_work_state)(ps2_object_t *self, int16_t *kind, int16_t *a2,
                                int16_t *a3, int32_t a4, int32_t a5);
+    /* Player +C2C/+C30: who else shows the player what each one sees. NULL: the
+     * memories (type 25) are not updated, as in games of older rules. */
+    int (*ghost_reach)(const ps2_object_player_t *player, uint32_t *mask,
+                       const uint32_t **reach);
 };
 
 /* Complete object update hierarchy (367CD0) and world+B0 object loop.
@@ -78,7 +82,9 @@ int ps2_func_35D7C0(ps2_action_state_t *action, ps2_object_t *owner,
 int ps2_func_270660(ps2_object_t *self, const ps2_object_update_view_t *view);
 int ps2_func_26D010(ps2_object_t *self, const ps2_object_update_view_t *view);
 int ps2_func_367CD0(ps2_object_t *self, const ps2_object_update_view_t *view);
-/* Native tick bridge: visit registered objects in ascending registry-slot
+/* The turn of the objects of a player: those of one of the player's lists. */
+int ps2_func_1EBFD0(ps2_object_list_t *list, const ps2_object_update_view_t *view);
+/* Native tick bridge, before PS2_RULES_WAYS: visit registered objects in ascending registry-slot
  * order and run their existing 367CD0 update bodies. This dispatches directly
  * and does not install or synthesize object vtables. Stops on the first
  * diagnosed missing original callback; returns 1 on success, -1 on error. */
@@ -101,6 +107,7 @@ int ps2_func_2660C0(ps2_object_t *self, const ps2_object_update_view_t *view);
 /* Type0x14 update: 2660C0's low byte, state3/4 dying transitions, sprite
  * advance (182890) and standing/secondary graphic alternation. */
 int ps2_func_151C80(ps2_object_t *self, const ps2_object_update_view_t *view);
+int ps2_func_1AA560(ps2_object_t *self, const ps2_object_update_view_t *view);
 /* Action-list vt+14: head vt+28 (low byte), following vt+2C, 139580 on 1.
  * An empty list returns 1 without calls. */
 int ps2_func_1392C0(ps2_object_action_list_t *self, const ps2_object_update_view_t *view);

@@ -29,8 +29,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m aoe2dc_builder
 ```
 
-Runtime dependencies are NumPy and imageio-ffmpeg; the latter supplies the
-movie conversion executable. Tk comes with the Python installation, not pip.
+The only runtime dependency is NumPy. Tk comes with the Python installation, not pip.
+
+FFmpeg converts the intro movies and is never part of the Builder, nor downloaded by it.
+[ffmpeg.py](aoe2dc_builder/ffmpeg.py) looks for one that has the codecs it needs in the `PATH`
+and the usual folders. With none, the Builder says how to install it and lets the person choose
+the program or go without the movies.
 
 ## CLI and tests
 
@@ -44,11 +48,12 @@ On macOS, from `builder/`:
 
 On Linux use the same commands; on Windows, replace `.venv/bin/python` with
 `.\.venv\Scripts\python.exe`.
-Use `--no-intros` to omit the movies or `--payload /path/to/payload` to select
-a different local payload directory. The default output is `disc.cdi` in
+Use `--no-intros` to omit the movies, `--ffmpeg PROGRAM` to choose the FFmpeg,
+or `--payload /path/to/payload` to select a different local payload directory. The default output is `disc.cdi` in
 the current directory.
 
-The tests use synthetic files and do not require a game image or payload.
+The tests use synthetic files and do not require a game image, a payload, FFmpeg or the
+Internet.
 `--verify-only` needs the user's supported disc but not the Dreamcast payload.
 
 Source builds extract and verify the PAL bootstrap and all five localized
@@ -84,7 +89,7 @@ On macOS, from `builder/`:
 On Linux, use the same commands; on Windows, use them with
 `.\.venv\Scripts\python.exe`.
 The spec requires the payload before freezing and bundles the UI helper
-modules, ffmpeg and the payload. Outputs stay local:
+modules and the payload, and stops if an FFmpeg would go inside. Outputs stay local:
 
 | Path | Contents |
 | --- | --- |

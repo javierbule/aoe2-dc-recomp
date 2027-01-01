@@ -2,11 +2,14 @@
 
 #include "ps2_ai.h"
 #include "ps2_ai_script.h"
+#include "ps2_ai_site.h"
 #include "ps2_live_world.h"
 #include "ps2_random.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { TOWN_CENTRE = 0x6D, SEARCH = 30, SN_FORWARD_BUILDERS = 0xE2 };
@@ -104,9 +107,8 @@ static int board(ps2_live_world_t *w, ps2_object_t *o, ps2_object_t *ship) { /* 
 
 /* ------------------------------------------------------------------------
  * 29E360: a beach around the target, joined to it by land and to the ship by
- * water, with nothing in the way two tiles around. The original also takes
- * away for the enemies it remembers near it (29E8C0, 29EA50), but it reads
- * those maps out of their bounds on three of the four sides: left out.
+ * water, with nothing in the way two tiles around. Since PS2_RULES_MINDS it
+ * takes away for the enemies it remembers and the fights near it, see dangers().
  * ------------------------------------------------------------------------ */
 
 static int is_water(int terrain) {
@@ -121,10 +123,61 @@ static int clamped(int value, int size) {
     return value < 0 ? 0 : value >= size ? size - 1 : value;
 }
 
+typedef struct {
+    int x0, y0, most;
+    uint8_t tile[2 * SEARCH + 1][2 * SEARCH + 1];
+} danger_map_t;
+
+static void danger_add(danger_map_t *m, int x0, int y0, int x1, int y1, int much) { /* 1C1C70 */
+    for(int y = y0 < m->y0 ? m->y0 : y0; y <= y1 && y <= m->y0 + 2 * SEARCH; ++y)
+        for(int x = x0 < m->x0 ? m->x0 : x0; x <= x1 && x <= m->x0 + 2 * SEARCH; ++x) {
+            uint8_t *at = &m->tile[y - m->y0][x - m->x0];
+            *at = (uint8_t)(*at + much > 254 ? 254 : *at + much);
+            if(*at > m->most)
+                m->most = *at;
+        }
+}
+
+static int danger_at(const danger_map_t *m, int x, int y) {
+    return m->most > 0 ? SEARCH * m->tile[y - m->y0][x - m->x0] / m->most : 0;
+}
+
+/* 29E8C0 and 29EA50, around the target: what its owner sees from there, five
+ * times more if it can shoot, and where the computer has fought against it.
+ * The original puts the corner of both maps on the target, and reads outside
+ * them for half of the places; here they are around it. NULL no memory. */
+static danger_map_t *dangers(const ps2_live_world_t *w, const ps2_ai_player_t *ai, int owner,
+                             int tx, int ty) {
+    danger_map_t *m = calloc(2, sizeof *m);
+    const ps2_ai_units_t *u = ai->units;
+    if(m == NULL)
+        return NULL;
+    m[0].x0 = m[1].x0 = tx - SEARCH;
+    m[0].y0 = m[1].y0 = ty - SEARCH;
+    for(int32_t i = 0; u != NULL && i < u->sighting_count; ++i) {
+        const ps2_object_t *o = u->sightings[i].player == owner
+                                    ? ps2_func_332E60(&w->registry, u->sightings[i].id) : NULL;
+        int x, y, r;
+        if(o == NULL || o->master == NULL)
+            continue;
+        x = ps2_func_123350(o->x);
+        y = ps2_func_123350(o->y);
+        r = ps2_func_123350(o->master->los);
+        danger_add(&m[0], x - r, y - r, x + r, y + r, o->master->attack_count > 0 ? 5 : 1);
+    }
+    for(int i = 0; ai->sites != NULL && i < PS2_AI_FIGHTS; ++i) {
+        const ps2_ai_fight_t *f = &ai->sites->fight[i];
+        if(f->used && f->against == owner)
+            danger_add(&m[1], f->x0, f->y0, f->x1, f->y1, 1);
+    }
+    return m;
+}
+
 static int landing_place(ps2_live_world_t *w, ps2_object_t *leader, ps2_object_t *ship,
                          const ps2_object_t *target, int tx, int ty, int out[2]) {
     const int width = w->map_copy.width, height = w->map_copy.height;
-    int gx = tx, gy = ty, near = -1, ground, sea, best = -1;
+    danger_map_t *danger = NULL;
+    int gx = tx, gy = ty, near = -1, ground, sea, best = INT_MIN;
     out[0] = tx;
     out[1] = ty;
     if(target == NULL)
@@ -142,6 +195,10 @@ static int landing_place(ps2_live_world_t *w, ps2_object_t *leader, ps2_object_t
        (sea = ps2_ai_units_zone_at(w, ship, ps2_func_123350(ship->x),
                                    ps2_func_123350(ship->y))) < 0)
         return -1;
+    if(w->session->rules >= PS2_RULES_MINDS &&
+       (danger = dangers(w, w->ai_players[leader->owner->number], target->owner->number, tx,
+                         ty)) == NULL)
+        return transport_error("no memory to choose where to land");
     for(int x = clamped(tx - SEARCH, width); x <= clamped(tx + SEARCH, width); ++x)
         for(int y = clamped(ty - SEARCH, height); y <= clamped(ty + SEARCH, height); ++y) {
             int clear = 1, score;
@@ -154,20 +211,25 @@ static int landing_place(ps2_live_world_t *w, ps2_object_t *leader, ps2_object_t
                     if(is_water(terrain_at(w, i, j)))
                         continue;
                     if((clear = ps2_func_1DD7E0(leader, &w->point_query_view, (float)i,
-                                                (float)j)) < 0)
+                                                (float)j)) < 0) {
+                        free(danger);
                         return -1;
+                    }
                 }
             if(!clear)
                 continue;
             score = ps2_func_123350(sqrtf((float)((tx - x) * (tx - x) + (ty - y) * (ty - y)))) +
                     ps2_func_1AAB30() % (SEARCH * 3);
+            if(danger != NULL)
+                score -= danger_at(&danger[0], x, y) + danger_at(&danger[1], x, y);
             if(score > best) {
                 best = score;
                 out[0] = x;
                 out[1] = y;
             }
         }
-    return best >= 0;
+    free(danger);
+    return best != INT_MIN;
 }
 
 /* ------------------------------------------------------------------------

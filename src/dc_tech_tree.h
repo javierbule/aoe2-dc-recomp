@@ -27,7 +27,8 @@ typedef struct {
     int scroll_x, scroll_y;                /* 0 or less */
     int pointer_x, pointer_y;
     dc_tree_window_t window;
-    int node;                              /* of the help window, or -1 */
+    int node;                              /* of the help or whose way is lit, or -1 */
+    int press_x, press_y;                  /* where the last window was asked for */
     int row;                               /* of the list of civilizations, or -1 */
     int closed, want_civ;                  /* the caller loads another civilization */
     uint32_t now_ms, still_ms;

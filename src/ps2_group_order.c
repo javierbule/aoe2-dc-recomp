@@ -305,7 +305,12 @@ int ps2_func_1B6710(ps2_group_buckets_t *self, const ps2_group_view_t *view, int
     self->sentinel.prev = bucket;
     ++self->count;
     bucket->kind = kind;
-    return bucket_add(bucket, view, id) < 0 ? -1 : 1;
+    if (bucket_add(bucket, view, id) < 0) {
+        if (bucket->count < 1)
+            bucket_remove(self, bucket);
+        return -1;
+    }
+    return 1;
 }
 
 static void buckets_drop_empty(ps2_group_buckets_t *self) { /* 1B6920 */
@@ -334,7 +339,10 @@ int ps2_func_1B86F0(ps2_group_t *self, const ps2_group_view_t *view, int32_t id,
     self->ids[self->count] = id;
     member_reset(&self->members[self->count]);
     ++self->count;
-    TRY(ps2_func_1B6710(&self->buckets, view, id, target));
+    if (ps2_func_1B6710(&self->buckets, view, id, target) < 0) {
+        (void)ps2_group_leave(view, o); /* DC: not a member without its kind */
+        return -1;
+    }
     width = ps2_func_1B0D50(o) * 2.0f;
     if (self->spacing < width)
         self->spacing = width;
@@ -1071,9 +1079,7 @@ int ps2_func_1BB540(ps2_group_t *self, const ps2_group_view_t *view, float x, fl
     return 1;
 }
 
-int ps2_func_1BB940(ps2_group_t *self, const ps2_group_view_t *view, float x, float y) {
-    clear_target(self);
-    TRY(regroup_rams(self, view, -1));
+int ps2_group_add_waypoint(ps2_group_t *self, const float point[3]) {
     if (self->waypoint_count >= self->waypoint_capacity) { /* 1C0720 */
         const int capacity = self->waypoint_capacity == 0 ? 10 : self->waypoint_capacity * 2;
         float (*points)[3];
@@ -1085,11 +1091,14 @@ int ps2_func_1BB940(ps2_group_t *self, const ps2_group_view_t *view, float x, fl
         self->waypoints = points;
         self->waypoint_capacity = (int16_t)capacity;
     }
-    self->waypoints[self->waypoint_count][0] = x;
-    self->waypoints[self->waypoint_count][1] = self->height;
-    self->waypoints[self->waypoint_count][2] = y;
-    ++self->waypoint_count;
+    memcpy(self->waypoints[self->waypoint_count++], point, 3 * sizeof *point);
     return 1;
+}
+
+int ps2_func_1BB940(ps2_group_t *self, const ps2_group_view_t *view, float x, float y) {
+    clear_target(self);
+    TRY(regroup_rams(self, view, -1));
+    return ps2_group_add_waypoint(self, (const float[3]){x, self->height, y});
 }
 
 int ps2_func_1BBA70(ps2_group_t *self, const ps2_group_view_t *view) {

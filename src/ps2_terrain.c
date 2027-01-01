@@ -277,7 +277,8 @@ int ps2_func_2D7F90(const ps2_terrain_update_view_t *view,
     int32_t x0, y0, x1, y1;
     int result = ps2_func_1C7860(view, self, owner, x, y, blocking_id, fog,
                                   check_slope, unused, terrain_size, ignore_height,
-                                  check_objects, ignore, collision_filter, height_object);
+                                  view->open_docks ? 0 : check_objects, /* 2D8000 */
+                                  ignore, collision_filter, height_object);
     if(result < 0 || check_objects == 0)
         return result;
     master = self->master;
@@ -328,7 +329,9 @@ int ps2_func_2D7F90(const ps2_terrain_update_view_t *view,
                     return terrain_error("invalid original type70 tile object");
                 if(object->state >= 7 || other->f40 == 1)
                     continue;
-                if(other->type == 80 && other->id != 51 && other->id != 54) {
+                if(other->type == 80 && (view->open_docks ?
+                       other->unit_class != 51 && other->unit_class != 54 :
+                       other->id != 51 && other->id != 54)) {
                     flag = ps2_func_26AD20(object, 0x800);
                     if(flag < 0)
                         return -1;
@@ -573,6 +576,49 @@ int ps2_func_1CF9B0(const ps2_terrain_update_view_t *self,
     return ps2_func_1C9E00(map, left, top, right, bottom, 0);
 }
 
+static void note_ground(ps2_hidden_ground_t *h, size_t tile, uint8_t before, uint8_t now) {
+    unsigned i = 0;
+    while(i < h->count && h->items[i].tile != tile)
+        ++i;
+    if(i == sizeof h->items / sizeof h->items[0] || tile > UINT16_MAX)
+        return;
+    if(i == h->count) {
+        ++h->count;
+        h->items[i].tile = (uint16_t)tile;
+        h->items[i].before = before; /* else it has not seen the last one either */
+    }
+    h->items[i].now = now;
+}
+
+void ps2_ground_hide(const ps2_object_registry_t *world, int everything_seen) {
+    ps2_hidden_ground_t *h = world->hidden_ground;
+    const ps2_object_player_t *me;
+    unsigned kept = 0;
+    if(h == NULL || h->drawn || h->count == 0)
+        return;
+    me = world->players[world->current_player];
+    for(unsigned i = 0; i < h->count; ++i) {
+        const unsigned at = h->items[i].tile;
+        ps2_scn_tile_t *tile = &world->map->tiles[at];
+        if(everything_seen || (world->visibility_tiles[at] & me->fog_visible_mask) != 0 ||
+           tile->terrain != h->items[i].now) /* seen, or something else has changed it */
+            continue;
+        tile->terrain = h->items[i].before;
+        h->items[kept++] = h->items[i];
+    }
+    h->count = (uint16_t)kept;
+    h->drawn = 1;
+}
+
+void ps2_ground_show(const ps2_object_registry_t *world) {
+    ps2_hidden_ground_t *h = world->hidden_ground;
+    if(h == NULL || !h->drawn)
+        return;
+    for(unsigned i = 0; i < h->count; ++i)
+        world->map->tiles[h->items[i].tile].terrain = h->items[i].now;
+    h->drawn = 0;
+}
+
 int ps2_func_270BA0(ps2_object_t *self,
                     const ps2_building_terrain_view_t *view, int32_t terrain) {
     const ps2_terrain_update_view_t *updates;
@@ -613,6 +659,10 @@ int ps2_func_270BA0(ps2_object_t *self,
                (row == y0 + 2 || row == y0 + 3))
                 continue;
             tile->terrain = kind;
+            if(self->owner->registry->hidden_ground != NULL &&
+               self->owner->registry->hidden_ground->noting)
+                note_ground(self->owner->registry->hidden_ground, (size_t)(tile - map->tiles),
+                            previous, kind);
             ++ps2_navigation_source_version;
             tile->f18[3] = 1; /* DC: saved games store this tile */
             changed = 1;
@@ -653,7 +703,10 @@ int ps2_func_270A20(ps2_object_t *self,
        (size_t)world->current_player >= world->player_count ||
        world->players[world->current_player] == NULL)
         return terrain_error("missing original building terrain current player");
-    current = world->players[world->current_player];
+    /* The ground under a building changes for the player at the screen, when it
+     * sees it. With one at each of two screens it would not be the same ground:
+     * then it changes at once, as for its owner. */
+    current = world->several_screens ? self->owner : world->players[world->current_player];
     if(kind == 8 && current != self->owner)
         terrain = 27;
     kind = (uint8_t)terrain;
@@ -668,6 +721,17 @@ int ps2_func_270A20(ps2_object_t *self,
                (view->map_f8ECD == 0 && view->map_f8ECE == 0 && visible == 128))
                 visible = 15;
         }
+    }
+    if(world->hidden_ground != NULL && world->several_screens) {
+        const ps2_object_player_t *me = world->players[world->current_player];
+        int result, seen = me == self->owner || kind == 1 || kind == 28 || kind == 14 ? 15 :
+            ps2_func_1378C0(me->visibility, ps2_func_123350(self->x), ps2_func_123350(self->y));
+        if(seen < 0)
+            return -1;
+        world->hidden_ground->noting = seen != 15; /* only what is drawn depends on it */
+        result = ps2_func_270BA0(self, view, terrain);
+        world->hidden_ground->noting = 0;
+        return result;
     }
     if(visible == 15)
         return ps2_func_270BA0(self, view, terrain);

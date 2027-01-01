@@ -216,34 +216,62 @@ ps2_path_cache_owned_t *ps2_path_cache_create(
  * differs from what the cells were built from. Only the cells off a map whose
  * sides are not multiples of 8 would tell: the original adds bit 20 to them
  * again on every rebuild, but no search or marking reaches them. */
+/* Goes up with every change up to two tiles beyond the rectangle; 0 when it
+ * is too large to ask. */
+static uint32_t path_cache_version(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    const int32_t left = (x0 < 2 ? 0 : x0 - 2) >> 4, right = (x1 + 2) >> 4;
+    const int32_t top = (y0 < 2 ? 0 : y0 - 2) >> 4, bottom = (y1 + 2) >> 4;
+    if(right > left + 1 || bottom > top + 1)
+        return 0;
+    /* No counter goes down: the sum is the same when none of them moved. */
+    uint32_t version = ps2_navigation_source_version + ps2_navigation_part_version[top][left];
+    if(right != left)
+        version += ps2_navigation_part_version[top][right];
+    if(bottom != top) {
+        version += ps2_navigation_part_version[bottom][left];
+        if(right != left)
+            version += ps2_navigation_part_version[bottom][right];
+    }
+    return version;
+}
+
 static int path_cache_current(ps2_path_cache_owned_t *cache, int32_t x0, int32_t y0,
                               int32_t x1, int32_t y1) {
     int32_t width = cache->map->width, height = cache->map->height;
-    uint32_t rectangle, slot;
+    uint32_t rectangle, slot, version;
     int current = 1;
     if(x0 > x1 || y0 > y1 || x0 < 0 || y0 < 0 || x1 >= width || y1 >= height)
         return 0;
     rectangle = (uint32_t)x0 | (uint32_t)y0 << 8 | (uint32_t)x1 << 16 | (uint32_t)y1 << 24;
     slot = rectangle * UINT32_C(2654435761) >> 22;
-    if(cache->known[slot].rectangle == rectangle &&
-       cache->known[slot].version == ps2_navigation_source_version)
+    version = path_cache_version(x0, y0, x1, y1);
+    if(version != 0 && cache->known[slot].rectangle == rectangle &&
+       cache->known[slot].version == version)
         return 1;
-    for(int32_t y = y0 < 2 ? 0 : y0 - 2; y <= y1 + 2 && y < height; ++y)
-        for(int32_t x = x0 < 2 ? 0 : x0 - 2; x <= x1 + 2 && x < width; ++x) {
-            size_t tile = (size_t)y * (size_t)width + (size_t)x;
-            uint8_t source = path_cache_source(cache, tile);
-            if(source != 0xFF && cache->built[tile] == source)
+    const int32_t first = x0 < 2 ? 0 : x0 - 2;
+    const int32_t count = (x1 + 2 < width ? x1 + 2 : width - 1) - first + 1;
+    for(int32_t y = y0 < 2 ? 0 : y0 - 2; y <= y1 + 2 && y < height; ++y) {
+        const size_t row = (size_t)y * (size_t)width + (size_t)first;
+        const ps2_scn_tile_t *tile = &cache->map->tiles[row];
+        const uint32_t *word = &cache->obstructions->tiles[row];
+        uint8_t *built = &cache->built[row];
+        for(int32_t x = 0; x < count; ++x) {
+            const uint8_t terrain = tile[x].terrain;
+            if(terrain < 0x7F && built[x] == (uint8_t)(terrain | ((word[x] >> 7) & 0x80)))
                 continue;
             /* The rebuild below reaches only some of the cells around it. */
-            cache->built[tile] = 0xFF;
+            built[x] = 0xFF;
             current = 0;
         }
+    }
     if(current) {
         cache->known[slot].rectangle = rectangle;
-        cache->known[slot].version = ps2_navigation_source_version;
+        cache->known[slot].version = version;
         return 1;
     }
-    ++ps2_navigation_source_version;
+    for(int32_t y = (y0 < 2 ? 0 : y0 - 2) >> 4; y <= (y1 + 2) >> 4; ++y)
+        for(int32_t x = first >> 4; x <= (x1 + 2) >> 4; ++x)
+            ++ps2_navigation_part_version[y][x];
     /* The caller now rebuilds every cell that depends on the changed tiles. */
     for(int32_t y = y0; y <= y1; ++y)
         for(int32_t x = x0; x <= x1; ++x) {
@@ -1377,6 +1405,8 @@ static int path_index(const void *base, size_t count, size_t stride, const void 
     return (int)((address - begin) / stride);
 }
 
+/* A full pool is an answer: in long games 1DF530 asks for more than the 960
+ * chains and the unit stays. No message, each is 7 ms of serial port. */
 int32_t ps2_func_1FC8C0(uint8_t *used, int32_t bytes, int32_t count) {
     int32_t byte = 0, start, capacity;
     if(used == NULL || bytes <= 0 || bytes > INT32_MAX / 8) {
@@ -1386,7 +1416,6 @@ int32_t ps2_func_1FC8C0(uint8_t *used, int32_t bytes, int32_t count) {
     while(byte < bytes && used[byte] == 255)
         ++byte;
     if(byte == bytes) {
-        path_error("func_1FC8C0 bitmap full");
         return -2;
     }
     start = byte * 8;
@@ -1400,7 +1429,6 @@ int32_t ps2_func_1FC8C0(uint8_t *used, int32_t bytes, int32_t count) {
     for(;;) {
         int32_t last_occupied = -1;
         if(count > capacity - start) {
-            path_error("func_1FC8C0 remaining span too short");
             return -2;
         }
         for(int32_t i = 0; i < count; ++i) {
@@ -1419,7 +1447,7 @@ int32_t ps2_func_1FC8C0(uint8_t *used, int32_t bytes, int32_t count) {
         while(start < capacity && (used[start / 8] & (1u << (start % 8))) != 0)
             ++start;
         if(start == capacity)
-            return path_error("func_1FC8C0 span scan exhausted");
+            return -1;
     }
 }
 
@@ -1481,6 +1509,20 @@ int ps2_func_2010C0(ps2_path_route_heap_view_t *self, int32_t index) {
     uint8_t x = destination->x, y = destination->y;
     int32_t cost = destination->cost;
     int32_t cursor = index;
+    /* The slots above this one are below it in the table: backed as well. */
+    if(self->records[0].cost < cost) {
+        ps2_path_route_heap_record_t *const records = self->records;
+        for(int32_t above = cursor >> 1; !(records[above].cost < cost); above >>= 1) {
+            records[cursor] = records[above];
+            cursor = above;
+        }
+        if(cursor != index) {
+            records[cursor].x = x;
+            records[cursor].y = y;
+            records[cursor].cost = cost;
+        }
+        return 1;
+    }
     for(;;) {
         int32_t parent_index = cursor / 2;
         if(path_route_heap_slot(self, parent_index, &parent) < 0)
@@ -2306,8 +2348,14 @@ int ps2_func_1E3F90(ps2_path_polygon_view_t *polygon, ps2_path_polygon_shared_vi
     for(unsigned i = 0; i < 4; ++i)
         polygon->bounds[3 - i] = 0.0f;
     shared->instances = path_wrap(shared->instances, 1);
-    if(polygon->points == NULL || polygon->edge_ids == NULL || polygon->records == NULL)
+    if(polygon->points == NULL || polygon->edge_ids == NULL || polygon->records == NULL) {
+        free(polygon->points);
+        free(polygon->edge_ids);
+        free(polygon->records);
+        memset(polygon, 0, sizeof(*polygon));
+        shared->instances = path_wrap(shared->instances, -1);
         return path_error("original polygon constructor payload allocation failed");
+    }
     return 1;
 }
 
@@ -2372,12 +2420,12 @@ int ps2_func_1E46E0(ps2_path_polygon_view_t *polygon,
         }
     }
     if(polygon->record_count >= polygon->record_capacity) {
-        polygon->record_capacity = path_wrap(polygon->record_capacity, 200);
-        if(polygon->record_capacity <= 0 || polygon->record_count < 0 ||
-           polygon->record_count >= polygon->record_capacity ||
-           (size_t)polygon->record_capacity > SIZE_MAX / sizeof(*records))
+        const int32_t capacity = path_wrap(polygon->record_capacity, 200);
+        if(capacity <= 0 || polygon->record_count < 0 ||
+           polygon->record_count >= capacity ||
+           (size_t)capacity > SIZE_MAX / sizeof(*records))
             return path_error("original polygon record growth outside allocation capacity");
-        records = malloc((size_t)polygon->record_capacity * sizeof(*records));
+        records = malloc((size_t)capacity * sizeof(*records));
         if(records == NULL)
             return path_error("original polygon record growth allocation failed");
         if(polygon->records != NULL) {
@@ -2396,7 +2444,8 @@ int ps2_func_1E46E0(ps2_path_polygon_view_t *polygon,
             return path_error("missing original polygon record copy backing");
         }
         polygon->records = records;
-        polygon->record_slots = (size_t)polygon->record_capacity;
+        polygon->record_capacity = capacity;
+        polygon->record_slots = (size_t)capacity;
         polygon->records_owned = 1;
     }
     if(polygon->records == NULL || polygon->record_count < 0 ||
@@ -2450,7 +2499,7 @@ int ps2_func_1E4820(ps2_path_polygon_view_t *polygon, const float (*points)[2],
             shared->owned = 0;
         }
         shared->scratch = malloc((size_t)capacity * sizeof(*shared->scratch));
-        shared->capacity = capacity;
+        shared->capacity = shared->scratch == NULL ? 0 : capacity;
         shared->scratch_count = shared->scratch == NULL ? 0 : (size_t)capacity;
         shared->owned = shared->scratch != NULL;
         if(shared->scratch == NULL)
@@ -2505,8 +2554,10 @@ int ps2_func_1E4820(ps2_path_polygon_view_t *polygon, const float (*points)[2],
         polygon->edge_count = polygon->edge_ids == NULL ? 0 : (size_t)capacity;
         polygon->edges_owned = polygon->edge_ids != NULL;
         polygon->capacity = capacity;
-        if(polygon->points == NULL || polygon->edge_ids == NULL)
+        if(polygon->points == NULL || polygon->edge_ids == NULL) {
+            polygon->capacity = polygon->count = 0; /* DC: the next one makes them */
             return path_error("original polygon merge payload allocation failed");
+        }
     }
     start[0] = shared->scratch[0][0];
     start[1] = shared->scratch[0][1];
@@ -2647,8 +2698,10 @@ int ps2_func_1E8200(ps2_path_polygon_bank_view_t *self, int32_t *index,
         if(path_polygon_bank_slot(self, *index, &slot) < 0)
             return -1;
         *slot = polygon;
-        if(ps2_func_1E3F90(*slot, self->shared) < 0)
+        if(ps2_func_1E3F90(*slot, self->shared) < 0) {
+            *slot = NULL;
             return -1;
+        }
     }
     self->count = path_wrap(self->count, 1);
     if(path_polygon_bank_slot(self, *index, &slot) < 0)
@@ -3190,6 +3243,234 @@ static inline int path_tile_search_beside(const ps2_path_tile_search_view_t *sel
     return path_tile_search_obstruction(self, ready, x, y, word);
 }
 
+/* What a search without an end reads from the map, one byte for each tile. */
+enum { TILE_MEMO_ENTRIES = 24, TILE_MEMO_POINTS = 64, TILE_MEMO_BYTES = 48 * 1024 };
+enum { TILE_MEMO_CLOSED = 1, TILE_MEMO_OBSTACLE = 2, TILE_MEMO_GATE = 4,
+       TILE_MEMO_OCCUPIED = 8, TILE_MEMO_READ = 0xFE, TILE_MEMO_UNREAD = 0xFF };
+
+/* All that the search takes from outside the map, compared as a whole. */
+typedef struct {
+    int32_t object, start_x, start_y, goal_x, goal_y, target_x, target_y;
+    int32_t min_x, min_y, max_x, max_y, has_target, budget, limit, alternate;
+    int32_t allow_count, output;
+    uint32_t terrain_mask, obstacle_mask;
+    float margin, object_distance;
+} path_tile_memo_key_t;
+
+typedef struct {
+    path_tile_memo_key_t key;
+    int32_t *allow_ids;
+    uint8_t *cells;              /* NULL: seen once, or not worth keeping */
+    size_t size;
+    int32_t x, y, width, height; /* the part of the map in cells */
+    int32_t best, expanded;
+    uint32_t used, count;
+    uint8_t seen, wait, failed;
+    uint8_t points[TILE_MEMO_POINTS][2];
+} path_tile_memo_entry_t;
+
+struct ps2_path_tile_memo {
+    path_tile_memo_entry_t entries[TILE_MEMO_ENTRIES];
+    size_t bytes;
+    uint32_t clock, answers;
+};
+
+struct ps2_path_tile_memo *ps2_path_tile_memo_create(void) {
+    return ps2_memory_calloc(1, sizeof(struct ps2_path_tile_memo));
+}
+
+uint32_t ps2_path_tile_memo_answers(const struct ps2_path_tile_memo *memo) {
+    return memo != NULL ? memo->answers : 0;
+}
+
+static void path_tile_memo_forget(struct ps2_path_tile_memo *memo,
+                                  path_tile_memo_entry_t *entry) {
+    free(entry->cells);
+    entry->cells = NULL;
+    memo->bytes -= entry->size;
+    entry->size = 0;
+}
+
+void ps2_path_tile_memo_release(struct ps2_path_tile_memo *memo) {
+    if(memo == NULL)
+        return;
+    for(int i = 0; i < TILE_MEMO_ENTRIES; ++i) {
+        path_tile_memo_forget(memo, &memo->entries[i]);
+        free(memo->entries[i].allow_ids);
+    }
+    free(memo);
+}
+
+/* The entry of this search, or the oldest one made ready for it. */
+static path_tile_memo_entry_t *path_tile_memo_entry(struct ps2_path_tile_memo *memo,
+                                                    const path_tile_memo_key_t *key,
+                                                    const int32_t *allow_ids) {
+    const size_t size = (size_t)key->allow_count * sizeof(*allow_ids);
+    path_tile_memo_entry_t *oldest = &memo->entries[0];
+    ++memo->clock;
+    for(int i = 0; i < TILE_MEMO_ENTRIES; ++i) {
+        path_tile_memo_entry_t *entry = &memo->entries[i];
+        if(entry->allow_ids != NULL && memcmp(&entry->key, key, sizeof(*key)) == 0 &&
+           memcmp(entry->allow_ids, allow_ids, size) == 0) {
+            entry->used = memo->clock;
+            return entry;
+        }
+        if(entry->used < oldest->used)
+            oldest = entry;
+    }
+    path_tile_memo_forget(memo, oldest);
+    free(oldest->allow_ids);
+    memset(oldest, 0, sizeof(*oldest));
+    oldest->allow_ids = malloc(size);
+    if(oldest->allow_ids == NULL)
+        return NULL;
+    memcpy(oldest->allow_ids, allow_ids, size);
+    oldest->key = *key;
+    oldest->used = memo->clock;
+    return oldest;
+}
+
+/* The answers that 1FF060 gets about one tile, for any of its neighbours. */
+static int path_tile_memo_read(const ps2_path_tile_search_view_t *self,
+                               const ps2_object_t *object, const path_tile_memo_key_t *key,
+                               const int32_t *allow_ids, int32_t x, int32_t y) {
+    const size_t tile = (size_t)y * (size_t)self->width + (size_t)x;
+    const uint32_t word = self->obstructions->tiles[tile];
+    int cell = 0;
+    if((word & key->terrain_mask) != 0)
+        return TILE_MEMO_CLOSED;
+    if((word & key->obstacle_mask) != 0) {
+        cell = TILE_MEMO_OBSTACLE;
+        if(((word & 0x3F00) >> 8) == 5) {
+            int allowed = path_tile_search_wall(self, object, x, y, word);
+            if(allowed < 0)
+                return -1;
+            if(allowed)
+                cell |= TILE_MEMO_GATE;
+        }
+    }
+    if(cell == TILE_MEMO_OBSTACLE &&
+       !(key->has_target && ((x == key->target_x && y == key->target_y) ||
+                             (x >= key->min_x && x <= key->max_x &&
+                              y >= key->min_y && y <= key->max_y))))
+        return cell;
+    if(self->map_objects->map->tiles[tile].f0D != 0) {
+        int occupied = ps2_func_200A30(self->map_objects, x, y, allow_ids,
+                                       key->allow_count, 255);
+        if(occupied < 0)
+            return -1;
+        if(occupied == 1)
+            cell |= TILE_MEMO_OCCUPIED;
+    }
+    return cell;
+}
+
+static int path_tile_memo_valid(const ps2_path_tile_search_view_t *self,
+                                const ps2_object_t *object,
+                                const path_tile_memo_entry_t *entry) {
+    const uint8_t *cell = entry->cells;
+    for(int32_t y = entry->y; y < entry->y + entry->height; ++y)
+        for(int32_t x = entry->x; x < entry->x + entry->width; ++x, ++cell)
+            if(*cell != TILE_MEMO_UNREAD &&
+               path_tile_memo_read(self, object, &entry->key, entry->allow_ids, x, y) != *cell)
+                return 0;
+    return 1;
+}
+
+/* Keeps a search that has just ended without a way. It read the tiles it went
+ * into and those beside them, and no others. box: the ones it went into. */
+static void path_tile_memo_keep(const ps2_path_tile_search_view_t *self,
+                                const ps2_object_t *object, path_tile_memo_entry_t *entry,
+                                const int32_t box[4], int32_t best) {
+    static const int8_t delta[8][2] = {
+        {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}, {1, 0}
+    };
+    struct ps2_path_tile_memo *memo = self->memo;
+    const int32_t x0 = box[0] > 0 ? box[0] - 1 : 0, y0 = box[1] > 0 ? box[1] - 1 : 0;
+    const int32_t x1 = box[2] < self->width - 1 ? box[2] + 1 : self->width - 1;
+    const int32_t y1 = box[3] < self->height - 1 ? box[3] + 1 : self->height - 1;
+    const size_t size = (size_t)(x1 - x0 + 1) * (size_t)(y1 - y0 + 1);
+    int32_t x = self->heap.records[1].x, y = self->heap.records[1].y;
+    uint8_t previous = 255;
+    path_tile_memo_forget(memo, entry);
+    entry->count = 0;
+    for(;;) { /* 200B50: a point at every turn */
+        const uint8_t stored = self->directions[(size_t)x * 255 + (size_t)y];
+        const uint8_t direction = (stored & 0xF8) == self->generation ? stored & 7 : 255;
+        const int last = x == entry->key.start_x && y == entry->key.start_y;
+        if(last || direction != previous) {
+            if(entry->count == TILE_MEMO_POINTS)
+                return;
+            entry->points[entry->count][0] = (uint8_t)x;
+            entry->points[entry->count++][1] = (uint8_t)y;
+        }
+        if(last)
+            break;
+        if(direction == 255)
+            return;
+        previous = direction;
+        x += delta[direction][0];
+        y += delta[direction][1];
+    }
+    if(memo->bytes + size > TILE_MEMO_BYTES || (entry->cells = malloc(size)) == NULL)
+        return;
+    entry->size = size;
+    memo->bytes += size;
+    entry->x = x0;
+    entry->y = y0;
+    entry->width = x1 - x0 + 1;
+    entry->height = y1 - y0 + 1;
+    entry->best = best;
+    entry->expanded = self->expanded;
+    memset(entry->cells, TILE_MEMO_UNREAD, size);
+    for(x = box[0]; x <= box[2]; ++x)
+        for(y = box[1]; y <= box[3]; ++y) {
+            if((self->directions[(size_t)x * 255 + (size_t)y] & 0xF8) != self->generation &&
+               (x != entry->key.start_x || y != entry->key.start_y))
+                continue;
+            for(int32_t yy = y > 0 ? y - 1 : 0; yy <= y + 1 && yy <= y1; ++yy)
+                for(int32_t xx = x > 0 ? x - 1 : 0; xx <= x + 1 && xx <= x1; ++xx)
+                    entry->cells[(yy - y0) * entry->width + (xx - x0)] = TILE_MEMO_READ;
+        }
+    uint8_t *cell = entry->cells;
+    for(y = y0; y <= y1; ++y)
+        for(x = x0; x <= x1; ++x, ++cell) {
+            if(*cell != TILE_MEMO_READ)
+                continue;
+            int value = path_tile_memo_read(self, object, &entry->key, entry->allow_ids, x, y);
+            if(value < 0) {
+                path_tile_memo_forget(memo, entry);
+                return;
+            }
+            *cell = (uint8_t)value;
+        }
+}
+
+/* The end of 1FF060 with the route of 200B50, from the memo. */
+static int path_tile_memo_answer(ps2_path_tile_search_view_t *self,
+                                 const ps2_object_t *object,
+                                 const path_tile_memo_entry_t *entry,
+                                 float *cost, ps2_path_node_t *output) {
+    ++self->memo->answers;
+    self->expanded = entry->expanded;
+    if(output != NULL) {
+        output->f20 = 0;
+        output->f14 = self->world->timestamp;
+        for(uint32_t i = 0; i < entry->count; ++i) {
+            float point[3] = {(float)entry->points[i][0] + 0.5f, object->z,
+                              (float)entry->points[i][1] + 0.5f};
+            int result = ps2_func_1FD540(output, point);
+            if(result == 0)
+                output->f20 = 0;
+            if(result <= 0)
+                return result;
+        }
+    }
+    if(cost != NULL)
+        *cost = (float)entry->best;
+    return 0;
+}
+
 int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
                     int32_t start_x, int32_t start_y, int32_t goal_x, int32_t goal_y,
                     const struct ps2_object *object, int32_t target_id,
@@ -3372,25 +3653,73 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
     int32_t iterations = 0;
     const int ready = path_tile_search_ready(self) &&
                       goal_x < 200 && goal_y < 200;
+    /* The same eight steps, as distances in the tables, for a tile whose
+     * neighbours are all inside the map. */
+    const int32_t width = self->width;
+    const int32_t near_tile[8] = {-width - 1, -width, -width + 1, 1,
+                                  width + 1, width, width - 1, -1};
+    const ps2_scn_tile_t *const tiles = ready ? self->map_objects->map->tiles : NULL;
+    const uint32_t *const words = ready ? self->obstructions->tiles : NULL;
+    const uint32_t closed_mask = terrain_mask | obstacle_mask;
+    /* Neither of them moves during the search. */
+    float object_distance = 0.0f;
+    if(target != NULL && ps2_func_2690D0(object, target, &object_distance) < 0)
+        return -1;
+    path_tile_memo_entry_t *entry = NULL;
+    if(self->memo != NULL && ready && unit_class == -1 &&
+       start_x < width && start_y < self->height &&
+       self->collected_ids != NULL && self->collected_slots >= 131 &&
+       self->collected_ids[128] == -1 && self->collected_ids[129] == -1 &&
+       self->collected_ids[130] == -1) {
+        const path_tile_memo_key_t key = {
+            .object = object->id, .start_x = start_x, .start_y = start_y,
+            .goal_x = goal_x, .goal_y = goal_y, .target_x = target_x, .target_y = target_y,
+            .min_x = min_x, .min_y = min_y, .max_x = max_x, .max_y = max_y,
+            .has_target = target != NULL, .budget = self->budget, .limit = limit,
+            .alternate = alternate_proximity, .allow_count = allow_count,
+            .output = output != NULL, .terrain_mask = terrain_mask,
+            .obstacle_mask = obstacle_mask, .margin = margin,
+            .object_distance = object_distance
+        };
+        entry = path_tile_memo_entry(self->memo, &key, allow_ids);
+        if(entry != NULL && entry->cells != NULL) {
+            if(path_tile_memo_valid(self, object, entry)) {
+                entry->failed = 0;
+                return path_tile_memo_answer(self, object, entry, cost, output);
+            }
+            /* The map changes there: longer each time before keeping it again. */
+            path_tile_memo_forget(self->memo, entry);
+            if(entry->failed < 4)
+                ++entry->failed;
+            entry->wait = (uint8_t)((1 << entry->failed) - 2);
+        }
+    }
+    int32_t box[4] = {start_x, start_y, start_x, start_y};
+    const int32_t height = self->height;
+    const int32_t *const diagonal_costs = self->diagonal_costs;
+    const int32_t straight_step = ready ? diagonal_costs[0] + 16 : 0;
+    const int32_t diagonal_step = ready ? diagonal_costs[1] : 0;
+    uint8_t *const directions = self->directions;
+    int32_t *const scores = self->scores;
+    const uint8_t generation = self->generation;
     while(self->heap.count > 0) {
         if((self->budget != -1 && limit < iterations) || iterations >= 20001)
             break;
         if(path_route_heap_slot(&self->heap, 1, &current) < 0)
             return -1;
         int32_t current_x = current->x, current_y = current->y, heuristic;
-        if(ps2_func_2009A0(current_x, current_y, goal_x, goal_y, self->diagonal_costs,
-                            self->diagonal_slots, &heuristic) < 0)
+        if(ready)
+            heuristic = path_tile_search_estimate(self->diagonal_costs, current_x, current_y,
+                                                  goal_x, goal_y);
+        else if(ps2_func_2009A0(current_x, current_y, goal_x, goal_y, self->diagonal_costs,
+                                 self->diagonal_slots, &heuristic) < 0)
             return -1;
-        float proximity = ps2_func_2008E0(current_x, current_y, goal_x, goal_y);
-        int arrived;
-        if(target == NULL) {
-            arrived = alternate_proximity ? proximity - margin < 1.0e-7f : proximity < 1.0f;
-        } else {
-            float object_distance;
-            if(ps2_func_2690D0(object, target, &object_distance) < 0)
-                return -1;
-            arrived = object_distance - margin < 1.0e-7f || proximity < 1.0f;
-        }
+        /* Whole coordinates are less than 1 apart (2008E0) only when equal. */
+        int arrived = current_x == goal_x && current_y == goal_y;
+        if(target != NULL)
+            arrived |= object_distance - margin < 1.0e-7f;
+        else if(alternate_proximity)
+            arrived = ps2_func_2008E0(current_x, current_y, goal_x, goal_y) - margin < 1.0e-7f;
         if(arrived || (current_x >= min_x && current_x <= max_x &&
                        current_y >= min_y && current_y <= max_y)) {
             int result = path_tile_search_finish(self, object, start_x, start_y,
@@ -3426,20 +3755,22 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
            path_tile_search_score(self, current_x, current_y, &score) < 0)
             return -1;
         const int32_t current_score = *score, current_h = heuristic;
+        const int inside = ready && current_x > 0 && current_y > 0 &&
+                           current_x < width - 1 && current_y < self->height - 1;
+        const int32_t current_tile = current_y * width + current_x;
+        const uint32_t left_out = excluded[previous < 8 ? previous : 8];
         for(unsigned direction = 0; direction < 8; ++direction) {
             x += step[direction][0];
             y += step[direction][1];
-            if((excluded[previous < 8 ? previous : 8] & (1u << direction)) != 0)
+            if((left_out >> direction & 1u) != 0)
                 continue;
-            if(x < 0 || y < 0 || x >= self->width || y >= self->height ||
+            if(x < 0 || y < 0 || x >= width || y >= height ||
                (x == start_x && y == start_y))
                 continue;
             int32_t movement, candidate_h, candidate_score;
             if(ready) {
-                movement = path_tile_search_estimate(self->diagonal_costs,
-                                                     current_x, current_y, x, y);
-                candidate_h = path_tile_search_estimate(self->diagonal_costs,
-                                                        x, y, goal_x, goal_y);
+                movement = (direction & 1) != 0 ? straight_step : diagonal_step;
+                candidate_h = path_tile_search_estimate(diagonal_costs, x, y, goal_x, goal_y);
             } else if(ps2_func_2009A0(current_x, current_y, x, y, self->diagonal_costs,
                                       self->diagonal_slots, &movement) < 0 ||
                       ps2_func_200910(x, y, goal_x, goal_y, self->diagonal_costs,
@@ -3449,15 +3780,33 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
             candidate_score = path_wrap(candidate_score, (uint32_t)movement + (uint32_t)candidate_h);
             uint8_t visited;
             if(ready) {
-                uint8_t stored = self->directions[(size_t)x * 255 + (size_t)y];
-                visited = (stored & 0xF8) == self->generation ? stored & 7 : 255;
+                uint8_t stored = directions[(size_t)x * 255 + (size_t)y];
+                visited = (stored & 0xF8) == generation ? stored & 7 : 255;
             } else if(path_tile_search_direction(self, x, y, &visited) < 0)
                 return -1;
             if(visited < 8) {
-                if(path_tile_search_score(self, x, y, &score) < 0)
+                if(ready)
+                    score = &scores[(size_t)x * 255 + (size_t)y];
+                else if(path_tile_search_score(self, x, y, &score) < 0)
                     return -1;
                 if(candidate_score >= *score)
                     continue;
+            }
+            const int target_tile = (x == target_x && y == target_y) ||
+                                    (x >= min_x && x <= max_x && y >= min_y && y <= max_y);
+            if(inside) {
+                /* Nothing on the tile, nor beside a diagonal step: not blocked. */
+                const int32_t tile = current_tile + near_tile[direction];
+                uint32_t closed = words[tile] & closed_mask;
+                closed |= tiles[tile].f0D;
+                if((direction & 1) == 0 && closed == 0) {
+                    const int32_t before = current_tile + near_tile[(direction + 7) & 7];
+                    const int32_t after = current_tile + near_tile[direction + 1];
+                    closed = ((words[before] | words[after]) & closed_mask) |
+                             tiles[before].f0D | tiles[after].f0D;
+                }
+                if(closed == 0)
+                    goto open;
             }
             uint32_t word;
             if(path_tile_search_obstruction(self, ready, x, y, &word) < 0)
@@ -3508,8 +3857,6 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
             }
             if(blocked)
                 continue;
-            int target_tile = (x == target_x && y == target_y) ||
-                              (x >= min_x && x <= max_x && y >= min_y && y <= max_y);
             blocked = 0;
             if((obstacle_mask & word) != 0) {
                 if(((word & 0x3F00) >> 8) == 5) {
@@ -3583,23 +3930,26 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
                 if(rejected)
                     continue;
             }
+open:
             if(direction != previous)
                 candidate_score = path_wrap(candidate_score, 1);
             if(target_tile)
                 candidate_score = 0;
-            if(visited < 8) {
-                if(path_tile_search_score(self, x, y, &score) < 0)
-                    return -1;
-                if(candidate_score >= *score)
-                    continue;
-            }
-            if(path_tile_search_score(self, x, y, &score) < 0)
+            size_t index = (size_t)x * 255 + (size_t)y;
+            if(ready)
+                score = &scores[index];
+            else if(path_tile_search_score(self, x, y, &score) < 0)
                 return -1;
+            if(visited < 8 && candidate_score >= *score)
+                continue;
             *score = candidate_score;
-            size_t index;
-            if(path_tile_search_index(x, y, &index) < 0)
+            if(!ready && path_tile_search_index(x, y, &index) < 0)
                 return -1;
-            self->directions[index] = self->generation | (uint8_t)direction;
+            directions[index] = generation | (uint8_t)direction;
+            if(x < box[0]) box[0] = x;
+            if(y < box[1]) box[1] = y;
+            if(x > box[2]) box[2] = x;
+            if(y > box[3]) box[3] = y;
             if(path_tile_search_push(self, x, y, candidate_score) < 0)
                 return -1;
             if(target_tile) {
@@ -3624,6 +3974,13 @@ int ps2_func_1FF060(ps2_path_tile_search_view_t *self,
         return result;
     if(cost != NULL)
         *cost = (float)best;
+    if(entry != NULL) {
+        if(entry->seen && entry->wait == 0)
+            path_tile_memo_keep(self, object, entry, box, best);
+        else if(entry->wait > 0)
+            --entry->wait;
+        entry->seen = 1;
+    }
     return 0;
 }
 
@@ -3931,20 +4288,22 @@ int ps2_func_1E7620(ps2_path_polygon_input_view_t *self, uint32_t mask,
 
 int ps2_func_1E5380(ps2_path_polygon_view_t *polygon, int32_t count) {
     float (*points)[2];
-    int32_t *ids;
+    int32_t *ids, before, capacity;
     if(polygon == NULL)
         return path_error("missing original polygon resize state");
+    before = polygon->count;
     polygon->count = count;
     if(polygon->capacity >= count)
         return 1;
-    polygon->capacity = path_wrap(polygon->capacity, 32);
-    if(polygon->capacity <= 0 || count < 0 || count > polygon->capacity ||
-       (size_t)polygon->capacity > SIZE_MAX / sizeof(*points))
+    capacity = path_wrap(polygon->capacity, 32);
+    if(capacity <= 0 || count < 0 || count > capacity ||
+       (size_t)capacity > SIZE_MAX / sizeof(*points))
         return path_error("original polygon resize outside allocation capacity");
-    points = malloc((size_t)polygon->capacity * sizeof(*points));
+    polygon->count = before;
+    points = malloc((size_t)capacity * sizeof(*points));
     if(points == NULL)
         return path_error("original polygon vertex allocation failed");
-    ids = malloc((size_t)polygon->capacity * sizeof(*ids));
+    ids = malloc((size_t)capacity * sizeof(*ids));
     if(ids == NULL) {
         free(points);
         return path_error("original polygon edge allocation failed");
@@ -3959,7 +4318,9 @@ int ps2_func_1E5380(ps2_path_polygon_view_t *polygon, int32_t count) {
         free(polygon->points);
     }
     polygon->points = points;
-    polygon->point_count = (size_t)polygon->capacity;
+    polygon->count = count;
+    polygon->capacity = capacity;
+    polygon->point_count = (size_t)capacity;
     polygon->points_owned = 1;
     if(polygon->edge_ids != NULL) {
         if(!polygon->edges_owned || (size_t)count > polygon->edge_count) {
@@ -4535,19 +4896,19 @@ static ps2_path_candidate_bank_t *path_candidate_bank(ps2_path_candidate_state_t
 
 static int path_candidate_reserve(ps2_path_candidate_array_t *array, int32_t required) {
     ps2_path_collision_candidate_t **items;
-    int32_t copy;
-    if(array->capacity >= required)
+    int32_t copy, capacity = array->capacity;
+    if(capacity >= required)
         return 1;
-    if(array->capacity <= 0)
-        array->capacity = 1;
-    while(array->capacity < required) {
-        if(array->capacity > INT32_MAX / 2)
+    if(capacity <= 0)
+        capacity = 1;
+    while(capacity < required) {
+        if(capacity > INT32_MAX / 2)
             return path_error("original candidate array capacity would wrap");
-        array->capacity *= 2;
+        capacity *= 2;
     }
-    if((size_t)array->capacity > SIZE_MAX / sizeof(*items))
+    if((size_t)capacity > SIZE_MAX / sizeof(*items))
         return path_error("original candidate array size overflow");
-    items = malloc((size_t)array->capacity * sizeof(*items));
+    items = malloc((size_t)capacity * sizeof(*items));
     if(items == NULL)
         return path_error("original candidate array allocation failed");
     copy = array->count < required ? array->count : required;
@@ -4565,7 +4926,8 @@ static int path_candidate_reserve(ps2_path_candidate_array_t *array, int32_t req
         free(array->items);
     }
     array->items = items;
-    array->item_count = (size_t)array->capacity;
+    array->capacity = capacity;
+    array->item_count = (size_t)capacity;
     array->owned = 1;
     return 1;
 }
@@ -4583,6 +4945,15 @@ static int path_candidate_append(ps2_path_candidate_array_t *array,
     return 1;
 }
 
+/* DC: room for all the ones of a list before the first, not to leave it half
+ * done without memory. */
+static int path_candidate_reserve_list(ps2_path_candidate_array_t *array,
+                                       const ps2_path_collision_candidate_t *node, int32_t more) {
+    for(; node != NULL; node = node->next)
+        more = path_wrap(more, 1);
+    return path_candidate_reserve(array, path_wrap(array->count, more));
+}
+
 int ps2_func_1E67A0(ps2_path_candidate_state_t *self, int32_t bank) {
     ps2_path_candidate_bank_t *selected = path_candidate_bank(self, bank);
     ps2_path_collision_candidate_t *node;
@@ -4592,6 +4963,8 @@ int ps2_func_1E67A0(ps2_path_candidate_state_t *self, int32_t bank) {
     if(selected->sentinel == NULL)
         return path_error("missing original candidate list sentinel");
     node = selected->sentinel->next;
+    if(path_candidate_reserve_list(&self->recycled, node, selected->closed.count) < 0)
+        return -1;
     while(node != NULL) {
         if(path_candidate_append(&self->recycled, node) < 0)
             return -1;
@@ -4628,6 +5001,8 @@ int ps2_func_1E6B00(ps2_path_candidate_state_t *self, int32_t bank) {
     if(selected->sentinel == NULL)
         return path_error("missing original candidate reset sentinel");
     node = selected->sentinel->next;
+    if(path_candidate_reserve_list(&selected->closed, node, 0) < 0)
+        return -1;
     while(node != NULL) {
         if(path_candidate_append(&selected->closed, node) < 0)
             return -1;
@@ -5031,10 +5406,12 @@ int ps2_func_1EA7E0(ps2_path_collision_frontier_view_t *self,
                 continue;
             if((size_t)direction >= node_slots)
                 return path_error("original frontier direction slot outside route backing");
+            /* A slot that is counted now may hold an earlier way out. The original
+             * puts the new one after it, and the route went through a wall. */
+            if(direction != *count || self->any_exit)
+                nodes[direction].f20 = 0;
             if(direction == *count)
                 *count = path_wrap(*count, 1);
-            else
-                nodes[direction].f20 = 0;
             if(ps2_func_1EB0D0(self->query, &nodes[direction], current, mask, player,
                                 allow_ids, allow_count) < 0)
                 return -1;
@@ -5348,7 +5725,7 @@ int ps2_func_1E9150(ps2_path_collision_search_view_t *self,
         return -1;
     distance = path_candidate_distance(start, target);
     ps2_path_collision_frontier_view_t frontier = {
-        .candidates = state, .query = query, .input = input
+        .candidates = state, .query = query, .input = input, .any_exit = self->any_exit
     };
     while(!stop && visited < self->limit && expansions < 2) {
         int32_t start_polygon = -1, target_polygon = -1;
@@ -5410,6 +5787,14 @@ int ps2_func_1E9150(ps2_path_collision_search_view_t *self,
                                       &count, allow_ids, allow_count, &changed);
             if(result < 0)
                 return -1;
+            /* 1EA7E0 keeps each way out in the slot of its direction but counts
+             * none until it finds the first direction, so a villager that touched
+             * a carcass by the town centre stood there with a full load. Since
+             * PS2_RULES_EXITS those that it kept are looked at too. */
+            if(count <= 0 && self->any_exit)
+                for(int32_t i = 0; i < 4 && (size_t)i < self->route_slots[0]; ++i)
+                    if((int8_t)self->routes[0][i].f20 >= 2)
+                        count = i + 1;
             if(count <= 0)
                 return path_collision_search_cleanup(query, 3);
             if(ps2_func_1E8A10(state, 0, start_node) < 0)
@@ -5526,7 +5911,9 @@ int ps2_func_1E9150(ps2_path_collision_search_view_t *self,
                         return -1;
                     break;
                 }
-                node = node->next;
+                /* 1E9E4C goes back to where it came from. Games from before
+                 * PS2_RULES_ROUTES looked at the other candidates instead. */
+                node = self->whole_way ? node->parent : node->next;
             }
             if(node != NULL)
                 continue;

@@ -15,6 +15,8 @@ for tool in "$OBJCOPY" "$SCRAMBLE" "$MAKEIP"; do
     [ -x "$tool" ] || { echo "ERROR: missing $tool" >&2; exit 1; }
 done
 [ -f build/aoe2dc.elf ] || { echo "ERROR: build/aoe2dc.elf not found; run make first." >&2; exit 1; }
+# A program of another version would show it in its credits.
+python3 tests/test_version.py --elf build/aoe2dc.elf
 
 mkdir -p "$OUT"
 temporary="$(mktemp -d build/payload.XXXXXX)"

@@ -2,6 +2,7 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 #include "ps2_ai_script.h"
+#include "ps2_ai_units.h"
 #include "ps2_live_world.h"
 #include "ps2_math.h"
 #include "ps2_random.h"
@@ -38,16 +39,25 @@ enum {
   * ones the scripts of the game use. Sorted by name. */
 static const struct { const char *name; uint16_t number; } script_numbers[] = {
     {"sn-allow-civilian-defense", 0xE1},
+    {"sn-attack-diplomacy-impact", 0xB2},
     {"sn-attack-group-gather-spacing", 0x29},
+    {"sn-attack-group-size-randomness", 0x62},
     {"sn-attack-intelligence", 0x67},
+    {"sn-attack-separation-time-randomness", 0x66},
+    {"sn-attack-winning-player", 0xBC},
+    {"sn-attack-winning-player-factor", 0xC3},
     {"sn-blot-exploration-map", 0x87},
+    {"sn-blot-size", 0x88},
+    {"sn-build-frequency", 0x65},
     {"sn-camp-max-distance", 0x56},
     {"sn-cap-civilian-builders", 0x04},
     {"sn-cap-civilian-explorers", 0x03},
     {"sn-cap-civilian-gatherers", 0x05},
     {"sn-consecutive-idle-unit-limit", 0x4C},
     {"sn-coop-share-attacking", 0xC4},
+    {"sn-coop-share-attacking-interval", 0xC5},
     {"sn-coop-share-information", 0xC2},
+    {"sn-defend-overlap-distance", 0x5C},
     {"sn-defense-distance", 0x39},
     {"sn-dock-defend-priority", 0x46},
     {"sn-easier-reaction-percentage", 0xDB},
@@ -60,14 +70,23 @@ static const struct { const char *name; uint16_t number; } script_numbers[] = {
     {"sn-gold-defend-priority", 0x32},
     {"sn-gold-dropsite-distance", 0xA6},
     {"sn-gold-gatherer-percentage", 0x76},
+    {"sn-group-commander-selection-method", 0x4B},
     {"sn-group-form-distance", 0xE6},
+    {"sn-group-leader-defense-distance", 0x83},
     {"sn-hits-before-alliance-change", 0xDD},
     {"sn-ignore-attack-group-under-attack", 0xE7},
     {"sn-initial-attack-delay", 0x68},
     {"sn-initial-attack-delay-type", 0x86},
+    {"sn-initial-exploration-required", 0xA7},
+    {"sn-intelligent-gathering", 0x8E},
+    {"sn-max-build-plan-gatherer-percentage", 0xA0},
+    {"sn-max-retask-gather-amount", 0x95},
+    {"sn-max-skips-per-attempt", 0x73},
+    {"sn-maximum-attack-group-size", 0x1A},
     {"sn-maximum-boat-attack-group-size", 0x3C},
     {"sn-maximum-boat-defend-group-size", 0x45},
     {"sn-maximum-boat-explore-group-size", 0x3F},
+    {"sn-maximum-defend-group-size", 0x1C},
     {"sn-maximum-explore-group-size", 0x2C},
     {"sn-maximum-fish-boat-drop-distance", 0xEC},
     {"sn-maximum-food-drop-distance", 0xEA},
@@ -78,36 +97,69 @@ static const struct { const char *name; uint16_t number; } script_numbers[] = {
     {"sn-maximum-town-size", 0x4A},
     {"sn-maximum-wood-drop-distance", 0xE9},
     {"sn-mill-max-distance", 0x57},
+    {"sn-minimum-amount-for-trading", 0xD8},
+    {"sn-minimum-attack-group-size", 0x10},
     {"sn-minimum-boar-hunt-group-size", 0xCC},
     {"sn-minimum-boat-attack-group-size", 0x3B},
     {"sn-minimum-boat-defend-group-size", 0x44},
     {"sn-minimum-boat-explore-group-size", 0x3E},
     {"sn-minimum-civilian-explorers", 0x23},
+    {"sn-minimum-defend-group-size", 0x19},
+    {"sn-minimum-dropsite-buffer", 0xCA},
     {"sn-minimum-explore-group-size", 0x2B},
+    {"sn-minimum-peace-like-level", 0x1D},
     {"sn-minimum-town-size", 0x49},
     {"sn-minimum-water-body-size-for-dock", 0x70},
     {"sn-number-attack-groups", 0x24},
     {"sn-number-boat-attack-groups", 0x3A},
     {"sn-number-boat-defend-groups", 0x43},
     {"sn-number-boat-explore-groups", 0x3D},
+    {"sn-number-build-attempts-before-skip", 0x72},
     {"sn-number-defend-groups", 0x26},
     {"sn-number-explore-groups", 0x2A},
     {"sn-number-forward-builders", 0xE2},
+    {"sn-number-max-skip-cycles", 0x92},
     {"sn-percent-attack-boats", 0xE4},
     {"sn-percent-attack-soldiers", 0xE3},
     {"sn-percent-civilian-builders", 0x01},
     {"sn-percent-civilian-explorers", 0x00},
     {"sn-percent-civilian-gatherers", 0x02},
     {"sn-percent-enemy-sighted-response", 0x13},
+    {"sn-percentage-explore-exterminators", 0xC8},
+    {"sn-random-placement-factor", 0xA8},
     {"sn-relic-defend-priority", 0x37},
+    {"sn-relic-return-distance", 0x17},
+    {"sn-required-forest-tiles", 0xA9},
     {"sn-retask-gather-amount", 0x94},
+    {"sn-save-scenario-information", 0x69},
+    {"sn-scale-maximum-attack-group-size", 0x5E},
+    {"sn-scale-minimum-attack-group-size", 0x5D},
+    {"sn-scaling-frequency", 0x63},
     {"sn-sentry-distance", 0x16},
+    {"sn-sentry-distance-variation", 0x48},
+    {"sn-special-attack-influence1", 0x6D},
     {"sn-special-attack-type1", 0x6A},
     {"sn-stone-defend-priority", 0x33},
     {"sn-stone-dropsite-distance", 0xA5},
     {"sn-stone-gatherer-percentage", 0x77},
+    {"sn-target-evaluation-ally-proximity", 0x51},
+    {"sn-target-evaluation-attack-attempts", 0x59},
+    {"sn-target-evaluation-boat", 0x90},
+    {"sn-target-evaluation-continent", 0x7A},
+    {"sn-target-evaluation-damage-capability", 0x4F},
+    {"sn-target-evaluation-distance", 0x4D},
+    {"sn-target-evaluation-hitpoints", 0x4E},
+    {"sn-target-evaluation-in-progress", 0xB9},
+    {"sn-target-evaluation-kills", 0x50},
+    {"sn-target-evaluation-randomness", 0x53},
+    {"sn-target-evaluation-range", 0x5A},
+    {"sn-target-evaluation-rof", 0x52},
+    {"sn-target-evaluation-siege-weapon", 0x7B},
+    {"sn-target-evaluation-time-kill-ratio", 0xB8},
     {"sn-task-ungrouped-soldiers", 0x8F},
     {"sn-town-defend-priority", 0x38},
+    {"sn-track-player-history", 0xC9},
+    {"sn-use-by-type-max-gathering", 0xCB},
     {"sn-wood-dropsite-distance", 0xA4},
     {"sn-wood-gatherer-percentage", 0x78},
     {"sn-zero-priority-distance", 0x22},
@@ -163,6 +215,8 @@ int ps2_ai_script_fact(const char *name) {
         {"can-afford-complete-wall", PS2_AI_FACT_AFFORD_WALL},
         {"can-build-wall-with-escrow", PS2_AI_FACT_CAN_WALL},
         {"can-build-gate-with-escrow", PS2_AI_FACT_CAN_GATE},
+        {"can-build-wall", PS2_AI_FACT_CAN_WALL},
+        {"can-build-gate", PS2_AI_FACT_CAN_GATE},
         {"enemy-captured-relics", PS2_AI_FACT_ENEMY_RELICS},
         {"doctrine", PS2_AI_FACT_DOCTRINE},
         {"players-tribute", PS2_AI_FACT_TRIBUTE},
@@ -184,6 +238,12 @@ int ps2_ai_script_action(const char *name, const int32_t *value, int count,
     static const struct { const char *name; uint8_t kind, count; int8_t arg0, pad, arg1; } known[] = {
         /* 281FD0: only the computer itself would read it. */
         {"chat-local-to-self", ACT_IGNORED, 0, -1, -1, -1},
+        /* 281FB0 looks for the player and formats a number that nobody uses. */
+        {"chat-to-all", ACT_IGNORED, 1, -1, -1, -1},
+        /* 282A20, 282A30 and 282A40 are empty. */
+        {"set-author-name", ACT_IGNORED, 1, -1, -1, -1},
+        {"set-author-email", ACT_IGNORED, 1, -1, -1, -1},
+        {"set-author-version", ACT_IGNORED, 1, -1, -1, -1},
         {"tribute-to-player", ACT_TRIBUTE, 3, 0, 1, 2},
         {"clear-tribute-memory", ACT_CLEAR_TRIBUTE, 2, 0, 1, -1},
         {"release-escrow", ACT_RELEASE_ESCROW, 1, 0, -1, -1},
@@ -245,6 +305,9 @@ int ps2_ai_script_create(const ps2_live_world_t *w, ps2_ai_player_t *ai) {
     s->state.doctrine = -1;
     ai->script = s;
     ps2_ai_script_set_number(w, ai, 0xE4, 75);
+    if(w->session->rules >= PS2_RULES_MINDS) /* 2A9950 and 2A6FD0 put them all through 2B6220 */
+        for(int i = 0; i < PS2_AI_NUMBERS; ++i)
+            ps2_ai_script_set_number(w, ai, i, number_defaults[i]);
     for(int q = 1; q < (int)w->registry.player_count && q <= 8; ++q) { /* 2E1B40 */
         const int stance = w->diplomacy[ai->player_index][q], own = q == ai->player_index;
         ps2_ai_script_feel(s, q, 0, own ? 0 : stance == 0 ? 24 : stance == 3 ? 74 : 49, 0);
@@ -276,12 +339,74 @@ int ps2_ai_script_valid(const ps2_ai_script_state_t *s) {
     return 1;
 }
 
-/* 2B6220: the easy levels send, scatter and defend with less. */
+static ps2_ai_task_t *task_of(const ps2_ai_player_t *ai, int32_t id) {
+    if(ai != NULL && ai->script != NULL)
+        for(int i = 0; i < ai->script->task_count; ++i)
+            if(ai->script->tasks[i].id == id)
+                return &ai->script->tasks[i];
+    return NULL;
+}
+
+void ps2_ai_script_task(const ps2_live_world_t *w, ps2_ai_player_t *ai, int32_t id, int kind) {
+    ps2_ai_script_t *s = ai->script;
+    ps2_ai_task_t *task = task_of(ai, id);
+    if(s == NULL || w->session->rules < PS2_RULES_NUMBERS)
+        return;
+    if(kind < 0) { /* 2C1920: it found nothing */
+        if(task != NULL)
+            *task = s->tasks[--s->task_count];
+        return;
+    }
+    if(task == NULL) {
+        int n = 0;
+        for(int i = 0; i < s->task_count; ++i) { /* 2BEF50 forgets the dead */
+            const ps2_object_t *o = ps2_func_332E60(&w->registry, s->tasks[i].id);
+            if(o != NULL && o->state == 2 && o->owner != NULL && o->owner->number == ai->player_index)
+                s->tasks[n++] = s->tasks[i];
+        }
+        s->task_count = n;
+        if(n == PS2_AI_TASKS)
+            return;
+        task = &s->tasks[s->task_count++];
+    }
+    *task = (ps2_ai_task_t){id, kind, 0};
+}
+
+void ps2_ai_script_task_short(ps2_ai_player_t *ai, int32_t id, int32_t amount) {
+    ps2_ai_task_t *task = task_of(ai, id);
+    const int32_t more = ps2_ai_script_task_left(ai, id, NULL) - amount;
+    if(task != NULL && more > 0)
+        task->brought += more;
+}
+
+int32_t ps2_ai_script_task_left(const ps2_ai_player_t *ai, int32_t id, int *kind) {
+    const ps2_ai_task_t *task = task_of(ai, id);
+    if(task == NULL)
+        return 0;
+    if(kind != NULL)
+        *kind = task->kind;
+    { /* the lesser of both numbers */
+        const int32_t *n = ai->script->state.number;
+        const int32_t amount = n[0x95] < n[0x94] ? n[0x95] : n[0x94];
+        return amount > task->brought ? amount - task->brought : 0;
+    }
+}
+
+void ps2_ai_script_brought(ps2_ai_player_t *ai, int32_t id, int kind, int32_t amount) {
+    ps2_ai_task_t *task = task_of(ai, id);
+    if(task != NULL && task->kind == kind && amount > 0 && task->brought < 1000000)
+        task->brought += amount;
+}
+
+/* 2B6220: the easy levels send, scatter and defend with less. Where the map is
+ * not a random one (188070) they also wait longer, and the hard level counts. */
 void ps2_ai_script_set_number(const ps2_live_world_t *w, ps2_ai_player_t *ai, int number,
                               int32_t value) {
     static const float half[5] = {1.0f, 1.0f, 0.75f, 0.5f, 0.25f};
     static const float less[5] = {1.0f, 1.0f, 0.6f, 0.4f, 0.2f};
     static const int16_t later[5] = {0, 0, 240, 900, 1260};
+    static const int16_t later_told[5] = {0, 0, 600, 1200, 1800};
+    const int told = w->session->rules >= PS2_RULES_MINDS && !w->session->random_map;
     int32_t *at;
     if(ai->script == NULL || number < 0 || number >= PS2_AI_NUMBERS)
         return;
@@ -290,12 +415,12 @@ void ps2_ai_script_set_number(const ps2_live_world_t *w, ps2_ai_player_t *ai, in
         float part = 0.0f;
         switch(number) {
         case 0xE3: case 0xE4: case 0x10: case 0x1A: case 0x3B: case 0x3C:
-            part = half[w->difficulty];
+            part = told && w->difficulty == 1 && number < 0xE3 ? 0.8f : half[w->difficulty];
             break;
         case 0x13: case 0x14: case 0x24: case 0x3A:
-            part = less[w->difficulty];
+            part = told && w->difficulty == 1 ? 0.8f : less[w->difficulty];
             break;
-        case 0x68: value += later[w->difficulty]; break;
+        case 0x68: value += told ? later_told[w->difficulty] : later[w->difficulty]; break;
         default: break;
         }
         if(part > 0.0f && (value = ps2_func_123350((float)value * part)) == 0)
@@ -341,10 +466,10 @@ int32_t ps2_ai_script_value(const ps2_live_world_t *w, const ps2_ai_player_t *ai
                (s->taunt[arg - 1] >> (who - 1) & 1) != 0;
     case PS2_AI_FACT_CAN_SPY: return can_spy(w, ai->player_index);
     case PS2_AI_FACT_AFFORD_WALL:
-    case PS2_AI_FACT_CAN_WALL: return ps2_ai_walls_value(w, ai, fact, who - 1, arg);
-    case PS2_AI_FACT_CAN_GATE: return ps2_ai_walls_value(w, ai, fact, arg - 1, 0);
+    case PS2_AI_FACT_CAN_WALL: return ps2_ai_walls_value(w, ai, fact, who - 1, arg, id);
+    case PS2_AI_FACT_CAN_GATE: return ps2_ai_walls_value(w, ai, fact, arg - 1, 0, id);
     case PS2_AI_FACT_WALL_DONE:
-    case PS2_AI_FACT_WALL_UNSEEN: return ps2_ai_walls_value(w, ai, fact, id - 1, 0);
+    case PS2_AI_FACT_WALL_UNSEEN: return ps2_ai_walls_value(w, ai, fact, id - 1, 0, 0);
     case PS2_AI_FACT_ENEMY_RELICS: /* 289B00 */
         for(int q = 1; q < (int)w->registry.player_count && q <= 8; ++q)
             if(q != ai->player_index && w->diplomacy[ai->player_index][q] != 0 && s->relics[q])
@@ -389,16 +514,22 @@ int ps2_ai_script_can_research(const ps2_live_world_t *w, int player, int16_t te
 }
 
 /* 282530 and 282650: the first of its kind, or of the kind it was improved
- * from. Of the villagers, one with nothing to do or else the last. */
+ * from. Of the villagers, one with nothing to do or else the last. There must
+ * be a finished one of the kind asked for (+1478, +1A54), but the first may
+ * well be a foundation. */
 static int delete_one(ps2_live_world_t *w, int player, int16_t id, int building) {
+    const int any = w->session->rules >= PS2_RULES_DELETES;
     const ps2_object_list_t *own = &w->players[player].objects;
     const int32_t base = ps2_ai_base_unit(id);
     ps2_object_t *found = NULL;
+    if(any && (building || id != 83) && count_finished(w, player, id) == 0)
+        return 0;
     for(int pass = 0; pass < 2 && found == NULL; ++pass)
         for(int16_t i = 0; i < own->count; ++i) {
             ps2_object_t *o = own->items[i];
-            if(o == NULL || o->master == NULL || o->state != 2 ||
-               (o->master->type == GENIE_UNIT_BUILDING) != building)
+            if(o == NULL || o->master == NULL)
+                continue;
+            if(!any && (o->state != 2 || (o->master->type == GENIE_UNIT_BUILDING) != building))
                 continue;
             if(!building && id == 83 && o->master->unit_class == 4) {
                 found = o;
@@ -409,7 +540,10 @@ static int delete_one(ps2_live_world_t *w, int player, int16_t id, int building)
                 break;
             }
         }
-    return found == NULL ? 0 : ps2_live_world_destroy_object(w, found);
+    if(found == NULL || (any && found->master->type != GENIE_UNIT_CREATABLE &&
+                         found->master->type != GENIE_UNIT_BUILDING)) /* 2DF4B0 */
+        return 0;
+    return ps2_live_world_destroy_object(w, found);
 }
 
 /* 281FF0, 282080 and 2820D0. The computers only listen to the numbers. */
@@ -509,8 +643,7 @@ int ps2_ai_script_run(ps2_live_world_t *w, ps2_ai_player_t *ai, const ps2_ai_act
     case ACT_DELETE_BUILDING: return delete_one(w, p, act->arg0, 1);
     case ACT_SPY: return can_spy(w, p) ? ps2_live_world_spy(w, p) : 0;
     case ACT_RESIGN: /* 2829A0 and 207100 */
-        if(pl->fBA6 == 0)
-            ps2_live_world_set_player_status(w, p, 2);
+        ps2_live_world_resign(w, p);
         return 1;
     case ACT_ENABLE_WALL: /* 299D60 */
         if(act->arg0 >= 1 && act->arg0 <= PS2_AI_WALLS && s->wall[act->arg0 - 1].count > 0)
@@ -557,6 +690,23 @@ static const ps2_object_t *town_centre(const ps2_live_world_t *w, int player) {
     return NULL;
 }
 
+/* 2A0A20: whether it remembers any building (297AE0) of another player. */
+static int knows_town(const ps2_live_world_t *w, const ps2_ai_player_t *ai, int q) {
+    const ps2_ai_units_t *u = ai->units;
+    if(w->session->rules < PS2_RULES_MINDS || u == NULL)
+        return 1;
+    for(int32_t i = 0; i < u->sighting_count; ++i) {
+        const ps2_ai_sighting_t *s = &u->sightings[i];
+        const ps2_object_master_t *m = s->player == q && s->counted && s->master >= 0 &&
+                                               (size_t)s->master < w->players[q].master_count
+                                           ? w->players[q].master[s->master] : NULL;
+        if(m != NULL && (m->unit_class == 0x34 || m->unit_class == 0x27 ||
+                         m->unit_class == 0x1B || m->unit_class == 0x31 || m->unit_class == 3))
+            return 1;
+    }
+    return 0;
+}
+
 /* 13FEF0: the enemy to go for. */
 int ps2_ai_script_enemy(const ps2_live_world_t *w, const ps2_ai_player_t *ai) {
     const ps2_ai_script_state_t *s = &ai->script->state;
@@ -564,7 +714,7 @@ int ps2_ai_script_enemy(const ps2_live_world_t *w, const ps2_ai_player_t *ai) {
     for(int q = 1; q < (int)w->registry.player_count && q <= 8; ++q) {
         int value = s->hostility[q];
         if(q == ai->player_index || w->players[q].fBA6 == 2 ||
-           w->diplomacy[ai->player_index][q] != 3)
+           w->diplomacy[ai->player_index][q] != 3 || !knows_town(w, ai, q))
             continue;
         if(s->number[0xC3] > 1) {
             const int part = ps2_score_total(&w->scores[q]) / s->number[0xC3];

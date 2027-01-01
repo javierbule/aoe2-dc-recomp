@@ -194,6 +194,7 @@ typedef struct {
     const ps2_technology_cargo_master_t *masters;
     size_t count;
     struct ps2_object_master_table *native_table;
+    int foreign; /* masters may lack those of an ally's units inside */
 } ps2_technology_cargo_view_t;
 /* Complete attached-unit accounting prerequisites of all four TRIBE
  * attribute/upgrade wrappers. 2786F0's float return is separate from

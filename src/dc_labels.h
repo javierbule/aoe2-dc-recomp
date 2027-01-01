@@ -36,58 +36,61 @@ static const struct {
          "VMU",
          "VMU",
          "VMU"}},
-    /* the pad has no buttons under a stick */
+    /* 61000 and 61001 are not of the original: the last row of the main menu */
+    {61000,
+        {"Credits",
+         "Cr\351dits",
+         "Credits",
+         "Crediti",
+         "Cr\351ditos"}},
+    {61001,
+        {"Who made this port for Dreamcast, and what is new in each version.",
+         "L'auteur de ce portage pour Dreamcast et les nouveaut\351s de chaque version.",
+         "Wer diese Portierung f\374r Dreamcast gemacht hat und was in jeder Version neu ist.",
+         "Chi ha realizzato questo port per Dreamcast e le novit\340 di ogni versione.",
+         "Qui\351n ha hecho este port para Dreamcast y las novedades de cada versi\363n."}},
+    /* the pad has no buttons under a stick: the triggers take their place */
     {9530,
-        {"Stick buttons (not on this pad)",
-         "Touches des sticks (absentes ici)",
-         "Stick-Tasten (hier nicht vorhanden)",
-         "Tasti degli stick (qui assenti)",
-         "Botones de los sticks (aqu\355 no hay)"}},
-    /* one of several units selected: the button picks it, and there is none to leave it out */
+        {"Select with the triggers",
+         "S\351lection avec les g\342chettes",
+         "Auswahl mit den Triggern",
+         "Selezione con i grilletti",
+         "Seleccionar con los gatillos"}},
+    {31162,
+        {"If the box is marked, the triggers work as the buttons of a mouse: L is the "
+         "left one and R the right one. What they did before is done with X held down.",
+         "Si la case est coch\351e, les g\342chettes servent de boutons de souris : L "
+         "pour le gauche, R pour le droit. Leur fonction habituelle s'obtient en gardant "
+         "X appuy\351.",
+         "Ist das K\344stchen markiert, dienen die Trigger als Maustasten: L ist die "
+         "linke, R die rechte. Was sie sonst tun, geht dann mit gehaltener X-Taste.",
+         "Se la casella \350 selezionata, i grilletti fanno da pulsanti del mouse: L il "
+         "sinistro e R il destro. Ci\362 che facevano prima si ottiene tenendo premuto X.",
+         "Si la casilla est\341 marcada, los gatillos hacen de botones del rat\363n: L es "
+         "el izquierdo y R el derecho. Lo que hac\355an antes se hace con X pulsada."}},
+    /* L1 and R1 are X and Y held down */
     {42122,
-        {"Keep just this one: %s.",
-         "Garder uniquement : %s.",
-         "Nur diese Einheit behalten: %s.",
-         "Tieni soltanto: %s.",
-         "Quedarse solo con: %s."}},
+        {"Select to highlight this %s. Hold down X and press \021\004\021 to unselect. "
+         "Hold down Y and press \021\004\021 to select like units.",
+         "S\351lectionner pour ne garder que : %s. Avec X appuy\351, \021\004\021 retire "
+         "l'unit\351. Avec Y appuy\351, \021\004\021 garde celles du m\352me type.",
+         "Nur diese Einheit w\344hlen: %s. Mit gehaltener X-Taste nimmt \021\004\021 sie "
+         "heraus. Mit gehaltener Y-Taste w\344hlt \021\004\021 alle dieser Art.",
+         "Seleziona solo questa unit\340: %s. Con X premuto, \021\004\021 la toglie. Con "
+         "Y premuto, \021\004\021 sceglie quelle dello stesso tipo.",
+         "Quedarse solo con: %s. Con X pulsada, \021\004\021 quita la unidad. Con Y "
+         "pulsada, \021\004\021 deja las del mismo tipo."}},
     {43122,
-        {"Keep just this one: %s.",
-         "Garder uniquement : %s.",
-         "Nur diese Einheit behalten: %s.",
-         "Tieni soltanto: %s.",
-         "Quedarse solo con: %s."}},
-    /* with the pad there is no frame to drag */
-    {44015,
-        {"This pad adds units one by one: keep Y down and press \021\004\021 over every "
-         "soldier. \021\003\021 then sends the whole group. March them to the flag ahead.",
-         "Cette manette ajoute les unit\351s une \340 une : gardez Y appuy\351 et pressez "
-         "\021\004\021 sur chaque soldat. \021\003\021 envoie ensuite tout le groupe. "
-         "Menez-le au drapeau devant vous.",
-         "Mit diesem Controller kommt eine Einheit nach der anderen dazu: Y halten und "
-         "\021\004\021 \374ber jedem Soldaten dr\374cken. \021\003\021 schickt dann die ganze "
-         "Gruppe los. F\374hren Sie sie zur Flagge vor Ihnen.",
-         "Con questo controller le unit\340 si aggiungono una alla volta: tieni gi\371 Y e "
-         "premi \021\004\021 sopra ogni soldato. \021\003\021 poi invia tutto il gruppo. "
-         "Portalo alla bandiera pi\371 avanti.",
-         "Con este mando las unidades se a\361aden de una en una: deja pulsada Y y pulsa "
-         "\021\004\021 encima de cada soldado. \021\003\021 env\355a despu\351s a todo el "
-         "grupo. Ll\351valo a la bandera que tienes delante."}},
-    {44020,
-        {"Well done. Your men are further south: push the pointer against the lower edge "
-         "until they come into view. Then keep Y down and press \021\004\021 over each one to "
-         "form the group again.",
-         "Bravo. Vos hommes sont plus au sud : poussez le pointeur contre le bord "
-         "inf\351rieur pour les retrouver. Gardez ensuite Y appuy\351 et pressez \021\004\021 "
-         "sur chacun pour reformer le groupe.",
-         "Sehr gut. Ihre M\344nner stehen weiter s\374dlich: Schieben Sie den Zeiger an den "
-         "unteren Rand, bis sie erscheinen. Dann Y halten und \021\004\021 \374ber jedem "
-         "dr\374cken, um die Gruppe neu zu bilden.",
-         "Ottimo. I tuoi uomini sono pi\371 a sud: spingi il puntatore contro il bordo "
-         "inferiore finch\351 appaiono. Poi tieni gi\371 Y e premi \021\004\021 sopra "
-         "ciascuno per riformare il gruppo.",
-         "Muy bien. Tus hombres est\341n m\341s al sur: lleva el puntero contra el borde de "
-         "abajo hasta que aparezcan. Despu\351s deja pulsada Y y pulsa \021\004\021 encima de "
-         "cada uno para volver a formar el grupo."}},
+        {"Select to highlight this %s. Hold down X and press \021\004\021 to unselect. "
+         "Hold down Y and press \021\004\021 to select like units.",
+         "S\351lectionner pour ne garder que : %s. Avec X appuy\351, \021\004\021 retire "
+         "l'unit\351. Avec Y appuy\351, \021\004\021 garde celles du m\352me type.",
+         "Nur diese Einheit w\344hlen: %s. Mit gehaltener X-Taste nimmt \021\004\021 sie "
+         "heraus. Mit gehaltener Y-Taste w\344hlt \021\004\021 alle dieser Art.",
+         "Seleziona solo questa unit\340: %s. Con X premuto, \021\004\021 la toglie. Con "
+         "Y premuto, \021\004\021 sceglie quelle dello stesso tipo.",
+         "Quedarse solo con: %s. Con X pulsada, \021\004\021 quita la unidad. Con Y "
+         "pulsada, \021\004\021 deja las del mismo tipo."}},
     /* the triangle is the button above, as Y here */
     {49000,
         {"Keep Y down to read more.",
@@ -125,6 +128,12 @@ static const struct {
          "Keine VMU gefunden",
          "Nessuna VMU trovata",
          "No se encuentra\nninguna VMU"}},
+    {50113,
+        {"Put a VMU in\nthe controller.",
+         "Ins\351rez une VMU\ndans la manette.",
+         "Bitte eine VMU\nin den Controller\nstecken.",
+         "Inserisci una VMU\nnel controller.",
+         "Pon una VMU\nen el mando."}},
     {50118,
         {"The VMU does\nnot answer.",
          "La VMU ne\nr\351pond pas.",

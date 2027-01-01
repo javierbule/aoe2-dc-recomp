@@ -11,7 +11,7 @@ struct ps2_live_save_base;
 /* Saved games of this port. The original writes the whole world to a memory
  * card of 8 MB; a VMU has about 100 KB, so a save only holds what differs from
  * the start of the mission, which is rebuilt from the disc when loading.
- * Routes are computed again and arrows in flight are not kept. */
+ * Routes are computed again. */
 enum { PS2_LIVE_SAVE_VERSION = 1, PS2_LIVE_SAVE_UI_SIZE = 32 };
 
 typedef struct {

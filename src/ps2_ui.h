@@ -41,7 +41,8 @@ int ps2_ui_keyboard_resource(int page, unsigned accent);
 const char *ps2_ui_string(unsigned id);
 
 /* Panel font number (create_text/create_button) to FontEntry index in
- * D_0047BDE0, through func_00185810's handle map and the table at 0x3A9EE8. */
+ * D_0047BDE0, through func_00185810's handle map and the table at 0x3A9EE8.
+ * ps2_ui_load puts right the accents that the disc has wrong (fix_accents). */
 int ps2_ui_font_entry(int font_num);
 int ps2_ui_font_height(int font_num);
 int ps2_ui_font_width(int font_num);
@@ -109,10 +110,18 @@ void ps2_ui_draw_black_text_spaced(ps2_surface_t *surface, int font_num, int x, 
 int ps2_ui_draw_native_text_box(ps2_surface_t *surface, int font_num, int x, int y,
                                 int w, int h, const char *text, int align,
                                 uint32_t color);
+/* 218A60's style 4, 2258D0 with bank 2: the same letter without its outline. */
+int ps2_ui_draw_ink_text_box(ps2_surface_t *surface, int font_num, int x, int y,
+                             int w, int h, const char *text, int align,
+                             uint32_t color);
 int ps2_ui_draw_native_wrapped_text_box(ps2_surface_t *surface, int font_num,
                                         int x, int y, int w, int h,
                                         const char *text, int align,
                                         uint32_t color);
+
+/* 1A7440: the help of the control under a right click, beside the pointer. */
+void ps2_ui_draw_help_popup(ps2_surface_t *surface, int px, int py, const char *text,
+                            uint16_t fill, const uint16_t bevel[6]);
 
 /* True when a wrapped text fits the box without clipping its last line. */
 int ps2_ui_text_box_fits(int font_num, int w, int h, const char *text);

@@ -45,11 +45,26 @@ static const char *const g_civ_names[GENIE_CIV_COUNT] = {
     "Saracens", "Turks", "Vikings", "Mongols", "Celts"
 };
 
+void ps2_rms_fix_mode(ps2_rms_config_t *cfg) {
+    if(cfg->game_mode != PS2_RMS_MODE_DEATHMATCH)
+        return;
+    cfg->resources = 0;
+    if(cfg->victory_score < 8000)
+        cfg->victory_score = 8000;
+}
+
 int ps2_rms_map_count(void) { return 14; }
 
 const char *ps2_rms_map_name(int index) {
     if(index < 0 || index >= 14) return "Arabia";
     return g_rms_maps[index].display_name;
+}
+
+/* 37E050; 14 is any of them */
+unsigned ps2_rms_map_text(int map) {
+    if(map < 0 || map > 14)
+        map = 0;
+    return map < 3 ? 0x2a7bu + (unsigned)map : map < 14 ? 0x2a7cu + (unsigned)map : 0x2a8au;
 }
 
 const char *ps2_rms_civ_name(int civ_id) {
@@ -304,11 +319,15 @@ static uint8_t rms_color(const ps2_rms_config_t *cfg, int player) {
     return (uint8_t)(color + 1);
 }
 
+static int rms_person(const ps2_rms_config_t *cfg, int p) {
+    return cfg->people != 0 ? cfg->people >> p & 1 : p == 1;
+}
+
 /* 330950: the same team, or two computers without one. */
 static int rms_allies(const ps2_rms_config_t *cfg, int a, int b) {
     int team = rms_team(cfg, a);
     return cfg->rules >= PS2_RULES_START && a >= 1 && b >= 1 && a != b &&
-           rms_team(cfg, b) == team && (team != 0 || (a != 1 && b != 1));
+           rms_team(cfg, b) == team && (team != 0 || (!rms_person(cfg, a) && !rms_person(cfg, b)));
 }
 
 static void paint_blob(ps2_scn_map_t *map, int cx, int cy, int target_tiles,
@@ -817,6 +836,9 @@ static ps2_rms_gen_t *start_original_map(const rms_ctx_t *ctx, const rms_stream_
                               .teams_together = cfg->team_together != 0,
                               .regicide = cfg->game_mode == PS2_RMS_MODE_REGICIDE,
                               .deathmatch = cfg->game_mode == PS2_RMS_MODE_DEATHMATCH,
+                              .cliffs = cfg->rules >= PS2_RULES_CLIFFS,
+                              .clearings = cfg->rules >= PS2_RULES_CLEARINGS,
+                              .sizes = cfg->rules >= PS2_RULES_EVENTS,
                               .word = script_word, .context = &words, .words = stream->count};
     ps2_rms_gen_t *gen;
     for(int p = 1; p <= in.players; ++p)
@@ -831,6 +853,26 @@ static ps2_rms_gen_t *start_original_map(const rms_ctx_t *ctx, const rms_stream_
     return gen;
 }
 
+int ps2_rms_shared(const ps2_rms_config_t *cfg) {
+    return cfg->people == (1 << 1 | 1 << 2) && cfg->player_count > 2 &&
+           (cfg->player_color[0] & 7) == (cfg->player_color[1] & 7);
+}
+
+/* With the second one inside the first. */
+static ps2_rms_config_t rms_joined(const ps2_rms_config_t *cfg) {
+    ps2_rms_config_t s = *cfg;
+    s.people = 1 << 1;
+    --s.player_count;
+    s.ai_civ = cfg->ai_civ_extra[0] >= 1 ? cfg->ai_civ_extra[0] : cfg->ai_civ;
+    s.ai_civ_extra[0] = cfg->ai_civ_extra[1];
+    s.ai_civ_extra[1] = 0;
+    for(int i = 1; i < 3; ++i) {
+        s.player_color[i] = cfg->player_color[i + 1];
+        s.player_team[i] = cfg->player_team[i + 1];
+    }
+    return s;
+}
+
 ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
                                                  const ps2_los_tables_t *los_tables,
                                                  char *msg, size_t msg_size) {
@@ -841,9 +883,14 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     rms_stream_t stream;
     ps2_rms_gen_t *gen = NULL;
     int map_idx, size, pcount, pciv, aciv, population, p, q;
+    ps2_rms_config_t joined;
 
     if(msg == NULL || msg_size == 0 || los_tables == NULL || cfg == NULL)
         return NULL;
+    if(ps2_rms_shared(cfg)) {
+        joined = rms_joined(cfg);
+        cfg = &joined;
+    }
 
     if(cfg->player_count < 2 || cfg->player_count > 4) {
         snprintf(msg, msg_size, "Numero de jugadores RMS fuera de rango (2..4): %d",
@@ -851,7 +898,7 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
         return NULL;
     }
     map_idx = (cfg->map_index >= 0 && cfg->map_index < 14) ? cfg->map_index : 0;
-    size = (cfg->map_size >= 64 && cfg->map_size <= 144) ? cfg->map_size : 96;
+    size = (cfg->map_size >= 64 && cfg->map_size <= 168) ? cfg->map_size : 120;
     pcount = cfg->player_count;
     pciv = (cfg->player_civ >= 1 && cfg->player_civ < (int)GENIE_CIV_COUNT) ? cfg->player_civ : 1;
     aciv = (cfg->ai_civ >= 1 && cfg->ai_civ < (int)GENIE_CIV_COUNT) ? cfg->ai_civ : 2;
@@ -871,6 +918,8 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     session->all_techs = cfg->all_techs;
     session->rules = cfg->rules;
     session->random_map = 1;
+    session->people = cfg->people;
+    session->seed = cfg->seed;
     if(cfg->rules >= PS2_RULES_START) {
         /* The original's list has Black Forest (12), which the port leaves out. */
         session->map_id = map_idx + (map_idx < 3 ? 9 : 10);
@@ -960,6 +1009,8 @@ ps2_campaign_session_t *ps2_rms_generate_session(const ps2_rms_config_t *cfg,
     session->victory = cfg->victory;
     session->victory_amount = cfg->victory == 7 ? cfg->victory_time : cfg->victory_score;
     session->regicide = cfg->game_mode == PS2_RMS_MODE_REGICIDE;
+    if(session->regicide && cfg->rules >= PS2_RULES_REGICIDE)
+        session->victory = session->victory_amount = 1; /* 2FEC20 */
     session->difficulty = cfg->difficulty < 0 ? 0 : cfg->difficulty > 4 ? 4 : cfg->difficulty;
 
     population = cfg->rules >= PS2_RULES_START && cfg->population > 0 ? cfg->population : 75;

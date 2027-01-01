@@ -6,7 +6,7 @@
 #include "ps2_ai_script.h"
 #include "ps2_ai_units.h"
 
-enum { TRANSPORT = 545, TOWN = 109, FORWARD_BUILDERS = 0xE2, SEED = 5 };
+enum { TRANSPORT = 545, TOWN = 109, TOWER = 79, FORWARD_BUILDERS = 0xE2, SEED = 5 };
 
 static int sea_axis, sea_at, side_of_2; /* 0 the water runs along y, 1 along x */
 
@@ -282,6 +282,77 @@ static void check_builders(void) {
     stop(w, session);
 }
 
+/* 29E360: how many of the towers that the computer has seen on one half of the
+ * other coast look at the place where it chooses to land. */
+static int towers_there(int rules, int half, int random) {
+    enum { TOWERS = 3 };
+    ps2_campaign_session_t *session;
+    int32_t ids[MEN], ship, tower[TOWERS];
+    int place[2] = {-1, -1}, looking = 0, kept = 0;
+    ps2_live_world_t *w = attackers(rules, &session, ids, MEN, &ship);
+    ps2_ai_units_t *u = w->ai_players[2]->units;
+    const ps2_object_t *target = NULL;
+    float middle;
+    for(int t = 0; t < 400 && target == NULL; ++t) {
+        ticks(w, 1);
+        if(group_of(w, ids[0]) != NULL && group_of(w, ids[0])->target >= 0)
+            target = still(w, group_of(w, ids[0])->target);
+    }
+    assert(aboard(w, ids, MEN, ship) == 0 && target != NULL && target->owner->number == 1);
+    middle = sea_axis ? target->x : target->y;
+    for(int i = 0; i < TOWERS; ++i) {
+        const float los = w->players[1].master[TOWER]->los;
+        const float along = middle + (float)half * (los + 1.0f + (float)i * (2.0f * los + 1.0f));
+        tower[i] = -1;
+        if(along < 2.0f || along > (float)w->map_copy.width - 2.0f)
+            continue;
+        tower[i] = add(w, 1, TOWER, -9.0f, along)->id;
+    }
+    u->looked = 0; /* as if it had sailed along that coast */
+    assert(ps2_ai_units_watch(w, w->ai_players[2]) == 0);
+    for(int i = 0; i < TOWERS; ++i)
+        assert(tower[i] < 0 ||
+               (ps2_ai_units_sighting(u, tower[i]) != NULL) == (rules >= PS2_RULES_MINDS));
+    assert(tower[0] >= 0);
+    for(int32_t i = 0; i < u->sighting_count; ++i) /* and it knows of nothing else there */
+        for(int k = 0; k < TOWERS; ++k)
+            if(u->sightings[i].id == tower[k]) {
+                u->sightings[kept++] = u->sightings[i];
+                break;
+            }
+    u->sighting_count = kept;
+    ps2_func_119858((uint32_t)random);
+    for(int t = 0; t < 3000 && place[0] < 0; ++t) {
+        const ps2_ai_group_t *g;
+        ticks(w, 1);
+        g = group_of(w, ids[0]);
+        if(g != NULL && g->state == PS2_AI_LAND && group_of(w, ship) != NULL) {
+            place[0] = (int)group_of(w, ship)->last_x;
+            place[1] = (int)group_of(w, ship)->last_y;
+        }
+    }
+    assert(place[0] >= 0 && w->map_copy.tiles[place[1] * w->map_copy.width + place[0]].terrain == 2);
+    assert(((float)(sea_axis ? place[1] : place[0]) - (float)sea_at) * (float)side_of_2 < 0.0f);
+    for(int k = 0; k < TOWERS; ++k) {
+        const ps2_object_t *o = tower[k] < 0 ? NULL : still(w, tower[k]);
+        const int r = o == NULL ? -1 : (int)o->master->los;
+        looking += o != NULL && abs((int)o->x - place[0]) <= r && abs((int)o->y - place[1]) <= r;
+    }
+    stop(w, session);
+    return looking;
+}
+
+static void check_landing(void) {
+    enum { TIMES = 4 };
+    int before = 0, now = 0;
+    for(int i = 0; i < 2 * TIMES; ++i) {
+        before += towers_there(PS2_RULES_MINDS - 1, i % 2 ? 1 : -1, 1 + i / 2) > 0;
+        now += towers_there(PS2_RULES_CURRENT, i % 2 ? 1 : -1, 1 + i / 2) > 0;
+    }
+    printf("landing: under the towers %d of %d times, before %d\n", now, 2 * TIMES, before);
+    assert(now == 0 && before > 0);
+}
+
 int main(int argc, char **argv) {
     FILE *archive = open_game(argc, argv);
     const int part = argc > 3 ? atoi(argv[3]) : -1;
@@ -301,6 +372,8 @@ int main(int argc, char **argv) {
         check_full();
         check_builders();
     }
+    if(part < 0 || part == 3)
+        check_landing();
     fclose(archive);
     printf("PS2 computers' transports test passed\n");
     return 0;

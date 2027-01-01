@@ -623,7 +623,7 @@ int ps2_func_2E4140(ps2_object_player_t *self, int16_t from_id, int16_t to_id,
     objects = self->objects.items;
     count = self->objects.count;
     ps2_technology_cargo_view_t cargo = {
-        .masters = view->cargo_records, .count = self->master_count};
+        .masters = view->cargo_records, .count = self->master_count, .foreign = 1};
     if(upgrade_cargo_fields(self, view) != 1)
         return -1;
     for(int pass = 0; pass < 2; ++pass) {
@@ -1100,7 +1100,12 @@ static const ps2_technology_cargo_master_t *cargo_master(
         ps2_technology_cargo_master_t *fields,
         const ps2_technology_attack_t **attacks) {
     size_t i;
-    if(view != NULL && view->native_table != NULL) {
+    if(view != NULL && view->native_table == NULL && view->masters != NULL && master != NULL) {
+        for(i = 0; i < view->count; ++i)
+            if(view->masters[i].identity == master)
+                return &view->masters[i];
+    }
+    if(view != NULL && (view->native_table != NULL || view->foreign)) {
         /* An ally inside keeps the master of its own player: read it as it is. */
         const ps2_object_master_t *native = master;
         if(native == NULL) {
@@ -1112,11 +1117,6 @@ static const ps2_technology_cargo_master_t *cargo_master(
             native, &native->fF8, &native->f100, &native->f158,
             &native->attack_count, attacks, native->attack_capacity};
         return fields;
-    }
-    if(view != NULL && view->masters != NULL && master != NULL) {
-        for(i = 0; i < view->count; ++i)
-            if(view->masters[i].identity == master)
-                return &view->masters[i];
     }
     technology_error("missing live attached-unit master metadata");
     return NULL;
@@ -1154,7 +1154,8 @@ int ps2_func_2786F0(const ps2_technology_cargo_view_t *view,
     if(master->f100 == NULL)
         return technology_error("missing live attached-unit rate divisor");
     divisor = *master->f100;
-    if(divisor <= 0.0f) {
+    /* 278704: archers go on even without a reload time. */
+    if(divisor <= 0.0f && self->master->unit_class != 4) {
         *result = sum;
         return 1;
     }

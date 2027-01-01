@@ -7,7 +7,7 @@
 /* 2432C0: 10C8, the line at the foot of the view, and 10CC, the panel; 1144,
  * the rows of the statistics. */
 enum {
-    BRIEF_X = 0x18, BRIEF_W = 0x1B0, BRIEF_LINES = 3, BRIEF_FONT = 1,
+    BRIEF_X = 0x18, BRIEF_W = 0x1B0, BRIEF_LINES = 3, AGE_LINES = 6, BRIEF_FONT = 1,
     WHOLE_X = 0xF0, WHOLE_W = 400, WHOLE_EDGE = 8, WHOLE_FONT = 1, WHOLE_SMALL = 4,
     STAT_STEP = 0x16, STAT_W = 0xFB, STAT_RIGHT = 0x18, STAT_FOOT = 4,
     MORE_HELP = 49000, WHITE = 0xFFFF, TEXT_MAX = 1536
@@ -109,7 +109,8 @@ void dc_live_help_draw(const dc_live_help_t *help, const ps2_live_world_t *w,
     if(stats_w > 0 && width > view->right - STAT_RIGHT - stats_w - 12 - BRIEF_X)
         width = view->right - STAT_RIGHT - stats_w - 12 - BRIEF_X;
     lines = ps2_ui_text_lines(BRIEF_FONT, width, text);
-    if(lines > BRIEF_LINES) { /* 24B2B0: too long for the foot of the view */
+    if(lines > (ps2_live_help_age_waits(&help->item.command) ? AGE_LINES : BRIEF_LINES)) {
+        /* 24B2B0: too long for the foot of the view */
         snprintf(text, sizeof text, "%s", ps2_ui_string(MORE_HELP));
         lines = ps2_ui_text_lines(BRIEF_FONT, width, text);
     }

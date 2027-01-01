@@ -16,12 +16,8 @@ static uint32_t finite_magnitude(uint32_t word, int exponent) {
     return exponent >= 23 ? mantissa << (exponent - 23) : mantissa >> (23 - exponent);
 }
 
-int32_t ps2_func_123350(float value) {
-    uint32_t word;
-    /* Nearly every value: a cut toward zero, one instruction on the SH-4. */
-    if(value > -2147483648.0f && value < 2147483648.0f)
-        return (int32_t)value;
-    word = float_word(value);
+int32_t ps2_func_123350_rest(float value) {
+    const uint32_t word = float_word(value);
     int exponent = (int)((word >> 23) & 255u) - 127;
     uint32_t magnitude;
     if((word & 0x7FFFFFFFu) > 0x7F800000u || exponent < 0)

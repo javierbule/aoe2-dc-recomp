@@ -50,6 +50,7 @@ jobs:
           cat > pkg/Dockerfile <<'EOF'
           FROM ubuntu:22.04
           COPY AoE2DC-Builder /usr/local/bin/AoE2DC-Builder
+          COPY THIRD-PARTY-LICENCES.txt /usr/share/doc/aoe2dc-builder/
           WORKDIR /work
           ENTRYPOINT ["/usr/local/bin/AoE2DC-Builder", "--cli"]
           EOF

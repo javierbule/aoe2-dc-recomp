@@ -200,10 +200,16 @@ static void check_pointer(void) {
     assert(x > 0 && x < WIDTH && y > 0 && y < HEIGHT);
     assert(dc_tech_tree_update(&t, now += 20, x, y, 0, 0) == 0);
     assert(dc_tech_tree_update(&t, now += 400, x, y, 0, 0) == 0 && t.window == DC_TREE_NO_WINDOW);
-    assert(dc_tech_tree_update(&t, now += 100, x, y, 0, 0) == 1 && t.window == DC_TREE_HELP &&
-           t.node == center);
-    assert(dc_tech_tree_update(&t, now += 20, x + 200, y + 150, 0, 0) == 1 &&
-           t.window != DC_TREE_HELP);
+    /* half a second lights the way, which goes with the next movement */
+    assert(dc_tech_tree_update(&t, now += 100, x, y, 0, 0) == 1 &&
+           t.window == DC_TREE_NO_WINDOW && t.node == center);
+    assert(dc_tech_tree_update(&t, now += 20, x + 1, y, 0, 0) == 1 && t.node == -1);
+    /* the help is asked for, and stays until another press */
+    assert(dc_tech_tree_press(&t) == 1 && t.window == DC_TREE_HELP && t.node == center);
+    assert(dc_tech_tree_update(&t, now += 600, x + 200, y + 150, 1, 1) == 0 &&
+           t.window == DC_TREE_HELP && t.node == center);
+    assert(dc_tech_tree_press(&t) == 1 && t.window == DC_TREE_NO_WINDOW && t.node == -1);
+    (void)dc_tech_tree_update(&t, now += 20, x + 1, y, 0, 0);
     (void)dc_tech_tree_update(&t, now += 100, x, y, 0, 0);
     old = t.scroll_x;
     assert(dc_tech_tree_update(&t, now += 27, x, y, 1, 0) == 1 && t.scroll_x == old - 32);
@@ -265,6 +271,14 @@ static void check_texts(void) {
             t.node = i;
             draw(&t);
             assert(line_count > first);
+            if(t.tree.nodes[i].need_count > 0) { /* 27003, "Requires:" */
+                const char *word = ps2_ui_string(27003);
+                int found = 0;
+                word += strspn(word, " \r\n");
+                for(int k = first; k < line_count; ++k)
+                    found |= strstr(texts[k], word) != NULL;
+                assert(found);
+            }
             snprintf(scene, sizeof scene, "tree %d help %d", civ, i);
             check(scene, first, line_count, 0);
         }
@@ -279,6 +293,14 @@ static void check_texts(void) {
             draw(&t);
             snprintf(scene, sizeof scene, "tree %d window %d", civ, window);
             check(scene, first, line_count, 0);
+            for(int k = 0; window == DC_TREE_CIV && k < 9; ++k) { /* wherever it is asked for */
+                static const int xs[3] = {4, 320, 635}, ys[3] = {60, 224, 444};
+                t.press_x = xs[k % 3];
+                t.press_y = ys[k / 3];
+                draw(&t);
+                snprintf(scene, sizeof scene, "tree %d civilization at %d", civ, k);
+                check(scene, first, line_count, 0);
+            }
         }
         dc_tech_tree_close(&t);
     }

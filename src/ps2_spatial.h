@@ -20,6 +20,7 @@ typedef struct {
     int32_t priority;               /* map+B4 + terrain*1A0 */
     uint8_t enabled;                /* map+8C + terrain*1A0 */
     uint8_t blend;                  /* map+B8 + terrain*1A0, row of 489B00 */
+    uint8_t colors[3];              /* map+BC + terrain*1A0: minimap, by slope */
 } ps2_terrain_definition_t;
 
 enum { PS2_TERRAIN_OVERLAY_KINDS = 17 };
@@ -97,9 +98,12 @@ int ps2_func_1F24A0(ps2_obstruction_pool_t *self, ps2_obstruction_record_t *reco
  * NULL is accepted. */
 void ps2_obstruction_pool_release(ps2_obstruction_pool_t *self);
 
-/* DC: goes up whenever obstruction bit 4000 or the terrain of a map tile
- * changes, the only things that the navigation grids are made from. */
+/* DC: one of them goes up whenever obstruction bit 4000 or the terrain of a
+ * map tile changes, the only things that the navigation grids are made from:
+ * the first for the whole map, the others for each part of 16x16 tiles. */
 extern uint32_t ps2_navigation_source_version;
+enum { PS2_NAVIGATION_PARTS = 13 };
+extern uint32_t ps2_navigation_part_version[PS2_NAVIGATION_PARTS][PS2_NAVIGATION_PARTS];
 
 typedef int (*ps2_obstruction_changed_t)(void *context, int32_t x0, int32_t y0,
                                           int32_t x1, int32_t y1);

@@ -1,5 +1,7 @@
 /* Trebuchets in a running game: they fold to move and unfold to fire. */
 #include "ps2_live_test_game.h"
+#include "dc_live_play.h"
+#include "ps2_ui.h"
 
 enum { FOLDED = 331, READY = 42 };
 
@@ -25,6 +27,32 @@ static int has_button(const ps2_live_world_t *w, int wanted) {
     for(int i = 0; i < n; ++i)
         found |= buttons[i].kind == wanted;
     return found;
+}
+
+static int percent = -1;
+
+static void read_line(const ps2_ui_text_probe_t *line) {
+    int value;
+    char last = 0;
+    if(line->length < 8) {
+        char text[8] = {0};
+        memcpy(text, line->text, line->length);
+        if(sscanf(text, "%d%c", &value, &last) == 2 && last == '%')
+            percent = value;
+    }
+}
+
+/* 2E9630: the panel says how much of it is done. */
+static void check_done(const ps2_live_world_t *w, const ps2_object_t *o) {
+    static uint16_t frame[640 * 448];
+    int16_t done = -1;
+    assert(ps2_func_347810(ps2_func_139860(o->fCC), &done) > 0);
+    percent = -1;
+    ps2_ui_text_probe = read_line;
+    assert(dc_live_play_render_host(w, "build/disc/ALL_DATA.BIN", o->x, o->y, frame, 640, 448, 640) == 0);
+    ps2_ui_text_probe = NULL;
+    printf("%d%% done, the panel says %d\n", done, percent);
+    assert(done > 0 && done < 100 && percent == done);
 }
 
 static int until(ps2_live_world_t *w, const ps2_object_t *o, int id, int limit) {
@@ -57,6 +85,7 @@ static void check_one(void) {
     assert(ps2_live_world_pack_selected(w, 1) == 0 && ps2_live_world_pack_selected(w, 0) == 1);
     ticks(w, 30);
     assert(kind(o) == 0x7D && ps2_live_world_pack_selected(w, 0) == 0);
+    check_done(w, o);
     reload(&w, &session, 77); /* half unfolded */
     o = still(w, id);
     printf("unfolds in %d ticks\n", 30 + until(w, o, READY, 600));
@@ -77,6 +106,8 @@ static void check_one(void) {
     assert(ps2_live_world_pack_selected(w, 1) == 1);
     ticks(w, 40);
     assert(kind(o) == 0x7C);
+    choose(w, &o, 1);
+    check_done(w, o);
     reload(&w, &session, 77); /* half folded */
     o = still(w, id);
     printf("folds in %d ticks\n", 40 + until(w, o, FOLDED, 600));
@@ -257,10 +288,61 @@ static void check_training(void) {
     stop(w, session);
 }
 
+/* A castle takes the order to attack, and the player hears of what is too
+ * close or too far to be hit. */
+static void check_ranges(void) {
+    ps2_campaign_session_t *session;
+    float at[2], to[2], hits;
+    ps2_live_world_t *w = start(77, PS2_RULES_CURRENT, &session, NULL);
+    ps2_object_t *castle, *mangonel, *near_house, *far_house, *second;
+    const char *close = ps2_ui_string(0xBFB), *away = ps2_ui_string(0xBFC);
+    int t;
+    ticks(w, 20);
+    war(w);
+    find_field(w, 27.0f, at, to);
+    castle = add(w, 1, 82, at, 0.0f);
+    near_house = add(w, 2, HOUSE, at, 7.0f);
+    second = add(w, 2, HOUSE, (float[2]){at[0], at[1] + 3.0f}, 7.0f);
+    far_house = add(w, 2, HOUSE, at, 20.0f);
+    ticks(w, 5);
+    choose(w, &castle, 1);
+    for(int k = 0; k < 2; ++k) { /* the one it is told to, whichever */
+        ps2_object_t *target = k ? second : near_house;
+        w->chat_text[0] = 0;
+        hits = target->hitpoints;
+        assert(ps2_live_world_would_attack(w, target) == 1);
+        assert(ps2_live_world_order(w, target, target->x, target->y) == 1);
+        assert(w->chat_text[0] == 0 && castle->f15B == 0);
+        for(t = 0; t < 600 && target->hitpoints == hits; ++t)
+            ticks(w, 1);
+        printf("castle hits house %d after %d ticks\n", k, t);
+        assert(t < 600);
+    }
+    hits = far_house->hitpoints;
+    assert(ps2_live_world_order(w, far_house, far_house->x, far_house->y) >= 0);
+    assert(strcmp(w->chat_text, away) == 0);
+    ticks(w, 200);
+    assert(far_house->hitpoints == hits && castle->f15B == 0);
+    w->chat_text[0] = 0;
+    assert(ps2_live_world_order(w, NULL, at[0], at[1] + 5.0f) == 1 && castle->f15B != 0);
+    assert(w->chat_text[0] == 0); /* its gather point */
+    mangonel = add(w, 1, 280, at, 18.0f);
+    choose(w, &mangonel, 1);
+    assert(ps2_live_world_order(w, far_house, far_house->x, far_house->y) == 1);
+    assert(strcmp(w->chat_text, close) == 0);
+    w->chat_text[0] = 0;
+    assert(ps2_live_world_order(w, second, second->x, second->y) == 1);
+    assert(w->chat_text[0] == 0); /* it can come nearer */
+    assert(ps2_live_world_attack_ground(w, mangonel->x + 1.0f, mangonel->y) == 1);
+    assert(strcmp(w->chat_text, close) == 0);
+    stop(w, session);
+}
+
 int main(int argc, char **argv) {
     FILE *archive = open_game(argc, argv);
     check_one();
     check_training();
+    check_ranges();
     check_group();
     check_computer();
     check_older();

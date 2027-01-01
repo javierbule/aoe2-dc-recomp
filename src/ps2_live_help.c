@@ -19,7 +19,7 @@ enum {
     WITH_SELECTION = 0x487040, ALONE = 0x487A90,    /* 60 records of 11 words */
     RECORDS = 60, RECORD_WORDS = 11,
     PAD = 200, /* the texts of the pad follow those of the mouse */
-    CUR_ACT = 3, CUR_ATTACK = 4, CUR_MONK = 5, CUR_ENTER = 0xE, CUR_BOARD = 0x10
+    CUR_ACT = 3, CUR_ATTACK = 4, CUR_MONK = 5, CUR_BOARD = 0x10
 };
 
 static int32_t word(uint32_t address) {
@@ -102,10 +102,10 @@ int ps2_live_help_hover(const ps2_live_world_t *w, const ps2_object_t *target, i
     }
     *out = hover(0, 0);
     switch(mode) {
-    case 0x68:
+    case PS2_LIVE_POINTER_REPAIR:
     case PS2_LIVE_POINTER_BUILD: *out = hover(7, 0); return 0;
     case PS2_LIVE_POINTER_GROUND: *out = hover(8, 0); return 0;
-    case PS2_LIVE_POINTER_GARRISON: *out = hover(CUR_ENTER, 0); return 0;
+    case PS2_LIVE_POINTER_GARRISON: *out = hover(PS2_LIVE_CURSOR_ENTER, 0); return 0;
     case PS2_LIVE_POINTER_PATROL: *out = hover(0x12, 0xE89 + PAD); return 0;
     case PS2_LIVE_POINTER_FOLLOW: *out = hover(0xB, 0xE87 + PAD); return 0;
     case PS2_LIVE_POINTER_GUARD: *out = hover(9, 0xE86 + PAD); return 0;
@@ -232,10 +232,15 @@ int ps2_live_help_hover(const ps2_live_world_t *w, const ps2_object_t *target, i
             break;
         case 10:
             if((can & CAN_GARRISON) != 0 && state == 2)
-                *out = hover(CUR_ENTER, text + offset);
+                *out = hover(PS2_LIVE_CURSOR_ENTER, text + offset);
             break;
-        case 0xB:
-            if(state == 2 &&
+        case 0xB: {
+            const int shelter = state == 2 && m->f01 != 0 &&
+                (((id == 0x6D || class == 0x34) && (can & CAN_GARRISON) != 0) ||
+                 (id == 0x52 && (can & (CAN_GARRISON | CAN_TOWER)) != 0));
+            if(shelter && mode == PS2_LIVE_POINTER_ENTER)
+                *out = hover(PS2_LIVE_CURSOR_ENTER, 0xE96 + PAD);
+            else if(state == 2 &&
                (((can & HAS_FOOD) != 0 && (id == 0x6D || id == 0x44)) ||
                 ((can & HAS_WOOD) != 0 && (id == 0x6D || id == 0x232)) ||
                 ((can & HAS_ORE) != 0 && (id == 0x6D || id == 0x248)) ||
@@ -247,11 +252,10 @@ int ps2_live_help_hover(const ps2_live_world_t *w, const ps2_object_t *target, i
                 *out = hover(CUR_ACT, 0xEAB + PAD);
             else if((can & CAN_REPAIR) != 0 && damaged)
                 *out = hover(CUR_ACT, 0xE79 + PAD);
-            else if(state == 2 && m->f01 != 0 &&
-                    (((id == 0x6D || class == 0x34) && (can & CAN_GARRISON) != 0) ||
-                     (id == 0x52 && (can & (CAN_GARRISON | CAN_TOWER)) != 0)))
+            else if(shelter)
                 *out = hover(0, text + offset);
             break;
+        }
         default: break;
         }
         if(can == 0 || out->cursor != 0 || out->text != 0)
@@ -343,6 +347,8 @@ static unsigned order_text(const ps2_live_cmd_t *c) {
     case PS2_LIVE_CMD_UNLOAD: return 41014;
     case PS2_LIVE_CMD_UNLOAD_SHIP: return 4907;
     case PS2_LIVE_CMD_BELL: return 41111;
+    case PS2_LIVE_CMD_BACK_TO_WORK: return 41015;
+    case PS2_LIVE_CMD_TREASON: return 41112;
     case PS2_LIVE_CMD_PATROL: return 4938;
     case PS2_LIVE_CMD_ATTACK_GROUND: return 4923;
     case PS2_LIVE_CMD_GUARD: return 4936;
@@ -350,21 +356,32 @@ static unsigned order_text(const ps2_live_cmd_t *c) {
     case PS2_LIVE_CMD_KILL: return 4941;
     case PS2_LIVE_CMD_KILL_YES: return 4930;
     case PS2_LIVE_CMD_KILL_NO:
-    case PS2_LIVE_CMD_GATHER_CANCEL: return 4911;
+    case PS2_LIVE_CMD_CANCEL: return 4911;
     case PS2_LIVE_CMD_STOP: return 4905;
     case PS2_LIVE_CMD_PACK: return 41055;
     case PS2_LIVE_CMD_UNPACK: return 41056;
     case PS2_LIVE_CMD_HEAL: return 4924;
+    case PS2_LIVE_CMD_REPAIR: return 4927;
     case PS2_LIVE_CMD_CONVERT: return 4925;
     case PS2_LIVE_CMD_DROP_RELIC: return 41106;
     case PS2_LIVE_CMD_GATHER: return 4944;
     case PS2_LIVE_CMD_GATHER_OFF: return 4949;
+    case PS2_LIVE_CMD_PAGE: /* 250290, 250540, 250A20 */
+        return c->slot == 14 && c->icon == 0 ? 4911
+            : c->master_id == PS2_LIVE_PANEL_BUILDINGS && c->slot == 0 ? 41061
+            : c->master_id == PS2_LIVE_PANEL_MILITARY && c->slot == 1 ? 41062
+            : c->slot == 13 ? 4912 : c->slot == 14 ? 4918 : 4919;
     default: return 0;
     }
 }
 
 static unsigned half(const uint8_t *p) {
     return (unsigned)p[0] | (unsigned)p[1] << 8;
+}
+
+int ps2_live_help_age_waits(const ps2_live_cmd_t *command) {
+    return command->kind == PS2_LIVE_CMD_TECH && command->off &&
+           command->master_id >= 101 && command->master_id <= 103;
 }
 
 void ps2_live_help_command(const ps2_live_world_t *w, const ps2_live_cmd_t *command, int whole,
@@ -407,13 +424,27 @@ void ps2_live_help_command(const ps2_live_world_t *w, const ps2_live_cmd_t *comm
         return;
     }
     if(text == 0 || text == 0xFFFFu || ps2_ui_string(text)[0] == '\0') {
-        if(!whole)
-            snprintf(out, size, "%s", command->label);
+        if(!whole) /* the label of this one would be cut */
+            snprintf(out, size, "%s", command->kind == PS2_LIVE_CMD_TREASON
+                                          ? ps2_ui_string(40112) : command->label);
         return;
     }
     if(whole) {
         text = command->kind == PS2_LIVE_CMD_TECH && i == 0x198 ? 41113 : text + 20000u;
         ps2_live_help_expand(w, ps2_ui_string(text), master, command, out, size);
+        return;
+    }
+    if(ps2_live_help_age_waits(command)) {
+        /* Not as the original, whose line gives only the price: from its own long
+         * text, the first line and the last sentence, which names the buildings. */
+        char *line, *last = NULL;
+        ps2_live_help_expand(w, ps2_ui_string(text + 20000u), NULL, command, out, size);
+        if((line = strchr(out, '\n')) != NULL) {
+            for(char *at = line; (at = strstr(at, ". ")) != NULL; at += 2)
+                last = at + 2;
+            if(last != NULL)
+                memmove(line + 1, last, strlen(last) + 1);
+        }
         return;
     }
     snprintf(out, size, "%s", ps2_ui_string(text));

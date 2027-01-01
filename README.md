@@ -5,36 +5,53 @@
 **Age of Empires II: The Age of Kings for the Sega Dreamcast**, built from the
 original PlayStation 2 engine.
 
-`aoe2-dc-recomp` is a static recompilation of the original PS2 game engine:
-the MIPS R5900 code, recovered through a public decompilation, is rebuilt as
-native Hitachi SH-4 code and runs on the Dreamcast through a compatibility
-layer for KallistiOS. That layer
-replaces the PS2 hardware services with Dreamcast equivalents:
+`aoe2-dc-recomp` is a port of the original PS2 game engine: its MIPS R5900
+code was read and decompiled for this project, routine by routine, and written
+again in C, which is built as native Hitachi SH-4 code on KallistiOS. The
+sources name the address of the original routine that each part follows. The
+PS2 hardware services are replaced with Dreamcast equivalents:
 
 | PS2 subsystem                  | Dreamcast replacement                       |
 | ------------------------------ | ------------------------------------------- |
-| Emotion Engine (MIPS R5900)    | SH-4 code generated from the decompilation  |
+| Emotion Engine (MIPS R5900)    | The engine written again in C, for the SH-4 |
 | GS / GIF rendering             | PowerVR2 (CLX2) through KOS `pvr`           |
 | SPU2 / IOP sound               | AICA streaming through KOS `snd_stream`     |
 | PSS (MPEG-2) intro movies      | MPEG-1 playback with `pl_mpeg`              |
 | Memory card, pad, CD/DVD files | VMU, Maple controller, ISO9660 `/cd`        |
 
-Status: **[Beta 0.1.3](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.3)
-(experimental pre-release)**. Packaged Builders are available for Windows, macOS
-and Linux (x86-64). See the [changelog](CHANGELOG.md) for what changed.
-The game boots and plays on **real Dreamcast hardware** and in Flycast:
-menus, the 31 campaign missions and Random Map / Regicide / Death Match games
-against up to three AI players. Games can be saved on a VMU.
-As in the PS2 original, skirmishes allow 2–4 players in total: open
-**Settings** in the game lobby and change **Other Players** (1–3).
-The changes made since 0.1.1 have been tested on a Mac and in Flycast, not yet
-on a console. Bugs and missing features remain, among them network play; see
-the [changelog](CHANGELOG.md) for the known gaps and
-the [documentation index](docs/README.md) for the current developer guide and
-the historical investigation notes (Spanish).
+## Status
 
-Since 0.1.1 the disc also includes the original five-language startup selector
-and localized UI text; see [language support and limits](docs/DEVELOPMENT.md#original-language-selection).
+**Version 1.0**. Packaged Builders are available for Windows,
+macOS and Linux (x86-64) on the
+[Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page. The
+[changelog](CHANGELOG.md) lists what changed in each version.
+
+What you can play:
+
+- The 31 campaign missions, and Random Map, Regicide and Death Match games with 2–4 players
+  in total, as on the PS2. Change **Other Players** in the **Settings** of the game lobby.
+- Two consoles can play together with a network adapter in the same home network, with a
+  serial cable or by modem, one calling the telephone number of the other. Both need a disc
+  made with the same version.
+- History, the technology tree, player profiles and saved games on a VMU.
+- English, French, German, Italian and Spanish, chosen when the game starts.
+- The controller, a mouse, and a keyboard with the hotkeys of the original.
+- Several screen resolutions, in **Options**. If the television shows nothing, hold **X and Y**
+  while the game starts to go back to the normal one for that time; then choose
+  another one in **Options** and save, or the next start uses the saved one again.
+
+What has been tested:
+
+- Discs made with the **0.1.1** Builder were booted and played on a real Dreamcast.
+- **0.1.2 and later have not been tried on a real console**, only on a Mac and in the Flycast
+  emulator. The screen resolutions, the keyboard and a controller without a stick have not been
+  tried on real hardware.
+- Games between two consoles have **not been tried on real consoles**. Whole games were played
+  only with the network adapter of two copies of Flycast, with an earlier build of this version. The
+  serial cable and the modem were tried only with simulated lines.
+
+Expect some bugs, above all on a real console. The [documentation index](docs/README.md) leads to the developer
+guide and to the investigation notes (in Spanish).
 
 ## Historical context
 
@@ -52,8 +69,11 @@ hardware.
 >
 > To play, you need **your own original copy** of *Age of Empires II: The Age
 > of Kings* for PlayStation 2. The Builder reads that copy **on your own
-> computer** and generates a Dreamcast disc image for personal use. Do not share
-> the generated `disc.cdi`: it contains the game's copyrighted data.
+> computer** and generates a Dreamcast disc image for personal use.
+>
+> **Do not share the generated `disc.cdi`.** It contains the game's copyrighted data, so it is
+> not published here or anywhere else. Everyone who wants to play must make their own, from
+> their own original disc, with the Builder published in this repository.
 >
 > Age of Empires is a trademark of Microsoft Corporation. This is an
 > unofficial fan project, with no affiliation with or endorsement by Microsoft,
@@ -82,9 +102,6 @@ For reference, the 2048-byte `.iso` dump used for development is
 Download the Builder for your system
 from the [Releases](https://github.com/javierbule/aoe2-dc-recomp/releases) page.
 For local setup and packaging, see the [Builder guide](builder/README.md).
-
-Discs generated with the published 0.1.1 Builder have been booted and played
-on a real Dreamcast console.
 
 ### Windows
 
@@ -121,22 +138,47 @@ It contains only the Builder, no game data. Run it from the folder that holds
 your PS2 image:
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:0.1.3 \
-  "SLES_502.82.iso" -o disc.cdi
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/javierbule/aoe2dc-builder:1.0 \
+  --no-intros "SLES_502.82.iso" -o disc.cdi
+```
+
+The image carries no FFmpeg, so that disc has no intro movies. To have them, make your own image
+with the FFmpeg of Ubuntu once, and then use `aoe2dc-builder-ffmpeg` in the command above,
+without `--no-intros`:
+
+```sh
+docker build -t aoe2dc-builder-ffmpeg - <<'EOF'
+FROM ghcr.io/javierbule/aoe2dc-builder:1.0
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg
+EOF
 ```
 
 ### What the Builder does
 
-Everything happens locally; nothing is downloaded or uploaded.
+Everything happens locally: nothing is uploaded or downloaded.
 
 1. Reads the ISO9660 file system of your PS2 image and verifies the game files.
 2. Extracts the game data (`AGE2.ELF`, `ALL_DATA.BIN`, `DATA.CAT`), builds the
-   menu cursors and converts the three PSS intro movies to MPEG-1 with ffmpeg
-   (included in the app). Untick *Include intro movies* to skip them.
+   menu cursors and converts the three PSS intro movies to MPEG-1 with
+   FFmpeg. Untick *Include intro movies* to skip them.
 3. Adds the Dreamcast port: the scrambled `1ST_READ.BIN` and the `IP.BIN`
    bootstrap.
 4. Writes a bootable, self-booting `.cdi` image (audio + data session, the
    same layout as `cdi4dc`).
+
+### FFmpeg for the intro movies
+
+The Builder does not carry FFmpeg and does not download it. It uses the one installed on your
+computer, if it can convert the movies. If there is none, install it from its official page,
+<https://ffmpeg.org/download.html>, which links to programs for each system:
+
+- **Windows:** extract the one you download, and choose its `ffmpeg.exe` when the Builder asks,
+  or add its folder to the `PATH`.
+- **macOS:** the same, or with [Homebrew](https://brew.sh): `brew install ffmpeg`.
+- **Linux:** use the package of your distribution; on Debian and Ubuntu, `sudo apt install ffmpeg`.
+
+You can also build the disc without the intro movies. On the command line, `--ffmpeg PROGRAM`
+uses the one you say and `--no-intros` goes without the movies.
 
 ### Playing
 
@@ -165,13 +207,6 @@ The [development guide](docs/DEVELOPMENT.md) describes the prerequisites,
 source layout, test targets and generated files. The usual first build is:
 
 ```sh
-# Public decompilation the engine is recompiled from (not vendored)
-git clone https://github.com/samuelcaldas/age-of-empires-2-decomp \
-    third_party/age-of-empires-2-decomp
-# The published 0.1.3 executable also has three small local changes to it;
-# see docs/DEVELOPMENT.md.
-git -C third_party/age-of-empires-2-decomp checkout 505de76dfcb1f3a2eab081a4370d517cb16025ee
-
 source ~/dctools/kos/environ.sh
 # Set up builder/.venv first, as described in builder/README.md.
 bash build.sh "/absolute/path/to/your/PS2.iso"
@@ -191,8 +226,10 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
 
 1. `make builder-payload`.
 2. Follow the [release checklist](builder/README.md#release-checklist), including
-   the runtime redistribution review. The tag must match the Builder version
-   (`v0.1.3` for version `0.1.3`).
+   the runtime redistribution review. The version is written only in
+   `builder/aoe2dc_builder/__init__.py`; the game and the Builder take it from there, and
+   `make builder-payload` refuses a program of another version. The tag must match it
+   (`v1.0` for version `1.0`).
 3. Create a draft GitHub release and attach `build/aoe2dc-payload.zip`
    before publishing the release.
 4. The [build-release](.github/workflows/build-release.yml) workflow verifies
@@ -202,10 +239,10 @@ The Dreamcast payload needs KallistiOS, so the maintainer builds it locally:
    PyInstaller, plus SHA-256 checksum files. It builds the tagged source and
    smoke-tests each frozen application with synthetic disc headers.
 
-**Antivirus reports for v0.1.1:** Some scanners flag the Windows and Linux
-Builder downloads. We have not established whether these detections are false
+**Antivirus reports:** some scanners flagged the Windows and Linux Builders of
+0.1.1, and may flag later ones. We have not established whether these detections are false
 positives; do not disable your antivirus or add an exclusion to run them.
-Download only from the [official release](https://github.com/javierbule/aoe2-dc-recomp/releases/tag/v0.1.1)
+Download only from the [official releases](https://github.com/javierbule/aoe2-dc-recomp/releases)
 and compare the downloaded file's SHA-256 against its adjacent `.sha256` file.
 On Linux, run `sha256sum -c AoE2DC-Builder-Linux-x86_64.tar.gz.sha256`
 in the download directory; on Windows, use
@@ -223,9 +260,9 @@ that you downloaded the published file, **not** that it is safe.
 | `scripts/`   | Disc and payload build scripts                                 |
 | `builder/`   | Cross-platform Builder app (Python + Tkinter)                  |
 | `config/`    | Dreamcast bootstrap configuration                              |
-| `mk/`        | Host test rules and the generated engine source manifest        |
+| `mk/`        | Host test rules                                                |
 | `docs/`      | Current guides and a separate historical archive                |
-| `third_party/` | `pl_mpeg`, AICA driver and decompilation source reference    |
+| `third_party/` | `pl_mpeg` and the AICA driver                                |
 
 `PS2/`, `assets/`, `build/`, `.local/` and the Builder's environment and
 outputs are local-only and ignored by Git. Compiler outputs are never written
@@ -233,16 +270,25 @@ into `src/`. See the [directory policy](docs/DEVELOPMENT.md#directory-policy).
 
 ## Credits
 
-- **Author:** Javier Bule ([@javierbule](https://github.com/javierbule)).
-- age-of-empires-2-decomp:
-  the public decompilation of the PS2 engine.
-- KallistiOS and its contributors.
-- pl_mpeg by Dominic Szablewski (MIT).
-- The CDI writer in the Builder is a Python port of `cdi4dc` from
-  img4dc by SiZiOUS (GPLv3).
-- FFmpeg, bundled in the Builder through
-  imageio-ffmpeg for the intro
-  movie conversion.
+**Dreamcast port by Javier Bule** ([@javierbule](https://github.com/javierbule)), Spain.
+
+The port is built on the work of others, whose notices must be kept:
+
+- [age-of-empires-2-decomp](https://github.com/samuelcaldas/age-of-empires-2-decomp) by
+  Samuel Caldas, a public decompilation of the PS2 engine. It was a reference for this port,
+  and the executables up to 0.1.3 were built with part of it. It states no licence. Since
+  1.0 nothing of it is used, needed or included.
+- [KallistiOS](https://github.com/KallistiOS/KallistiOS) and its contributors (KOS License).
+- [pl_mpeg](https://github.com/phoboslab/pl_mpeg) by Dominic Szablewski (MIT).
+- The CDI writer of the Builder is a Python port of `cdi4dc`, from
+  [img4dc](https://github.com/sizious/img4dc) by SiZiOUS (GPLv3).
+- [FFmpeg](https://ffmpeg.org) (GPL or LGPL, as each build says) converts the intro movies. It is
+  not included: the Builder runs yours. The Builders up to 0.1.3 carried one.
+
+The licences of KallistiOS and pl_mpeg are also on every generated disc, in its `.TXT` files.
+Those of all that the Builder carries are in `THIRD-PARTY-LICENCES.txt`, inside it and beside it.
+*Age of Empires II: The Age of Kings* is the work of Ensemble Studios, and its PlayStation 2
+version was published by Konami.
 
 ## License
 

@@ -40,9 +40,8 @@ ps2_data/
 dc_data/
 /PS2/
 
-# --- Third-party code fetched locally (see third_party/*-SOURCE.txt) ---
-# The upstream decompilation checkout ships the original AOK.ELF and
-# proprietary Metrowerks compilers: it must never be vendored here.
+# --- Old checkout of the public decompilation, not used since 1.0 ---
+# It ships the original AOK.ELF and proprietary compilers: never add it here.
 /third_party/age-of-empires-2-decomp/
 
 # --- Build outputs ---

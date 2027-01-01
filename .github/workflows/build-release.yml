@@ -109,6 +109,11 @@ jobs:
               make_ps2_iso(image, 'SLES_502.82')
               command = [str(executable), '--cli', str(image), '--verify-only']
               subprocess.run(command, check=True, timeout=120)
+              licences = pathlib.Path(work) / 'licences.txt'
+              subprocess.run([str(executable), '--licences', str(licences)], check=True, timeout=120)
+              shown = licences.read_bytes()
+              if b'GNU GENERAL PUBLIC LICENSE' not in shown or b'numpy' not in shown:
+                  raise SystemExit('The licences are missing')
               make_ps2_iso(image, 'SLUS_200.90')
               result = subprocess.run(command, timeout=120)
               if result.returncode != 1:
@@ -120,12 +125,14 @@ jobs:
         run: |
           mkdir -p out
           cp builder/dist/AoE2DC-Builder.exe "out/${{ matrix.asset }}"
+          cp builder/build/THIRD-PARTY-LICENCES.txt out/
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p out dmg
           cp -R builder/dist/AoE2DC-Builder.app dmg/
+          cp builder/build/THIRD-PARTY-LICENCES.txt dmg/
           ln -s /Applications dmg/Applications
           hdiutil create -volname "AoE2DC Builder" -srcfolder dmg -ov -format UDZO \
             "out/${{ matrix.asset }}"
@@ -135,7 +142,8 @@ jobs:
         run: |
           mkdir -p out
           chmod +x builder/dist/AoE2DC-Builder
-          tar -C builder/dist -czf "out/${{ matrix.asset }}" AoE2DC-Builder
+          cp builder/build/THIRD-PARTY-LICENCES.txt builder/dist/
+          tar -C builder/dist -czf "out/${{ matrix.asset }}" AoE2DC-Builder THIRD-PARTY-LICENCES.txt
 
       - uses: actions/upload-artifact@v4
         with:

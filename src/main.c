@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 #include "dc_kcet_hal.h"
-#include "elf_globals.h"
+#include "dc_video.h"
 #include "player.h"
 #include "ps2_ui.h"
 
@@ -15,12 +15,17 @@ static const char *const intros[] = {
 };
 
 static int show_intros(void) {
-    if(play_movies(intros, 2) < 0) {
+    int result = play_movies(intros, 2);
+    if(result < 0) {
         fprintf(stderr, "intro: playback failed\n");
         return -1;
     }
-    if(dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
-                        DC_SCREEN_KONAMI) != DC_REQUEST_INTRO_FINISHED) {
+    if(result > 0) /* BOOT 140910: START leaves for the title */
+        return 0;
+    result = dc_menu_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF", DC_SCREEN_KONAMI);
+    if(result == DC_REQUEST_INTRO_SKIPPED)
+        return 0;
+    if(result != DC_REQUEST_INTRO_FINISHED) {
         fprintf(stderr, "intro: original Konami screen did not complete\n");
         return -1;
     }
@@ -34,7 +39,7 @@ static int show_intros(void) {
 static int run_request(int request) {
     printf("menu: request %d at %lu ms\n", request, (unsigned long)timer_ms_gettime64());
     if(request == DC_REQUEST_PLAY_SCENARIO)
-        return dc_decomp_play_scenario("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF");
+        return dc_menu_play_scenario("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF");
     return 0;
 }
 
@@ -67,13 +72,9 @@ int main(void) {
     dc_screen_t screen = DC_SCREEN_MAIN;
 #endif
     printf("boot: main at %lu ms\n", (unsigned long)timer_ms_gettime64());
-    vid_set_mode(DM_640x480, PM_RGB565);
+    dc_display_boot();
+    dc_video_start();
     report_video_mode();
-    vid_clear(0, 0, 0);
-    if(elf_globals_load("/cd/AGE2.ELF") != 0) {
-        fprintf(stderr, "boot: cannot read original data from /cd/AGE2.ELF\n");
-        return 1;
-    }
 #if !defined(AOE2DC_AUTOTEST) && !defined(AOE2DC_LIVE_AUTOTEST)
     flashrom_syscfg_t config;
     int language = 0;
@@ -97,12 +98,12 @@ int main(void) {
         fprintf(stderr, "boot: cannot load BIOS-selected language\n");
         return 1;
     }
-    if(dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
+    if(dc_menu_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
                         DC_SCREEN_LANGUAGE) != DC_REQUEST_LANGUAGE_SELECTED) {
         fprintf(stderr, "boot: original language selection did not complete\n");
         return 1;
     }
-    if(dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
+    if(dc_menu_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF",
                         DC_SCREEN_ASPECT) != DC_REQUEST_ASPECT_SELECTED) {
         fprintf(stderr, "boot: display aspect selection did not complete\n");
         return 1;
@@ -113,14 +114,14 @@ int main(void) {
     screen = DC_SCREEN_TITLE;
 #endif
     for(;;) {
-        int r = dc_decomp_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF", screen);
+        int r = dc_menu_screen("/cd/ALL_DATA.BIN", "/cd/AGE2.ELF", screen);
         if(r < 0) {
             fprintf(stderr, "menu: cannot load original menus (AGE2.ELF / ALL_DATA.BIN)\n");
             return 1;
         }
         if(r == 0)
             break;
-        vid_set_mode(DM_640x480, PM_RGB565);
+        dc_video_start();
         int play_result = run_request(r);
         if(play_result < 0)
             fprintf(stderr, "menu: scenario failed; returning after error acknowledgment\n");
@@ -133,7 +134,7 @@ int main(void) {
                 thd_sleep(1000);
         }
 #endif
-        screen = dc_decomp_return_screen();
+        screen = dc_menu_return_screen();
     }
     return 0;
 }

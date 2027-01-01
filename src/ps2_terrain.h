@@ -40,6 +40,8 @@ struct ps2_terrain_update_view {
     const ps2_terrain_placement_t *placements; /* actual master's borrowed metadata */
     size_t placement_count;
     int32_t game_mode;                        /* game+1C8 */
+    uint8_t open_docks;                       /* PS2_RULES_EVENTS: 2D7F90 tells trebuchets by class, not by id,
+                                               * and leaves the objects out of 1C7860 */
     const int16_t *mode7_master_id;           /* game+40C, editor's selected master */
     int (*mode7_can_garrison)(ps2_object_t *blocker,
                                   ps2_object_player_t *current,
@@ -117,5 +119,18 @@ int ps2_func_270A20(ps2_object_t *self,
  * propagate without rolling back any preceding terrain writes. */
 int ps2_func_270E30(ps2_object_t *self,
                     const ps2_building_terrain_view_t *view);
+
+/* DC: with a person at each of two screens the ground under a building changes
+ * at once in both worlds. What the one at this screen has not seen (270A20
+ * would have left it for later) is kept here, only to draw: it is in no sum
+ * and in no saved game. When it is full, more ground shows as it is. */
+typedef struct ps2_hidden_ground {
+    uint16_t count;
+    uint8_t noting, drawn;
+    struct { uint16_t tile; uint8_t before, now; } items[1024];
+} ps2_hidden_ground_t;
+/* Around the drawing: puts the old ground in the map, and the true one back. */
+void ps2_ground_hide(const ps2_object_registry_t *world, int everything_seen);
+void ps2_ground_show(const ps2_object_registry_t *world);
 
 #endif

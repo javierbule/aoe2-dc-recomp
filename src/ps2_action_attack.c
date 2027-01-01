@@ -294,6 +294,18 @@ static int update_lost_target(ps2_action_state_t *self, const ps2_object_registr
         return -1;
     if(idle)
         return finish_done(self, view);
+    if(behavior(owner, &slot) < 0)
+        return -1;
+    if(slot == NULL) {
+        /* DC: only the buildings that shoot have a behaviour here. Whatever it
+         * said, at speed 0 the original ends the order. */
+        if(owner->vtable == NULL || owner->vtable->speed == NULL)
+            return attack_error("missing owner vt+114");
+        if(owner->vtable->speed(owner, &speed) < 0)
+            return -1;
+        if(speed <= 0.0f)
+            return finish_done(self, view);
+    }
     if(behavior_state(owner, &state) < 0)
         return -1;
     if(state->f2E == 0) {

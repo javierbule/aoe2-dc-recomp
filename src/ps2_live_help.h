@@ -21,14 +21,18 @@ enum {
     PS2_LIVE_POINTER_GROUND = 0x64,
     PS2_LIVE_POINTER_CONVERT = 0x65,
     PS2_LIVE_POINTER_HEAL = 0x66,
+    PS2_LIVE_POINTER_REPAIR = 0x68,
     PS2_LIVE_POINTER_UNLOAD = 0x69,
     PS2_LIVE_POINTER_FOLLOW = 0x6A,
     PS2_LIVE_POINTER_GUARD = 0x6B,
     PS2_LIVE_POINTER_PATROL = 0x6D,
     PS2_LIVE_POINTER_GATHER = 0x6F,
     PS2_LIVE_POINTER_GARRISON = 0x71,
-    PS2_LIVE_POINTER_SIGNAL = 0x88
+    PS2_LIVE_POINTER_SIGNAL = 0x88,
+    PS2_LIVE_POINTER_ENTER = 0x100 /* normal, with app+1944 or Alt: shelters first */
 };
+
+enum { PS2_LIVE_CURSOR_ENTER = 0xE };
 
 typedef struct {
     int cursor;    /* frame of the pointer, 0 the arrow */
@@ -45,6 +49,8 @@ int ps2_live_help_hover(const ps2_live_world_t *w, const ps2_object_t *target, i
 void ps2_live_help_expand(const ps2_live_world_t *w, const char *text,
                           const ps2_object_master_t *master, const ps2_live_cmd_t *price,
                           char *out, size_t size);
+/* 250A20: the button of the next age while its two buildings are missing. */
+int ps2_live_help_age_waits(const ps2_live_cmd_t *command);
 /* The two texts of a command button: 248A10's line with the price, and the
  * whole explanation. Empty when it has none. */
 void ps2_live_help_command(const ps2_live_world_t *w, const ps2_live_cmd_t *command, int whole,

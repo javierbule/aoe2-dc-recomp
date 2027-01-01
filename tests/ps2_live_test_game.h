@@ -51,6 +51,9 @@ static ps2_live_world_t *start(int seed, int rules, ps2_campaign_session_t **ses
         ps2_func_119858(loading->start_random);
     w = ps2_live_world_create_consuming(*session, elf_path);
     assert(w != NULL);
+    /* Loading a game of older rules puts its heights right: compare with that. */
+    if(loading == NULL && rules < PS2_RULES_GROUND)
+        assert(ps2_live_world_restore_heights(w) == 1);
     return w;
 }
 
@@ -72,13 +75,24 @@ static int used_groups(const ps2_live_world_t *w) {
     return n;
 }
 
+/* Nothing stands there, whoever has seen it and however steep it is. */
+static inline int empty_site(ps2_live_world_t *w, int16_t id, float x, float y) {
+    ps2_campaign_session_t *session = (ps2_campaign_session_t *)(uintptr_t)w->session;
+    const int rules = session->rules;
+    int clear;
+    session->rules = rules < PS2_RULES_SITES ? rules : PS2_RULES_SITES - 1;
+    clear = ps2_live_world_site_clear(w, id, x, y);
+    session->rules = rules;
+    return clear;
+}
+
 static int clear_area(ps2_live_world_t *w, float x, float y, int radius) {
     for(int dy = -radius; dy <= radius; ++dy)
         for(int dx = -radius; dx <= radius; ++dx)
             if(x + (float)dx < 3.0f || y + (float)dy < 3.0f ||
                x + (float)dx > (float)w->map_copy.width - 3.0f ||
                y + (float)dy > (float)w->map_copy.height - 3.0f ||
-               ps2_live_world_site_clear(w, HOUSE, x + (float)dx, y + (float)dy) != 1)
+               empty_site(w, HOUSE, x + (float)dx, y + (float)dy) != 1)
                 return 0;
     return 1;
 }

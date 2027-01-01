@@ -279,10 +279,13 @@ static void check_prompts(void) {
 /* Windows of the menu, with each of their rows chosen. */
 static void check_windows(ps2_live_world_t *w) {
     static const struct { int dialog, rows; const char *name; } windows[] = {
-        {DC_LIVE_DIALOG_MENU, 9, "menu"}, {DC_LIVE_DIALOG_OBJECTIVES, 1, "objectives"},
+        {DC_LIVE_DIALOG_MENU, 9, "menu"}, {DC_LIVE_DIALOG_OBJECTIVES, 3, "objectives"},
         {DC_LIVE_DIALOG_QUIT, 2, "quit"}, {DC_LIVE_DIALOG_TIME, 1, "time"},
         {DC_LIVE_DIALOG_MESSAGES, 1, "messages"}, {DC_LIVE_DIALOG_RESTART, 2, "restart"},
-        {DC_LIVE_DIALOG_OPTIONS, 1, "options"}, {DC_LIVE_DIALOG_SCREEN, 7, "screen position"}, {DC_LIVE_DIALOG_MEMORY, 1, "memory"},
+        {DC_LIVE_DIALOG_OPTIONS, 1, "options"}, {DC_LIVE_DIALOG_SCREEN, 8, "screen position"},
+        {DC_LIVE_DIALOG_SAVE_OPTIONS, 2, "save options"}, {DC_LIVE_DIALOG_SAVE_FAILED, 1, "not saved"},
+        {DC_LIVE_DIALOG_VIDEO, 2, "resolution"},
+        {DC_LIVE_DIALOG_MEMORY, 1, "memory"},
         {DC_LIVE_DIALOG_DIPLOMACY, 1, "diplomacy"}, {DC_LIVE_DIALOG_GROUPING, 1, "grouping"},
         {DC_LIVE_DIALOG_SHORTCUTS, 24, "shortcuts"}};
     for(size_t i = 0; i < sizeof windows / sizeof windows[0]; ++i)
@@ -295,7 +298,8 @@ static void check_windows(ps2_live_world_t *w) {
             dc_live_menu_open(&menu, w, &options);
             menu.dialog = windows[i].dialog;
             menu.selected = row;
-            menu.playtime_ms = 359999000u;
+            menu.save_text = 50118;
+            menu.played_ms = 359999000u;
             if(menu.dialog == DC_LIVE_DIALOG_OPTIONS)
                 for(int speed = DC_GAME_SPEED_SLOW; speed <= DC_GAME_SPEED_FAST; ++speed) {
                     menu.options.game_speed = speed;
@@ -303,8 +307,13 @@ static void check_windows(ps2_live_world_t *w) {
                 }
             for(size_t k = 0; k < sizeof menu.shortcut_enabled / sizeof menu.shortcut_enabled[0]; ++k)
                 menu.shortcut_enabled[k] = 1;
+            if(menu.dialog == DC_LIVE_DIALOG_VIDEO || (menu.dialog == DC_LIVE_DIALOG_SCREEN && row == 7))
+                for(menu.options.video = DC_VIDEO_COUNT - 1; menu.options.video > 0; --menu.options.video) {
+                    menu.video_left = 10;
+                    draw_menu(w, windows[i].name, &menu);
+                }
             draw_menu(w, windows[i].name, &menu);
-            if(menu.dialog == DC_LIVE_DIALOG_SCREEN && (row == 0 || row > 4)) { /* its labels fit */
+            if(menu.dialog == DC_LIVE_DIALOG_SCREEN && (row == 0 || row == 5 || row == 6)) { /* its labels fit */
                 static const unsigned labels[3] = {0x260E, 4001, 4002};
                 static const int centers[3] = {0x140, 0xF0, 0x190};
                 const int k = row == 0 ? 0 : row - 4;
@@ -350,7 +359,7 @@ static void check_objects(ps2_live_world_t *w, const float at[2], int drawn) {
         const ps2_object_master_t *m = w->players[1].master[id];
         ps2_object_t *o;
         dc_live_commands_t view = {0};
-        ps2_live_cmd_t buttons[64];
+        ps2_live_cmd_t buttons[DC_LIVE_COMMAND_PAGE_SIZE];
         char scene[64];
         int total = 0;
         if(m == NULL || m->genie_def == NULL || (m->type != 70 && m->type != 80) || m->f44 < 0)
@@ -378,10 +387,14 @@ static void check_objects(ps2_live_world_t *w, const float at[2], int drawn) {
                     if(k == 2 && whole && id == 109)
                         shot("part");
                 }
-            assert(ps2_live_world_list_commands_page(w, 0, buttons, 1, &total) >= 0);
+            for(int page = 0; page < PS2_LIVE_PANELS; ++page) {
+            if(page > 0 && (page == PS2_LIVE_PANEL_MORE ? id != 45 && id != 84 : id != VILLAGER))
+                continue;
+            view = (dc_live_commands_t){.page = page};
+            assert((total = dc_live_commands_list(w, &view, buttons)) >= 0);
             for(int k = 0; k < total && k < 40; ++k) {
                 int before = view.cursor;
-                snprintf(scene, sizeof scene, "object %d button %d", id, k);
+                snprintf(scene, sizeof scene, "object %d page %d button %d", id, page, k);
                 begin();
                 finish(scene, 1, dc_live_play_render_commands_host(w, data_path, view_x, view_y, frame, WIDTH,
                                                                    HEIGHT, WIDTH, &view));
@@ -390,8 +403,8 @@ static void check_objects(ps2_live_world_t *w, const float at[2], int drawn) {
                 {
                     const dc_live_view_host_t help = {.cursor_x = 320, .cursor_y = 200, .whole = 1,
                                                       .commands = &view};
-                    snprintf(scene, sizeof scene, "object %d button %d whole", id, k);
-                    if(!draw_view(w, scene, &help))
+                    snprintf(scene, sizeof scene, "object %d page %d button %d whole", id, page, k);
+                    if(!draw_view(w, scene, &help) && buttons[before].kind != PS2_LIVE_CMD_LABEL)
                         problem(scene, "no whole help", 0, -1);
                     if((id == VILLAGER && k == 0) || (id == 87 && k == 0) || (id == 109 && k == 1) || (id == 12 && k == 0))
                         shot(id == VILLAGER ? "whole" : id == 87 ? "whole archer" : id == 12 ? "whole barracks"
@@ -399,6 +412,7 @@ static void check_objects(ps2_live_world_t *w, const float at[2], int drawn) {
                 }
                 if(dc_live_commands_move(w, &view, 1) < 0 || view.cursor == before)
                     break;
+            }
             }
         }
         assert(ps2_live_world_kill_selected(w) >= 0);
@@ -464,7 +478,7 @@ static void check_help(ps2_live_world_t *w, const float at[2]) {
         {0x250, 0x190}, {0x1D0, 0x1A0}, {0x230, 0x1A0}, {20, 25}, {100, 25}, {180, 25}, {260, 25},
         {340, 25}, {0x1FD, 0x170}};
     static const int orders[] = {DC_LIVE_TARGET_UNLOAD, DC_LIVE_TARGET_PATROL, DC_LIVE_TARGET_GUARD,
-                                 DC_LIVE_TARGET_FOLLOW, DC_LIVE_TARGET_GATHER, DC_LIVE_TARGET_SIGNAL};
+                                 DC_LIVE_TARGET_FOLLOW, DC_LIVE_TARGET_GATHER, DC_LIVE_TARGET_SIGNAL, DC_LIVE_TARGET_REPAIR};
     ps2_object_t *units[2];
     char scene[64];
     clear_texts(w);
@@ -503,6 +517,11 @@ static void check_help(ps2_live_world_t *w, const float at[2]) {
         const dc_live_view_host_t v = {.cursor_x = 300, .cursor_y = 200, .target = units[1], .menu_lit = 1};
         draw_view(w, "repair", &v);
         shot("repair");
+    }
+    {
+        const dc_live_view_host_t v = {.cursor_x = 300, .cursor_y = 350, .paused = 1};
+        draw_view(w, "paused", &v);
+        shot("paused");
     }
     { /* the flag of the gather point and the mark of an order */
         const dc_live_view_host_t v = {.cursor_x = 300, .cursor_y = 90};
@@ -658,10 +677,19 @@ static void check_times(ps2_live_world_t *w) {
     draw(w, "times");
     assert(line_count > 3);
     const int before = line_count;
-    ticks(w, 21);
+    ticks(w, 400); /* 253F20 and 212770: the time of the world does not count */
+    draw(w, "times");
+    assert(line_count == before);
+    ps2_live_world_age_texts(w, 999);
+    draw(w, "times");
+    assert(line_count == before && w->instruction_left_ms[1] == 1);
+    ps2_live_world_age_texts(w, 51);
     draw(w, "times");
     assert(line_count == before - 1 && w->instruction_left_ms[1] == -1 && w->instruction_left_ms[0] == 0);
-    ticks(w, 180);
+    ps2_live_world_age_texts(w, PS2_LIVE_CHAT_MS - 1051);
+    draw(w, "times");
+    assert(line_count == before - 1);
+    ps2_live_world_age_texts(w, 1);
     draw(w, "times");
     assert(line_count == before - 2 && w->instruction_extra[0][0] == 'B');
     clear_texts(w);

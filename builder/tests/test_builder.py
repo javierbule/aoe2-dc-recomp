@@ -28,6 +28,18 @@ def make_ps2_iso(path, serial, raw=False):
 
 
 class BuilderTest(unittest.TestCase):
+    def test_licences_of_what_the_builder_carries(self):
+        import collect_licences
+        try:
+            import PyInstaller  # noqa: F401
+        except ImportError:
+            self.skipTest('only where the Builder is packed')
+        text = collect_licences.collect()
+        for needed in ('GNU GENERAL PUBLIC LICENSE', 'numpy', 'Python',
+                       'Tcl/Tk', 'pl_mpeg', 'newlib', 'pyinstaller'):
+            self.assertIn(needed, text)
+        self.assertNotIn('ffmpeg', text.lower())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
 

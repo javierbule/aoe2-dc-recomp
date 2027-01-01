@@ -78,7 +78,7 @@ int verify_terrain_case(const int32_t *cfg, const int32_t *definition_words,
     for(int i = 0; i < TERRAIN_TEST_DEFINITIONS; ++i) {
         definitions[i] = (ps2_terrain_definition_t){
             (int16_t)definition_words[i * 3], definition_words[i * 3 + 1],
-            (uint8_t)definition_words[i * 3 + 2], 0
+            (uint8_t)definition_words[i * 3 + 2], 0, {0}
         };
         population[i].count = (int16_t)(cfg[24] & 7);
         for(int j = 0; j < population[i].count; ++j) {
@@ -545,6 +545,21 @@ static void check_type70_placement(void) {
                             &blocked, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 6);
     assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
                             &blocked, 0, 0, 0, 0, 0, 1, &blocker, 0, NULL) == 0);
+    /* 2D7F90: a dock nobody has started lets the ships through, whichever its age. */
+    view.game_mode = 0;
+    other_master.type = blocker.pool_type = 80;
+    other_master.unit_class = 3;
+    other_master.id = 51;
+    blocker.hitpoints = 100.0f;
+    blocker.flags |= 0x800;
+    for(int rule = 0; rule < 2; ++rule) {
+        view.open_docks = (uint8_t)rule;
+        assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                                &blocked, 0, 0, 0, 0, 1, 1, NULL, 0, NULL) == (rule ? 0 : 6));
+    }
+    other_master.unit_class = 51; /* a trebuchet does not */
+    assert(ps2_func_2D7F90(&view, &placement, &owner, 3.5f, 3.5f,
+                            &blocked, 0, 0, 0, 0, 1, 1, NULL, 0, NULL) == 6);
     master.size_x = master.size_y = 0.0f;
     assert(ps2_func_1C7860(&view, &placement, &owner, 9.0f, 3.5f,
                             NULL, 0, 0, 0, 0, 0, 1, NULL, 0, NULL) == 7);

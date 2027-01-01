@@ -590,6 +590,7 @@ typedef struct {
     ps2_path_candidate_state_t *candidates;
     ps2_path_collision_query_view_t *query;
     const ps2_path_polygon_input_view_t *input;
+    uint8_t any_exit;                /* as in the collision search */
 } ps2_path_collision_frontier_view_t;
 
 /* Complete14-word resets of the arrays originally at controller+B4/B8.
@@ -602,7 +603,8 @@ int ps2_func_1EB250(ps2_path_node_t *nodes, size_t node_slots);
 /* Complete1EA7E0 frontier against one actual polygon. State/views, output
  * nodes and optional face IDs are borrowed and remain live. Output slots
  * are indexed by direction, not the duplicate-scan index; count increments
- * only when that direction equals count, as in the original. Physical slots
+ * only when that direction equals count, as in the original; any_exit starts
+ * such a slot afresh instead of adding to an earlier way out. Physical slots
  * are independent of max_results. Existing vertices are retained except
  * for the original f20 reset on direction-slot reuse. Query temporaries and
  * candidate lists remain live for the higher caller's cleanup.
@@ -643,6 +645,8 @@ typedef struct {
     ps2_path_node_t *routes[2];       /* original controller+B4/B8, four nodes each */
     size_t route_slots[2];
     int32_t limit;                   /* original controller+10, NOT pool capacity */
+    uint8_t whole_way;               /* every point before a candidate is in the map */
+    uint8_t any_exit;                /* a way out of the start counts on any side */
 } ps2_path_collision_search_view_t;
 
 /* Complete original1E9150 caller. Views borrow the same actual controller,
@@ -782,7 +786,15 @@ typedef struct {
     size_t diagonal_slots;
     size_t member_id_slots;                 /* native physical extent of object+58 */
     int32_t budget;                         /* actual global GP-7A00 */
+    struct ps2_path_tile_memo *memo;        /* port: NULL searches every time */
 } ps2_path_tile_search_view_t;
+
+/* A unit that cannot reach its target searches again and again. The memo keeps
+ * the way such a search ends with everything it read, and answers for it while
+ * all of that is still the same. */
+struct ps2_path_tile_memo *ps2_path_tile_memo_create(void);
+void ps2_path_tile_memo_release(struct ps2_path_tile_memo *memo);
+uint32_t ps2_path_tile_memo_answers(const struct ps2_path_tile_memo *memo);
 
 /* Complete original1556-word1FF060. This borrows the actual controller,
  * world/costs/global obstruction plane and current object virtuals; it does

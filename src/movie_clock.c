@@ -27,3 +27,9 @@ int64_t movie_period_ns(uint32_t first_count, uint64_t first_ns,
         return fallback_ns;
     return (int64_t)((ns - first_ns) / vblanks);
 }
+
+movie_skip_t movie_skip(int start, int confirm, int cancel, int key, int click) {
+    if(start)
+        return MOVIE_SKIP_ALL;
+    return confirm || cancel || key || click ? MOVIE_SKIP_ONE : MOVIE_SKIP_NONE;
+}

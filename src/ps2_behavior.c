@@ -407,13 +407,12 @@ int ps2_func_150F50(ps2_behavior_state_t *self, uint32_t value,
     }
     self->f138 = value;
     if(self->f35 < self->f32) {
-        free(self->f40);
-        self->f40 = NULL;
-        self->f34 = self->f35;
-        if(self->f34 != 0) {
-            self->f40 = malloc((size_t)self->f34 * sizeof(*self->f40));
-            if(self->f40 == NULL)
-                return behavior_error("func_150F50 queue allocation failed");
+        ps2_behavior_record_t *shorter = self->f35 == 0 ? NULL :
+            malloc((size_t)self->f35 * sizeof(*self->f40));
+        if(shorter != NULL || self->f35 == 0) { /* DC: else the longer one stays */
+            free(self->f40);
+            self->f40 = shorter;
+            self->f34 = self->f35;
         }
     }
     if(self->f34 != 0) {
@@ -506,11 +505,11 @@ int ps2_func_146140(ps2_behavior_state_t *self, struct ps2_object *owner, int32_
     self->f170 = -1;
     self->f30 = 0;
     self->f3C = malloc((size_t)self->f33 * sizeof(*self->f3C));
-    if(self->f3C == NULL && self->f33 != 0)
-        return behavior_error("func_146140 first buffer allocation failed");
+    if(self->f3C == NULL)
+        self->f33 = 0; /* DC: both grow when something comes */
     self->f40 = malloc((size_t)self->f34 * sizeof(*self->f40));
-    if(self->f40 == NULL && self->f34 != 0)
-        return behavior_error("func_146140 second buffer allocation failed");
+    if(self->f40 == NULL)
+        self->f34 = 0;
     if(self->f34 != 0)
         memset(self->f40, 0, (size_t)self->f34 * sizeof(*self->f40));
     for(size_t i = 0; i < self->f34; ++i)

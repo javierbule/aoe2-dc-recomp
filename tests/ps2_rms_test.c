@@ -65,16 +65,12 @@ static void check_ai_mining(ps2_campaign_session_t *session, const char *elf) {
 }
 
 static int command_index(const ps2_live_world_t *w, int kind, int16_t id) {
-    ps2_live_cmd_t commands[DC_LIVE_COMMAND_PAGE_SIZE];
-    int total = 0;
-    assert(ps2_live_world_list_commands_page(w, 0, NULL, 0, &total) == 0);
-    for(int offset = 0; offset < total; offset += DC_LIVE_COMMAND_PAGE_SIZE) {
-        int count = ps2_live_world_list_commands_page(w, offset, commands,
-                                                       DC_LIVE_COMMAND_PAGE_SIZE, NULL);
-        assert(count > 0);
+    ps2_live_cmd_t commands[PS2_LIVE_GRID];
+    for(int page = 0; page < PS2_LIVE_PANELS; ++page) {
+        const int count = ps2_live_world_command_grid(w, page, commands);
         for(int i = 0; i < count; ++i)
-            if(commands[i].kind == kind && commands[i].master_id == id)
-                return offset + i;
+            if(commands[i].kind == kind && commands[i].master_id == id && !commands[i].off)
+                return i;
     }
     return -1;
 }
@@ -244,12 +240,21 @@ static ps2_object_t *research_town_center(ps2_live_world_t *w, int player) {
     return NULL;
 }
 
+/* The button, if the pointer finds it somewhere. */
+static int pointed(const dc_live_commands_t *view, int button) {
+    for(int y = 300; y < 448; y += 5)
+        for(int x = 0; x < 240; x += 5)
+            if(dc_live_commands_hit(view, x, y) == button)
+                return button;
+    return -1;
+}
+
 static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
     dc_live_commands_t view = {0};
     ps2_live_cmd_t commands[DC_LIVE_COMMAND_PAGE_SIZE];
     ps2_object_t *villager = NULL;
     uint8_t seen[PS2_OBJECT_MASTER_LIMIT] = {0};
-    int expected = 0, count, total;
+    int count, repair = -1, garrison = -1, total = 0;
     int16_t preview = -1;
     for(int i = 0; i < w->players[1].objects.count; ++i) {
         ps2_object_t *o = w->players[1].objects.items[i];
@@ -260,91 +265,65 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
     }
     assert(villager != NULL && ps2_live_world_select(w, villager, 0) == 1);
     count = dc_live_commands_list(w, &view, commands);
-    total = view.total;
-    assert(count == DC_LIVE_COMMAND_PAGE_SIZE && total > count);
-    for(int i = 0; i < total; ++i) {
-        count = dc_live_commands_list(w, &view, commands);
-        assert(count > view.cursor);
-        const ps2_live_cmd_t *command = &commands[view.cursor];
-        const ps2_object_master_t *m;
-        if(i == total - 1) { /* the last button is Garrison: it waits for a click */
-            assert(command->kind == PS2_LIVE_CMD_GARRISON && command->icon == 0x45);
-            assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1 &&
-                   preview == DC_LIVE_TARGET_GARRISON);
-            assert(dc_live_play_order_target(w, preview, NULL, 1.0f, 1.0f) == 0);
-            assert(dc_live_play_order_target(w, preview,
-                                             research_town_center(w, 1), 0.0f, 0.0f) == 1);
-            /* On its way there is something to stop. */
-            assert(dc_live_commands_move(w, &view, 1) == 1 && view.total == total + 1);
-            assert(dc_live_commands_list(w, &view, commands) > view.cursor &&
-                   commands[view.cursor].kind == PS2_LIVE_CMD_STOP);
-            assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1);
-            assert(dc_live_commands_list(w, &view, commands) > 0 && view.total == total);
-            view.page = view.cursor = 0;
-            break;
-        }
-        m = w->players[1].master[command->master_id];
-        assert(command->kind == PS2_LIVE_CMD_BUILD && !seen[command->master_id] &&
-               m->type == GENIE_UNIT_BUILDING && m->f42 && !m->f43 &&
-               m->train_location == 118 && m->f144 < 230);
-        seen[command->master_id] = 1;
-        if(i == total - 2) {
-            int objects = w->players[1].objects.count;
-            float wood = w->players[1].resources[1];
-            assert(dc_live_commands_activate(w, &view, view.cursor, &preview) == 1 &&
-                   preview == command->master_id &&
-                   w->players[1].objects.count == objects &&
-                   w->players[1].resources[1] == wood);
-        }
-        assert(dc_live_commands_move(w, &view, 1) == 1);
+    for(int i = 0; i < count; ++i) {
+        repair = commands[i].kind == PS2_LIVE_CMD_REPAIR ? i : repair;
+        garrison = commands[i].kind == PS2_LIVE_CMD_GARRISON ? i : garrison;
     }
-    assert(view.page == 0 && view.cursor == 0);
+    assert(count == view.total && repair >= 0 && garrison >= 0 &&
+           commands[repair].icon == 0x1C && commands[garrison].icon == 0x45);
+    assert(dc_live_commands_activate(w, &view, repair, &preview) == 1 &&
+           preview == DC_LIVE_TARGET_REPAIR);
+    preview = -1;
+    dc_live_commands_wait(&view, -1); /* 2526F0: only Cancel meanwhile */
+    assert(dc_live_commands_activate(w, &view, garrison, &preview) == 1 &&
+           preview == DC_LIVE_TARGET_GARRISON); /* it waits for a click */
+    assert(dc_live_play_order_target(w, preview, NULL, 1.0f, 1.0f) == 0);
+    assert(dc_live_play_order_target(w, preview, research_town_center(w, 1), 0.0f, 0.0f) == 1);
+    /* On its way there is something to stop. */
+    assert(ps2_live_world_stop_selected(w) == 1);
+    memset(&view, 0, sizeof view);
+    assert(dc_live_commands_list(w, &view, commands) == view.total);
+
+    /* 250290 and 250540: every building of the age is in one of the two panels. */
+    for(int page = PS2_LIVE_PANEL_BUILDINGS; page <= PS2_LIVE_PANEL_MILITARY; ++page) {
+        view.page = page;
+        count = dc_live_commands_list(w, &view, commands);
+        for(int i = 0; i < count; ++i) {
+            const int id = commands[i].master_id;
+            if(commands[i].kind != PS2_LIVE_CMD_BUILD)
+                continue;
+            const ps2_object_master_t *m = w->players[1].master[id];
+            assert(!seen[id] && m->type == GENIE_UNIT_BUILDING && m->f42 && !m->f43 &&
+                   m->train_location == 118 && m->f144 < 230);
+            seen[id] = 1;
+            ++total;
+            /* the pointer finds each one where it is drawn */
+            assert(pointed(&view, i) == i);
+        }
+    }
     for(size_t id = 0; id < w->players[1].master_count; ++id) {
         const ps2_object_master_t *m = w->players[1].master[id];
         int eligible = m != NULL && m->type == GENIE_UNIT_BUILDING &&
                        m->f42 && !m->f43 && m->train_location == 118 &&
                        m->f144 < 230 && (m->f77 == 2 || m->f77 == 10);
         assert(seen[id] == eligible);
-        expected += eligible;
     }
-    assert(expected == total - 1);
-    assert(dc_live_commands_list(w, &view, commands) > 0);
-    assert(dc_live_commands_hit(&view, 1, 184, 352) == DC_LIVE_COMMAND_NEXT &&
-           dc_live_commands_hit(&view, 1, 144, 352) == -1);
-    assert(dc_live_commands_hit(&view, 0, 174, 426) == DC_LIVE_COMMAND_NEXT &&
-           dc_live_commands_hit(&view, 0, 174, 424) == 5);
     uint16_t *first = calloc(640u * 448u, sizeof *first);
     uint16_t *second = calloc(640u * 448u, sizeof *second);
     assert(first != NULL && second != NULL);
+    memset(&view, 0, sizeof view);
+    assert(dc_live_commands_list(w, &view, commands) > 0);
     assert(dc_live_play_render_commands_host(w, data_path, villager->x, villager->y,
                                               first, 640, 448, 640, &view) == 0);
-    assert(dc_live_commands_activate(w, &view,
-             dc_live_commands_hit(&view, 1, 184, 352), &preview) == 1 &&
-           view.page == 1);
+    assert(dc_live_commands_activate(w, &view, 0, &preview) == 1 &&
+           view.page == PS2_LIVE_PANEL_BUILDINGS);
     assert(dc_live_play_render_commands_host(w, data_path, villager->x, villager->y,
                                               second, 640, 448, 640, &view) == 0);
     int changed = 0;
-    for(int y = 311; y < 391; ++y)
+    for(int y = 311; y < 432; ++y)
         for(int x = 23; x < 223; ++x)
             changed += first[y * 640 + x] != second[y * 640 + x];
-    assert(changed > 0 &&
-           dc_live_commands_hit(&view, 1, 144, 352) == DC_LIVE_COMMAND_PREVIOUS);
-    assert(dc_live_commands_activate(w, &view, DC_LIVE_COMMAND_PREVIOUS, &preview) == 1 &&
-           view.page == 0);
-    view.page = (total - 1) / DC_LIVE_COMMAND_PAGE_SIZE;
-    assert(dc_live_commands_list(w, &view, commands) > 0 &&
-           dc_live_commands_hit(&view, 1, 184, 352) == -1);
-    int kept = 0;
-    for(int id = 0; id < PS2_OBJECT_MASTER_LIMIT; ++id)
-        if(seen[id] && kept++ >= DC_LIVE_COMMAND_PAGE_SIZE) {
-            assert(ps2_func_204290(&w->native_tech_players[1], id, 0) == 1);
-            seen[id] = 2;
-        }
-    assert(dc_live_commands_list(w, &view, commands) > 0 &&
-           view.total == DC_LIVE_COMMAND_PAGE_SIZE + 1);
-    for(int id = 0; id < PS2_OBJECT_MASTER_LIMIT; ++id)
-        if(seen[id] == 2)
-            assert(ps2_func_204290(&w->native_tech_players[1], id, 1) == 1);
+    assert(changed > 0);
     ps2_object_t *tc = research_town_center(w, 1);
     assert(tc != NULL && ps2_live_world_select(w, tc, 0) == 1 &&
            dc_live_commands_list(w, &view, commands) > 0 &&
@@ -354,7 +333,7 @@ static void check_command_pages(ps2_live_world_t *w, const char *data_path) {
            view.total == 0 && view.page == 0 && view.cursor == 0);
     free(first);
     free(second);
-    printf("native command pages: all %d Dark Age buildings reachable once by Y and pointer, real page render and selection reset OK\n", total - 1);
+    printf("native command panels: all %d Dark Age buildings in their two panels, page render and selection reset OK\n", total);
 }
 
 static void check_command_research(ps2_live_world_t *w, const char *data_path) {
@@ -393,8 +372,7 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
     index = command_index(w, PS2_LIVE_CMD_TECH, 22);
     assert(index >= 0 && command_index(w, PS2_LIVE_CMD_TECH, 101) == -1 &&
            w->native_tech_states[1][101].status == 0);
-    view.page = index / DC_LIVE_COMMAND_PAGE_SIZE;
-    view.cursor = index % DC_LIVE_COMMAND_PAGE_SIZE;
+    view.cursor = index;
     assert(dc_live_commands_list(w, &view, commands) > view.cursor);
     ps2_live_cmd_t loom = commands[view.cursor];
     assert(loom.kind == PS2_LIVE_CMD_TECH && loom.icon >= 0 &&
@@ -415,19 +393,25 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
            player->resources[3] == 0 && tc->f12C->head == NULL &&
            w->native_tech_states[1][22].status == 1);
     player->resources[3] = gold;
-    int pointer = dc_live_commands_hit(&view, 1,
-        24 + (view.cursor % 5) * 40, 312 + (view.cursor / 5) * 40);
+    int pointer = pointed(&view, view.cursor);
     assert(pointer == view.cursor &&
            dc_live_commands_activate(w, &view, pointer, &preview) == 1 &&
            tc->f12C->head->action->kind == 0x67 &&
            w->native_tech_states[1][22].status == 2 &&
            player->resources[3] == gold - loom.gold &&
            player->master[83]->hitpoints == hp);
-    /* Only the bell and the kill button are left while it researches. */
-    assert(dc_live_commands_list(w, &view, commands) == 2 &&
-           commands[0].kind == PS2_LIVE_CMD_BELL && commands[1].kind == PS2_LIVE_CMD_KILL &&
-           dc_live_commands_activate(w, &view, 2, &preview) == 0 &&
-           player->resources[3] == gold - loom.gold);
+    { /* 250A20: nothing to train nor to research meanwhile */
+        const int left = dc_live_commands_list(w, &view, commands);
+        int bell = 0, kill = 0;
+        for(int i = 0; i < left; ++i) {
+            assert(commands[i].kind != PS2_LIVE_CMD_TRAIN && commands[i].kind != PS2_LIVE_CMD_TECH);
+            bell += commands[i].kind == PS2_LIVE_CMD_BELL;
+            kill += commands[i].kind == PS2_LIVE_CMD_KILL;
+        }
+        assert(bell == 1 && kill == 1 &&
+               dc_live_commands_activate(w, &view, left, &preview) == 0 &&
+               player->resources[3] == gold - loom.gold);
+    }
     for(int i = 0; i < 10; ++i)
         assert(ps2_live_world_tick(w, 100) >= 0);
     assert(w->trig_enabled[0] == PS2_TRIGGER_COMPLETED &&
@@ -446,8 +430,8 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
     assert(dc_live_commands_list(w, &view, commands) > 0);
     view.page = view.cursor = 0;
     index = command_index(w, PS2_LIVE_CMD_TECH, 22);
-    for(int i = 0; i < index; ++i)
-        assert(dc_live_commands_move(w, &view, 1) == 1);
+    assert(index >= 0);
+    view.cursor = index;
     assert(dc_live_commands_list(w, &view, commands) > view.cursor &&
            commands[view.cursor].master_id == 22 &&
            dc_live_commands_activate(w, &view, view.cursor, &preview) == 1);
@@ -519,8 +503,7 @@ static void check_command_research(ps2_live_world_t *w, const char *data_path) {
            dc_live_commands_list(w, &view, commands) > 0);
     index = command_index(w, PS2_LIVE_CMD_TECH, 101);
     assert(index >= 0);
-    view.page = index / DC_LIVE_COMMAND_PAGE_SIZE;
-    view.cursor = index % DC_LIVE_COMMAND_PAGE_SIZE;
+    view.cursor = index;
     assert(dc_live_commands_list(w, &view, commands) > view.cursor &&
            commands[view.cursor].food == 500 &&
            dc_live_commands_activate(w, &view, view.cursor, &preview) == 1 &&
@@ -751,9 +734,8 @@ static void check_ai_stop_order(ps2_live_world_t *w) {
                slot->state->f44[0] == -1 && slot->state->f44[2] == -1);
         assert(ps2_func_150920(slot->state, pos, (int16_t)villager->id,
                                0x2BD, -1, 0, 100) == 1 &&
-               w->update_view.behavior_1471F0(slot->state, 50) == -1 &&
-               slot->state->f31 == 1);
-        slot->state->f31 = 0;
+               w->update_view.behavior_1471F0(slot->state, 50) >= 0 &&
+               slot->state->f31 == 0); /* nobody left to guard */
     }
     printf("native AI STOP 0x2C2: queued 202D00 command, 202D60 ownership, 147A50/14CAC0 stop and 149E30/197A90 action clear OK\n");
 }
@@ -786,7 +768,7 @@ static void check_native_training_exit(ps2_live_world_t *w) {
         /* Case0x68 reaches the owner's player118 tail: the 1AAB30 seed is
          * restored with 1AAB70 and 1E9130 clears the controller bounds. */
         ps2_object_t *ai_building = research_town_center(w, 2);
-        uint32_t ai_before = w->unported_ai_notifications;
+        int32_t ai_before = w->ai_notices.count;
         uint32_t expected;
         ps2_func_119858(0x1234);
         (void)ps2_func_119868();
@@ -798,10 +780,10 @@ static void check_native_training_exit(ps2_live_world_t *w) {
                ps2_random_get_state() == expected &&
                w->collision_input.bounds[0] == -1 &&
                w->collision_input.bounds[3] == -1 &&
-               w->unported_ai_notifications == ai_before);
+               w->ai_notices.count == ai_before);
         assert(ai_building != NULL &&
                w->action_make_view.game_vt44(w, 0x68, 2, 83, ai_building->id, 0) == 1 &&
-               w->unported_ai_notifications == ai_before + 1);
+               w->ai_notices.count == ai_before + (w->session->rules >= PS2_RULES_HEIGHTS));
         assert(w->action_make_view.game_vt44(w, 0x68, 1, 83, -12345, 0) == -1);
         assert(w->players[1].vtable->notify_event(&w->players[1], 1, 1, 0x206, 0x266, 0, 0) == 1 &&
                w->players[1].vtable->notify_event(&w->players[1], 1, 1, 0x20C, 0x267, 0, 0) == 1);
@@ -1323,7 +1305,34 @@ static ps2_object_t *find_king(const ps2_live_world_t *w, int player) {
 
 /* 2DD3F0: with application+120A set, a player whose king count is zero loses
  * although the rest of its town still stands; without it nothing changes. */
+/* 310960: a regicide is won by conquest whatever was chosen; the games of
+ * before keep what they had. 386350: a death match and its settings. */
+static void check_mode_settings(const ps2_los_tables_t *los) {
+    char msg[128];
+    ps2_rms_config_t cfg = {.map_size = 120, .player_count = 2, .player_civ = 1, .ai_civ = 2,
+                            .game_mode = PS2_RMS_MODE_REGICIDE, .seed = 0xA144u, .victory = 7,
+                            .victory_time = 5000, .victory_score = 4000, .resources = 3};
+    for(int old = 0; old < 2; ++old) {
+        ps2_campaign_session_t *s;
+        cfg.rules = PS2_RULES_REGICIDE - old;
+        s = ps2_rms_generate_session(&cfg, los, msg, sizeof msg);
+        assert(s != NULL && s->regicide == 1 && s->rules == cfg.rules);
+        assert(s->victory == (old ? 7 : 1) && s->victory_amount == (old ? 5000 : 1));
+        ps2_campaign_session_release(s);
+    }
+    ps2_rms_fix_mode(&cfg);
+    assert(cfg.resources == 3 && cfg.victory_score == 4000);
+    cfg.game_mode = PS2_RMS_MODE_DEATHMATCH;
+    ps2_rms_fix_mode(&cfg);
+    assert(cfg.resources == 0 && cfg.victory_score == 8000 && cfg.victory == 7);
+    cfg.victory_score = 12000;
+    ps2_rms_fix_mode(&cfg);
+    assert(cfg.victory_score == 12000);
+    puts("RMS modes: regicide by conquest from its rules on, death match settings OK");
+}
+
 static void check_regicide(const ps2_los_tables_t *los, const char *elf) {
+    check_mode_settings(los);
     char msg[128];
     for(int players = 2; players <= 4; ++players) {
         for(int human = 0; human <= 1; ++human) {
@@ -1974,8 +1983,7 @@ int main(int argc, char **argv) {
             const ps2_object_t *o = gaia->objects.items[i];
             assert(o != NULL && !(o->flags & 1u) && o->player_index == i);
         }
-        assert(w->object_pool.type25[0].vtable == &w->unit_vtable &&
-               w->object_pool.type25[PS2_POOL_TYPE25_COUNT - 1].vtable == &w->unit_vtable);
+        assert(w->object_pool.type25_vtable == &w->unit_vtable);
     }
 
     {

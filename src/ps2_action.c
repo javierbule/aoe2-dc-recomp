@@ -1340,6 +1340,24 @@ int ps2_func_13AE00(ps2_object_t *self, ps2_object_t *target, float x, float y,
     return 1;
 }
 
+int ps2_action_find_task(ps2_object_t *self, const ps2_object_master_t *master,
+                         ps2_object_t *target, int32_t kind, float x, float y,
+                         const ps2_action_queue_view_t *view, ps2_object_task_t **task) {
+    *task = NULL;
+    if(order_select(master, self, target, kind, x, y, view, task) < 0)
+        return -1;
+    if(*task == NULL && master->fCE != 0)
+        for(size_t i = 0; i < self->owner->master_count && *task == NULL; ++i) {
+            const ps2_object_master_t *other = self->owner->master[i];
+            if(other == NULL || other->unit_class != master->unit_class ||
+               other->type != master->type || other->fCE != master->fCE)
+                continue;
+            if(order_select(other, self, target, kind, x, y, view, task) < 0)
+                return -1;
+        }
+    return *task != NULL;
+}
+
 int ps2_func_139EA0(ps2_object_t *self, ps2_object_t *target, float x, float y,
                     const ps2_action_queue_view_t *view,
                     int (*range_124)(ps2_object_t *, float *), int32_t *kind, float *range) {
@@ -1350,17 +1368,8 @@ int ps2_func_139EA0(ps2_object_t *self, ps2_object_t *target, float x, float y,
         return action_error("missing func_139EA0 original object/master/owner");
     if(target == self)
         return 1;
-    if(order_select(self->master, self, target, -1, x, y, view, &task) < 0)
+    if(ps2_action_find_task(self, self->master, target, -1, x, y, view, &task) < 0)
         return -1;
-    if(task == NULL && self->master->fCE != 0)
-        for(size_t i = 0; i < self->owner->master_count && task == NULL; ++i) {
-            const ps2_object_master_t *other = self->owner->master[i];
-            if(other == NULL || other->unit_class != self->master->unit_class ||
-               other->type != self->master->type || other->fCE != self->master->fCE)
-                continue;
-            if(order_select(other, self, target, -1, x, y, view, &task) < 0)
-                return -1;
-        }
     if(task == NULL)
         return 1;
     *kind = task->data.f06;
@@ -1647,7 +1656,9 @@ int ps2_func_13C0D0(ps2_action_state_t *self, const ps2_object_master_t *master,
         for(; index >= 0; --index) {
             if(list->tasks[index] == NULL)
                 return action_error("missing func_13C0D0 new task");
-            if(list->tasks[index]->data.id == self->command->data.id)
+            if(view != NULL && view->task_by_kind
+                   ? list->tasks[index]->data.f06 == self->command->data.f06
+                   : list->tasks[index]->data.id == self->command->data.id)
                 break;
         }
         if(index < 0)

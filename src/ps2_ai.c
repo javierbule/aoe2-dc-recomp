@@ -2,8 +2,12 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 #include "ps2_ai.h"
+#include "ps2_ai_notice.h"
 #include "ps2_ai_script.h"
+#include "ps2_ai_plan.h"
+#include "ps2_ai_site.h"
 #include "ps2_ai_symbols.h"
+#include "ps2_ai_transport.h"
 #include "ps2_ai_units.h"
 #include "ps2_live_world.h"
 #include "ps2_math.h"
@@ -94,7 +98,10 @@ enum {
     AI_OP_CAN_SELL,
     AI_OP_CAN_BUY,
     AI_OP_SELL_PRICE,
-    AI_OP_BUY_PRICE
+    AI_OP_BUY_PRICE,
+    AI_OP_PLAYER_BUILDINGS,
+    AI_OP_DEFEND_WARBOATS,
+    AI_OP_MULTI
 };
 
 enum {
@@ -112,7 +119,8 @@ enum {
     AI_ACT_RESIGN,
     AI_ACT_SET_SIGNAL,
     AI_ACT_SELL,
-    AI_ACT_BUY
+    AI_ACT_BUY,
+    AI_ACT_RULE
 };
 
 enum {
@@ -159,6 +167,8 @@ typedef struct {
     int civ_id;
     int difficulty;
     const ps2_campaign_session_t *session;
+    char (*rule_names)[40]; /* 142680: rules are told by the order of their names */
+    int rule_name_count;
     int cond_stack[16];
     int cond_sp;
 } ai_compiler_t;
@@ -386,8 +396,10 @@ static int eval_directive_symbol(const ai_compiler_t *comp, const char *sym) {
         return 1;
     if(!s->random_map)
         return 0;
-    /* 2FEAB0: tiny is 120 tiles wide, small 144. The port's smaller maps are tiny. */
-    if(strcmp(sym, s->world->map.width < 144 ? "TINY-MAP" : "SMALL-MAP") == 0 ||
+    /* 2FEAB0: tiny is 120 tiles wide, small 144 and medium 168. Smaller ones, of
+     * before 1.0, are tiny. */
+    if(strcmp(sym, s->world->map.width < 144 ? "TINY-MAP" :
+                    s->world->map.width < 168 ? "SMALL-MAP" : "MEDIUM-MAP") == 0 ||
        strcmp(sym, resources[ai_starting_resources(s) - 1]) == 0 ||
        strcmp(sym, ages[s->starting_age >= 2 && s->starting_age <= 6 ?
                         s->starting_age - 2 : 0]) == 0 ||
@@ -528,8 +540,8 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
         return id;
     }
     if(strcmp(tok, "and") == 0 || strcmp(tok, "or") == 0 || strcmp(tok, "xor") == 0 ||
-       strcmp(tok, "nand") == 0 || strcmp(tok, "nor") == 0) {
-        const int negated = tok[0] == 'n';
+       strcmp(tok, "xnor") == 0 || strcmp(tok, "nand") == 0 || strcmp(tok, "nor") == 0) {
+        const int negated = tok[0] == 'n' || strcmp(tok, "xnor") == 0;
         uint8_t op = strcmp(tok, "and") == 0 || strcmp(tok, "nand") == 0 ? AI_OP_AND :
                      tok[0] == 'x' ? AI_OP_XOR : AI_OP_OR;
         int children[8], nch = 0, i;
@@ -631,7 +643,7 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
             {"idle-farm-count", AI_OP_IDLE_FARMS, CMP},
             {"building-object-count", AI_OP_BUILDING_OBJECTS, CMP},
             {"warboat-count", AI_OP_WARBOATS, CMP},
-            {"defend-warboat-count", AI_OP_WARBOATS, CMP}, /* none attacks yet */
+            {"defend-warboat-count", AI_OP_DEFEND_WARBOATS, CMP},
             {"player-in-game", AI_OP_PLAYER_IN_GAME, WHO},
             {"player-computer", AI_OP_PLAYER_COMPUTER, WHO},
             {"player-human", AI_OP_PLAYER_HUMAN, WHO},
@@ -661,11 +673,15 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
             {"can-afford-complete-wall", AI_OP_FALSE, WHO_ID},
             {"can-build-wall-with-escrow", AI_OP_FALSE, WHO_ID},
             {"can-build-gate-with-escrow", AI_OP_FALSE, ID},
+            {"can-build-wall", AI_OP_FALSE, WHO_ID},
+            {"can-build-gate", AI_OP_FALSE, ID},
+            {"trace-fact", AI_OP_TRUE, ID}, /* 287F00 */
+            {"cc-players-building-count", AI_OP_PLAYER_BUILDINGS, WHO_CMP},
             {"resource-found", AI_OP_FOUND, ID},
             {"sheep-and-forage-too-far", AI_OP_FOOD_TOO_FAR, NONE},
             /* 28BD80: a game over the network. */
-            {"check-multi", AI_OP_FALSE, NONE},
-            /* Not ported yet. */
+            {"check-multi", AI_OP_MULTI, NONE},
+            /* Told apart since PS2_RULES_SCRIPTS (ps2_ai_script.c). */
             {"enemy-captured-relics", AI_OP_FALSE, NONE},
             {"doctrine", AI_OP_FALSE, ID},
         };
@@ -705,6 +721,8 @@ static int parse_cond(ai_compiler_t *comp, tok_stream_t *ts) {
                 nd.a = 1;
             else if(script != 0)
                 nd.op = (uint8_t)script;
+            if(script == PS2_AI_FACT_CAN_WALL || script == PS2_AI_FACT_CAN_GATE)
+                nd.a = strstr(tok, "-with-escrow") == NULL; /* what is set aside stays */
             if(script == PS2_AI_FACT_NUMBER)
                 nd.a = (uint16_t)(ps2_ai_script_number(args[0]) + 1);
             /* 2895A0 and 28A700: technologies 101..105 name the ages. */
@@ -737,6 +755,10 @@ static void parse_action(ai_compiler_t *comp, tok_stream_t *ts,
     memset(&act, 0, sizeof act);
     if(strcmp(tok, "disable-self") == 0) {
         act.kind = AI_ACT_DISABLE_SELF;
+    } else if((strcmp(tok, "enable-rule") == 0 || strcmp(tok, "disable-rule") == 0) && nargs >= 1) {
+        act.kind = AI_ACT_RULE; /* 282840 and 282800 */
+        act.pad = tok[0] == 'd';
+        act.arg1 = lookup_symbol(comp, args[0]);
     } else if(strcmp(tok, "attack-now") == 0) {
         act.kind = AI_ACT_ATTACK_NOW;
     } else if(strcmp(tok, "resign") == 0 && comp->ai->script == NULL) {
@@ -797,6 +819,48 @@ static void parse_action(ai_compiler_t *comp, tok_stream_t *ts,
         comp->ai->actions[aid] = act;
         ++(*act_count);
     }
+}
+
+static int compile_script(ai_compiler_t *comp, const char *name, int depth);
+
+/* 143AD0, load-random: pairs of a weight out of 100 and a script, of which at
+ * most one is loaded. A script without weight is for when none came out. */
+static void compile_random(ai_compiler_t *comp, tok_stream_t *ts, int depth) {
+    const int roll = ps2_func_1AAB30() % 100 + 1;
+    int sum = 0, weight = -1, loaded = 0;
+    char tok[64];
+    while(next_token(&comp->arc, ts, tok, sizeof tok) && strcmp(tok, ")") != 0) {
+        const size_t l = strlen(tok);
+        if(tok[0] != '"') {
+            weight = atoi(tok);
+            continue;
+        }
+        if(l < 2u || tok[l - 1u] != '"')
+            continue;
+        tok[l - 1u] = '\0';
+        if(!loaded && (weight < 0 || (sum < roll && roll <= sum + weight))) {
+            (void)compile_script(comp, tok + 1, depth + 1);
+            loaded = 1;
+        }
+        sum += weight < 0 ? 0 : weight;
+        weight = -1;
+    }
+}
+
+/* 143E00: a rule may have a name before its facts, and several the same. */
+static int rule_name(ai_compiler_t *comp, const char *name) {
+    int i;
+    for(i = 0; i < comp->rule_name_count; ++i)
+        if(strncmp(comp->rule_names[i], name, sizeof *comp->rule_names - 1u) == 0)
+            return i + 1;
+    if(i < 255 && comp->rule_names == NULL)
+        comp->rule_names = calloc(255, sizeof *comp->rule_names);
+    if(i == 255 || comp->rule_names == NULL) {
+        fprintf(stderr, "ps2 ai: too many names of rules\n");
+        return 0;
+    }
+    snprintf(comp->rule_names[i], sizeof *comp->rule_names, "%.39s", name);
+    return comp->rule_name_count = i + 1;
 }
 
 static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
@@ -864,6 +928,9 @@ static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
                 }
             }
             skip_sexpr(&comp->arc, &ts);
+        } else if(strcmp(tok, "load-random") == 0 && comp->session != NULL &&
+                  comp->session->rules >= PS2_RULES_PERSONALITY) {
+            compile_random(comp, &ts, depth);
         } else if(strcmp(tok, "defconst") == 0) {
             char cname[64], cval[64];
             if(next_token(&comp->arc, &ts, cname, sizeof cname) &&
@@ -871,7 +938,7 @@ static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
                 add_const(comp, cname, lookup_symbol(comp, cval));
             skip_sexpr(&comp->arc, &ts);
         } else if(strcmp(tok, "defrule") == 0) {
-            int fact_nodes[16], nfacts = 0, root = -1;
+            int fact_nodes[16], nfacts = 0, root = -1, name = 0;
             uint16_t act_start = (uint16_t)comp->ai->action_count;
             uint16_t act_cnt = 0;
             char sub[64];
@@ -882,7 +949,8 @@ static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
                     int n = parse_cond(comp, &ts);
                     if(n >= 0 && nfacts < 16)
                         fact_nodes[nfacts++] = n;
-                }
+                } else if(nfacts == 0 && isalpha((unsigned char)sub[0]))
+                    name = rule_name(comp, sub);
             }
             if(nfacts == 0) {
                 root = alloc_node(comp->ai);
@@ -914,7 +982,7 @@ static int compile_script(ai_compiler_t *comp, const char *name, int depth) {
                         .action_start = act_start,
                         .action_count = act_cnt,
                         .disabled = 0,
-                        .pad = 0
+                        .name = (uint8_t)name
                     };
                 }
             }
@@ -1044,6 +1112,18 @@ ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
         return NULL;
     }
 
+    if(w != NULL && w->session != NULL && w->session->rules >= PS2_RULES_SITES &&
+       !ps2_ai_site_create(ai)) {
+        ps2_ai_release(ai);
+        return NULL;
+    }
+
+    if(w != NULL && w->session != NULL && w->session->rules >= PS2_RULES_PLAN &&
+       !ps2_ai_plan_create(ai)) {
+        ps2_ai_release(ai);
+        return NULL;
+    }
+
     comp.ai = ai;
     comp.civ_id = -1;
     comp.session = w != NULL ? w->session : NULL;
@@ -1059,10 +1139,12 @@ ps2_ai_player_t *ps2_ai_create_for_player(const ps2_live_world_t *w, int player,
 
     if(compile_script(&comp, sname, 0) != 0) {
         free(comp.consts);
+        free(comp.rule_names);
         ps2_ai_release(ai);
         return NULL;
     }
     free(comp.consts);
+    free(comp.rule_names);
     /* The tables grow by doubling and are read-only from here on. */
     ai->nodes = ai_trim(ai->nodes, ai->node_count, &ai->node_cap, sizeof *ai->nodes);
     ai->actions = ai_trim(ai->actions, ai->action_count, &ai->action_cap,
@@ -1079,6 +1161,8 @@ void ps2_ai_release(ps2_ai_player_t *ai) {
     free(ai->nodes);
     free(ai->actions);
     ps2_ai_units_release(ai);
+    ps2_ai_site_release(ai);
+    ps2_ai_plan_release(ai);
     free(ai);
 }
 
@@ -1275,7 +1359,7 @@ static int count_line(const ps2_live_world_t *w, int p, int32_t id, int is_build
 }
 
 /* 28A2C0 reads a rival's buildings from what the computer has seen (2A0950).
- * The port keeps no such memory: it counts those that stand on explored tiles. */
+ * Before PS2_RULES_MINDS there was no such memory: those on explored tiles. */
 static int count_seen(const ps2_live_world_t *w, int p, int other, int32_t id) {
     const ps2_object_list_t *list = &w->players[other].objects;
     const int16_t *unit = ai_line(id), one[2] = {(int16_t)id, 0};
@@ -1284,6 +1368,15 @@ static int count_seen(const ps2_live_world_t *w, int p, int other, int32_t id) {
         return count_line(w, other, id, 1, 1);
     if(unit == NULL)
         unit = one;
+    if(w->session->rules >= PS2_RULES_MINDS && w->ai_players[p] != NULL &&
+       w->ai_players[p]->units != NULL) {
+        const ps2_ai_units_t *u = w->ai_players[p]->units;
+        for(int32_t i = 0; i < u->sighting_count; ++i)
+            for(int k = 0; k < (unit == one ? 1 : 5) && unit[k] != 0; ++k)
+                count += u->sightings[i].player == other && u->sightings[i].counted &&
+                         u->sightings[i].master == unit[k];
+        return count;
+    }
     for(int16_t i = 0; i < list->count; ++i) {
         const ps2_object_t *o = list->items[i];
         if(o == NULL || o->master == NULL || o->state > 2 ||
@@ -1318,7 +1411,7 @@ static int count_classes(const ps2_live_world_t *w, int p, uint64_t classes, int
 /* What 29EC20, 29F740 and 2A0B30 keep about the resources a computer has seen:
  * the distance from the nearest one of each kind to a building that takes it,
  * whether sheep or bushes are close to one, and which kinds were found. The
- * port looks at them again on each turn, and it does not compare the zones.
+ * port looks at them again on each turn.
  * Computers that do not explore (PS2_RULES_AI_UNITS) know the whole map. */
 typedef struct {
     int distance[4]; /* +360: food, wood, stone, gold; -1 none */
@@ -1329,10 +1422,27 @@ typedef struct {
 
 static ai_resources_t ai_now; /* of the player whose rules are running */
 
-static void ai_look(const ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_resources_t *out) {
+/* 29F260: a building takes what is on its own land. The zones are those of a
+ * villager; NULL before PS2_RULES_MINDS or without one. */
+static const ps2_object_t *ai_walker(const ps2_live_world_t *w, int p) {
+    const ps2_object_list_t *own = &w->players[p].objects;
+    for(int16_t i = 0; i < own->count && w->session->rules >= PS2_RULES_MINDS; ++i)
+        if(own->items[i] != NULL && own->items[i]->master != NULL && own->items[i]->state == 2 &&
+           own->items[i]->master->unit_class == 4)
+            return own->items[i];
+    return NULL;
+}
+
+static int ai_zone(ps2_live_world_t *w, const ps2_object_t *walker, const ps2_object_t *o) {
+    return walker == NULL ? 0 : ps2_ai_units_zone_at(w, walker, ps2_func_123350(o->x),
+                                                     ps2_func_123350(o->y));
+}
+
+static void ai_look(ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_resources_t *out) {
+    const ps2_object_t *walker = ai_walker(w, ai->player_index);
     const ps2_object_list_t *lists[2] = {&w->players[0].objects, &w->players[0].flag1_objects};
     const ps2_object_list_t *own = &w->players[ai->player_index].objects;
-    struct { float x, y; int kinds; } sites[32];
+    struct { float x, y; int kinds, zone; } sites[32];
     int count = 0, town = -1;
     float near[4] = {INFINITY, INFINITY, INFINITY, INFINITY};
     *out = (ai_resources_t){.distance = {-1, -1, -1, -1}, .found = ai->sn[AI_RESOURCES_FOUND]};
@@ -1352,12 +1462,13 @@ static void ai_look(const ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_res
             town = count;
         sites[count].x = o->x;
         sites[count].y = o->y;
+        sites[count].zone = ai_zone(w, walker, o);
         sites[count++].kinds = kinds;
     }
     for(int k = 0; k < 2; ++k)
         for(int16_t i = 0; i < lists[k]->count; ++i) {
             const ps2_object_t *o = lists[k]->items[i];
-            float best = INFINITY, reach;
+            float best = w->session->rules >= PS2_RULES_MINDS ? 255.0f * 255.0f : INFINITY, reach;
             int kind;
             if(o == NULL || o->master == NULL || o->state > 3 || o->carried_amount <= 0.0f ||
                (ai->units != NULL && !ps2_ai_units_knows(w, ai->player_index, o)))
@@ -1369,8 +1480,9 @@ static void ai_look(const ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_res
             case 32: kind = 3; break;
             default: continue;
             }
+            const int zone = ai_zone(w, walker, o);
             for(int s = 0; s < count; ++s)
-                if((sites[s].kinds >> kind & 1) != 0) {
+                if((sites[s].kinds >> kind & 1) != 0 && sites[s].zone == zone) {
                     float dx = sites[s].x - o->x, dy = sites[s].y - o->y;
                     best = fminf(best, dx * dx + dy * dy);
                 }
@@ -1403,6 +1515,45 @@ static int32_t ai_age_time(const ps2_live_world_t *w, int p) {
             if(e->kind == (uint8_t)(age - 1))
                 return (int32_t)(now - e->timestamp / 1000u);
     return (int32_t)now;
+}
+
+/* 2A6540: the buildings that neither research nor train. The next one after the
+ * last that worked takes its turn; an order to a busy one would cancel what it
+ * is doing. */
+static ps2_object_t *find_player_building_for_cmd(const ps2_live_world_t *w, int p,
+                                                  int16_t loc_master) {
+    const ps2_object_list_t *pl = &w->players[p].objects;
+    const ps2_ai_player_t *ai = w->ai_players[p];
+    const int32_t last = ai != NULL ?
+        ai->native_production_buildings[ps2_func_2A6750(loc_master)] : -1;
+    ps2_object_t *first = NULL, *previous = NULL, *latest = NULL;
+    int count = 0;
+    for(int16_t i = 0; i < pl->count && count < 16; ++i) {
+        ps2_object_t *b = pl->items[i];
+        int16_t kind = 0, id, pct;
+        int busy;
+        if(b == NULL || b->state != 2 || b->master == NULL ||
+           b->master->type != GENIE_UNIT_BUILDING || b->master->id != loc_master ||
+           b->fCC == NULL || b->f12C == NULL || b->f14C == NULL)
+            continue;
+        busy = ps2_func_26EC90(b, &kind, &id, &pct, NULL, 0);
+        if(busy < 0 || (busy != 0 && kind == 0x67) || ps2_func_270900(b, &id, &pct) != 0)
+            continue;
+        if(first == NULL)
+            first = b;
+        if(previous != NULL && previous->id == last)
+            return b;
+        previous = latest = b;
+        ++count;
+    }
+    return last == -1 || ps2_func_332E60(&w->registry, last) == NULL ? latest : first;
+}
+
+/* 296490 and 2964E0: a building that can start it now. */
+static int can_work(const ps2_live_world_t *w, int p, int16_t location) {
+    return w->session != NULL && w->session->rules >= PS2_RULES_MINDS
+               ? find_player_building_for_cmd(w, p, location) != NULL
+               : count_player_units(w, p, location, 1, 0) > 0;
 }
 
 static int eval_script(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
@@ -1439,6 +1590,8 @@ static int eval_player(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         return cmp_i32(count_line(w, q, (int16_t)nd->a, 0, 0), nd->cmp, nd->b);
     case AI_OP_PLAYER_BLD_COUNT:
         return cmp_i32(count_line(w, q, (int16_t)nd->a, 1, 1), nd->cmp, nd->b);
+    case AI_OP_PLAYER_BUILDINGS: /* 288E40: what villagers made, +1B1E */
+        return cmp_i32(w->players[q].counts_a.train_118, nd->cmp, nd->b);
     case AI_OP_PLAYER_BLD_SEEN:
         return cmp_i32(count_seen(w, p, q, (int16_t)nd->a), nd->cmp, nd->b);
     default: return eval_script(w, ai, nd, q);
@@ -1481,6 +1634,13 @@ static int eval_players(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         }
     }
     return every;
+}
+
+/* 2E5980 and 2E59E0: neither what is reserved nor what is set aside is for sale. */
+static float free_resource(const ps2_live_world_t *w, const ps2_object_player_t *pl, int id) {
+    return w->session != NULL && w->session->rules >= PS2_RULES_MINDS
+               ? pl->resources[id] - pl->resource_f3C[id] - pl->resource_f4C[id]
+               : pl->resources[id];
 }
 
 static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
@@ -1528,13 +1688,16 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_CAN_TRAIN: { /* 288C80 */
         int32_t mid = ps2_ai_best_unit(pl, nd->b);
         return mid >= 0 && ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 0, 1, !nd->a) > 0 &&
-               count_player_units(w, p, pl->master[mid]->train_location, 1, 0) > 0;
+               can_work(w, p, pl->master[mid]->train_location);
     }
     case AI_OP_CAN_BUILD: { /* 288400, and no such building waiting (2847C0) */
         int32_t mid = nd->b;
         if((ai->script != NULL && ai_built) || mid == 72 || mid == 117 || mid == 155 || mid == 487 || mid == -399 ||
            (mid = ps2_ai_best_unit(pl, mid)) < 0)
             return 0;
+        if(ai->plan != NULL)
+            return ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 1, 1, !nd->a) > 0 &&
+                   !ps2_ai_plan_waiting(ai, ps2_ai_base_unit(mid));
         return ps2_func_2E01E0(pl, (int16_t)mid, 1.0f, NULL, 1, 1, !nd->a) > 0 &&
                count_player_units(w, p, (int16_t)mid, 1, 1) <=
                    count_player_units(w, p, (int16_t)mid, 1, 0);
@@ -1563,12 +1726,18 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         return cmp_i32(count_classes(w, p, UINT64_C(1) << 3 | UINT64_C(1) << 27 |
                                      UINT64_C(1) << 39 | UINT64_C(1) << 49 | UINT64_C(1) << 52, 1),
                        nd->cmp, nd->b);
-    case AI_OP_WARBOATS:
-        return cmp_i32(count_classes(w, p, UINT64_C(1) << 22, 0), nd->cmp, nd->b);
+    case AI_OP_WARBOATS: /* 28BB30 */
+    case AI_OP_DEFEND_WARBOATS: { /* 2898E0: without those of the groups that attack */
+        const int minds = w->session != NULL && w->session->rules >= PS2_RULES_MINDS;
+        int boats = count_classes(w, p, UINT64_C(1) << 22 | (minds ? UINT64_C(1) << 53 : 0), 0);
+        if(minds && nd->op == AI_OP_DEFEND_WARBOATS)
+            boats -= ps2_ai_units_boats_away(ai);
+        return cmp_i32(boats, nd->cmp, nd->b);
+    }
     case AI_OP_CAN_RESEARCH: {
         int16_t tid = (int16_t)nd->b;
         if(native_tech_status(w, p, tid) != 1 ||
-           count_player_units(w, p, native_tech_location(w, tid), 1, 0) == 0)
+           !can_work(w, p, native_tech_location(w, tid)))
             return 0;
         if(ai->script != NULL && !ps2_ai_script_can_research(w, p, tid, nd->a))
             return 0;
@@ -1584,7 +1753,10 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_GAME_TIME: return cmp_i32((int32_t)(w->world_time_ms / 1000u), nd->cmp, nd->b);
     case AI_OP_RANDOM_NUM: return cmp_i32(ai->last_rand, nd->cmp, nd->b);
     case AI_OP_DIFFICULTY: return cmp_i32(w->difficulty, nd->cmp, nd->b);
-    case AI_OP_CIV_SELECTED: return nd->b >= 0;
+    case AI_OP_CIV_SELECTED: /* 289370 */
+        return nd->b >= 0 && (w->session == NULL || w->session->rules < PS2_RULES_MINDS ||
+                              (nd->b < (int)GENIE_CIV_COUNT && w->session->player_civ[p] != NULL &&
+                               w->session->civilizations[nd->b] == w->session->player_civ[p]));
     case AI_OP_SN: return cmp_i32(ai->sn[nd->a & 127u], nd->cmp, nd->b);
     case AI_OP_EVENT:
         return nd->b >= 0 && nd->b < 256 && w->ai_events[nd->b] != 0;
@@ -1600,6 +1772,7 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     case AI_OP_PLAYER_CIV_POP:
     case AI_OP_PLAYER_UNIT_COUNT:
     case AI_OP_PLAYER_BLD_COUNT:
+    case AI_OP_PLAYER_BUILDINGS:
     case AI_OP_PLAYER_BLD_SEEN: return eval_players(w, ai, nd);
     case AI_OP_SOLDIERS: return cmp_i32(count_soldiers(w, p, -1), nd->cmp, nd->b);
     case AI_OP_ATTACK_SOLDIERS: return cmp_i32(count_soldiers(w, p, 1), nd->cmp, nd->b);
@@ -1608,13 +1781,16 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         return nd->a < 4 && cmp_i32(ai_now.distance[nd->a], nd->cmp, nd->b);
     case AI_OP_FOUND: return nd->b >= 0 && nd->b < 4 && (ai_now.found >> nd->b & 1) != 0;
     case AI_OP_FOOD_TOO_FAR: return !ai_now.food_near;
+    case AI_OP_MULTI: /* 28BD80 */
+        return w->session != NULL && w->session->rules >= PS2_RULES_MINDS &&
+               w->session->people != 0;
     case AI_OP_CAN_SELL: /* 288BF0 */
         return nd->b >= 0 && nd->b < 3 && count_player_units(w, p, 84, 1, 0) > 0 &&
-               pl->resources[nd->b] >= 100.0f;
+               free_resource(w, pl, nd->b) >= 100.0f;
     case AI_OP_CAN_BUY: { /* 288A20 */
         int price = nd->b >= 0 && nd->b < 3 && count_player_units(w, p, 84, 1, 0) > 0
                         ? ps2_live_world_market_price(w, p, nd->b, 1) : -1;
-        return price >= 0 && (float)price <= pl->resources[3];
+        return price >= 0 && (float)price <= free_resource(w, pl, 3);
     }
     case AI_OP_SELL_PRICE: /* 2894F0 and 289440 */
     case AI_OP_BUY_PRICE:
@@ -1628,40 +1804,8 @@ static int eval_node(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
     }
 }
 
-/* 2A6540: the buildings that neither research nor train. The next one after the
- * last that worked takes its turn; an order to a busy one would cancel what it
- * is doing. */
-static ps2_object_t *find_player_building_for_cmd(ps2_live_world_t *w, int p,
-                                                  int16_t loc_master) {
-    const ps2_object_list_t *pl = &w->players[p].objects;
-    const ps2_ai_player_t *ai = w->ai_players[p];
-    const int32_t last = ai != NULL ?
-        ai->native_production_buildings[ps2_func_2A6750(loc_master)] : -1;
-    ps2_object_t *first = NULL, *previous = NULL, *latest = NULL;
-    int count = 0;
-    for(int16_t i = 0; i < pl->count && count < 16; ++i) {
-        ps2_object_t *b = pl->items[i];
-        int16_t kind = 0, id, pct;
-        int busy;
-        if(b == NULL || b->state != 2 || b->master == NULL ||
-           b->master->type != GENIE_UNIT_BUILDING || b->master->id != loc_master ||
-           b->fCC == NULL || b->f12C == NULL || b->f14C == NULL)
-            continue;
-        busy = ps2_func_26EC90(b, &kind, &id, &pct, NULL, 0);
-        if(busy < 0 || (busy != 0 && kind == 0x67) || ps2_func_270900(b, &id, &pct) != 0)
-            continue;
-        if(first == NULL)
-            first = b;
-        if(previous != NULL && previous->id == last)
-            return b;
-        previous = latest = b;
-        ++count;
-    }
-    return last == -1 || ps2_func_332E60(&w->registry, last) == NULL ? latest : first;
-}
-
-/* `forward`, when there is one, is the middle of the search. */
-static int find_build_site(ps2_live_world_t *w, int p, int16_t mid, const float *forward,
+/* Games before PS2_RULES_SITES; `forward`, when there is one, is the middle. */
+static int find_old_site(ps2_live_world_t *w, int p, int16_t mid, const float *forward,
                            float *ox, float *oy) {
     const ps2_object_player_t *pl = &w->players[p];
     const ps2_object_master_t *m;
@@ -1736,6 +1880,90 @@ static int find_build_site(ps2_live_world_t *w, int p, int16_t mid, const float 
     return found;
 }
 
+/* 29FE60: what a mining camp is wanted for most. */
+static int ai_mine_for(const ps2_ai_player_t *ai) {
+    return ai_now.distance[3] > ai->script->state.number[0xA6] ? 3 :
+           ai_now.distance[2] > ai->script->state.number[0xA5] ? 2 : -1;
+}
+
+static int find_build_site(ps2_live_world_t *w, ps2_ai_player_t *ai, int16_t mid,
+                           const float *forward, float *ox, float *oy) {
+    if(ai->sites == NULL)
+        return find_old_site(w, ai->player_index, mid, forward, ox, oy);
+    return ps2_ai_site_find(w, ai, mid, forward, ai_mine_for(ai), ox, oy) == 1 ? 0 : -1;
+}
+
+/* 2BA160: a place was found for something of the plan. */
+static int ai_place_planned(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_ai_plan_item_t *item,
+                            const float at[2]) {
+    ps2_object_t *who = ps2_ai_plan_builder(w, ai, at[0], at[1]), *b;
+    int id;
+    if(who == NULL)
+        return 0;
+    id = ps2_live_world_place_building_with(w, ai->player_index, item->type, at[0], at[1], who);
+    if(id == -1)
+        return -1;
+    if(id <= 0) /* 2CD150 */
+        return ps2_ai_plan_failed(w, ai, at[0], at[1], 0, -1, item->uid);
+    if((b = ps2_func_332E60(&w->registry, id)) == NULL)
+        return -1;
+    b->f178 = item->uid;
+    item->going = 1;
+    if(item->type == 0x114)
+        ai->plan->wonder = 1;
+    ps2_ai_site_remember(ai, item->type, ps2_func_123350(at[0]), ps2_func_123350(at[1]),
+                         PS2_AI_PLACE_BUILT); /* 285480 */
+    return 1;
+}
+
+/* 2B0230 case 0xE: a step more in the search for a place. The original stops
+ * after 2 ms (world+9D30, set in 331270), which is about 500 places on its
+ * processor. Time would not repeat, so what is looked at counts: 4 a place. */
+static int ai_keep_looking(ps2_live_world_t *w, ps2_ai_player_t *ai) {
+    enum { TILES = 2000 };
+    ps2_ai_plan_t *plan = ai->plan;
+    ps2_ai_plan_item_t *item = ps2_ai_plan_item(ai, plan->looking);
+    float at[2];
+    int found = 0;
+    if(item != NULL && w->players[ai->player_index].fBA6 != 2) {
+        if(plan->search == NULL)
+            found = ps2_ai_site_begin(w, ai, item->type, item->forward ? plan->middle : NULL,
+                                      plan->mine, &plan->search);
+        if(plan->search != NULL)
+            found = ps2_ai_site_step(plan->search, TILES, &at[0], &at[1]);
+    }
+    if(found == 2)
+        return 1;
+    ps2_ai_site_end(plan->search);
+    plan->search = NULL;
+    plan->looking = 0;
+    return found > 0 ? ai_place_planned(w, ai, item, at) : found;
+}
+
+/* 2B0230 case 0xD: one item of the plan. */
+static int ai_build_planned(ps2_live_world_t *w, ps2_ai_player_t *ai) {
+    ps2_ai_plan_t *plan = ai->plan;
+    ps2_ai_plan_item_t *item;
+    float at[2];
+    if(plan->looking || !ps2_ai_plan_started(w, ai) || plan->wonder ||
+       ps2_ai_plan_builders(w, ai) >= ai->script->state.number[4] ||
+       (item = ps2_ai_plan_next(w, ai)) == NULL)
+        return 0;
+    if(item->forward &&
+       !ps2_ai_script_forward(w, ai, &plan->middle[0], &plan->middle[1]))
+        return 0;
+    if(item->type == 45)
+        return ps2_ai_units_dock_site(w, ai, 45, &at[0], &at[1]) == 1
+                   ? ai_place_planned(w, ai, item, at) : 0;
+    plan->mine = ai_mine_for(ai);
+    if(w->session->rules >= PS2_RULES_SPREAD) {
+        plan->looking = item->uid;
+        return ai_keep_looking(w, ai);
+    }
+    return find_build_site(w, ai, item->type, item->forward ? plan->middle : NULL, &at[0],
+                           &at[1]) == 0 ? ai_place_planned(w, ai, item, at) : 0;
+}
+
 /* Computer players (player+00 != 1) keep a kind0x6E gather, kind0x65 build or
  * kind5 action in its waiting state (3) until the AI retasks the villager. A
  * builder that could not reach its building waits there with it as target. */
@@ -1747,10 +1975,14 @@ static int ai_villager_needs_task(const ps2_object_t *v) {
            (a->target == NULL || a->kind == 0x65);
 }
 
+enum { BOAR = 48 };
+
 /* 0 food, 1 wood, 2 stone, 3 gold; -1 what the computers do not gather yet. */
 static int ai_resource_kind(const ps2_object_t *o) {
     if(o == NULL || o->master == NULL)
         return -1;
+    if(o->master->id == BOAR)
+        return 0;
     if(o->master->id == 50)
         return 0;
     switch(o->master->unit_class) {
@@ -1767,20 +1999,61 @@ static const ps2_object_t *ai_target(const ps2_object_t *v) {
         v->fCC->head->action->target : NULL;
 }
 
+/* The villagers that got work this turn (tactical AI+C70). */
+static struct {
+    int32_t id[PS2_AI_TASKS];
+    int count;
+} ai_sent;
+
+static int ai_was_sent(int32_t id) {
+    for(int i = 0; i < ai_sent.count; ++i)
+        if(ai_sent.id[i] == id)
+            return 1;
+    return 0;
+}
+
+/* 2C0A30: a villager that would come along to hunt a boar. */
+static int ai_joins_hunt(const ps2_ai_player_t *ai, ps2_object_t *v, const ps2_object_t *boar) {
+    const ps2_object_t *target;
+    int kind = -1;
+    float distance;
+    if(v == NULL || v->master == NULL || v->state != 2 || v->f1C != NULL ||
+       v->master->unit_class != 4 || v->fCC == NULL || ps2_ai_units_explorer(ai, v->id))
+        return 0;
+    (void)ps2_ai_script_task_left(ai, v->id, &kind);
+    target = ai_target(v);
+    return kind <= 0 && !(target != NULL && target->master != NULL && target->master->id == BOAR &&
+                          target->state == 2) &&
+           !ai_was_sent(v->id) && ps2_func_2690D0(v, boar, &distance) > 0 && distance < 10.0f;
+}
+
+/* 2BF700 */
+static int ai_hunters(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                      const ps2_object_t *boar) {
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    int n = 0;
+    for(int16_t i = 0; i < own->count; ++i)
+        n += ai_joins_hunt(ai, own->items[i], boar);
+    return n;
+}
+
 /* 295A40: twenty points for each tile from the resource to where it is taken,
  * more or less with the villager's own distance and the kind of food. The
  * first of the cheapest that has room for another villager. */
-static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
-                                      const ps2_object_t *v, int kind) {
+static ps2_object_t *ai_find_resource(ps2_live_world_t *w, ps2_ai_player_t *ai,
+                                      ps2_object_t *v, int kind) {
     static const uint8_t limits[4] = {SN_MAX_FOOD_DROP, SN_MAX_WOOD_DROP, SN_MAX_STONE_DROP,
                                       SN_MAX_GOLD_DROP};
     const int p = ai->player_index;
     const ps2_object_list_t *own = &w->players[p].objects;
     /* 263A30 registers live type10 resources in gaia's flag1 list. */
     const ps2_object_list_t *lists[3] = {&w->players[0].objects, &w->players[0].flag1_objects, own};
-    struct { float x, y; } sites[32];
+    struct { float x, y; int zone; } sites[32];
     ps2_object_t *best = NULL;
     int count = 0, best_cost = 0;
+    const int minds = w->session->rules >= PS2_RULES_MINDS;
+    const int zone = minds ? ps2_ai_units_zone_at(w, v, ps2_func_123350(v->x),
+                                                  ps2_func_123350(v->y)) : 0;
     for(int16_t i = 0; i < own->count && count < 32; ++i) {
         const ps2_object_t *o = own->items[i];
         if(o == NULL || o->master == NULL || o->state != 2 ||
@@ -1788,6 +2061,7 @@ static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_pl
              (kind == 1 && o->master->id == 562) || (kind >= 2 && o->master->id == 584)))
             continue;
         sites[count].x = o->x;
+        sites[count].zone = ai_zone(w, minds ? v : NULL, o);
         sites[count++].y = o->y;
     }
     for(int k = 0; k < 3; ++k)
@@ -1797,16 +2071,22 @@ static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_pl
             int cost, room, limit, animal;
             if(ai_resource_kind(g) != kind || g->carried_amount <= 0.0f ||
                (g->state != 2 && g->state != 3) ||
-               (g->master->id == 50 && k != 2) ||
-               (ai->units != NULL && !ps2_ai_units_knows(w, p, g)))
+               (g->master->id == 50 && k != 2) || (!minds && g->master->id == BOAR) ||
+               (ai->units != NULL && !ps2_ai_units_knows(w, p, g)) ||
+               ps2_ai_site_dangerous(w, ai, ps2_func_123350(g->x), ps2_func_123350(g->y)))
+                continue;
+            const int land = ai_zone(w, minds ? v : NULL, g);
+            if(minds && land != zone)
                 continue;
             for(int s = 0; s < count; ++s) {
+                if(sites[s].zone != land)
+                    continue;
                 dx = sites[s].x - g->x;
                 dy = sites[s].y - g->y;
                 near = fminf(near, dx * dx + dy * dy);
             }
             near = sqrtf(near);
-            animal = g->master->unit_class == 9;
+            animal = g->master->unit_class == 9 || g->master->id == BOAR;
             limit = ai->sn[animal ? SN_MAX_HUNT_DROP : limits[kind]];
             if(limit > 0 && ps2_func_123350(near) > limit)
                 continue;
@@ -1815,7 +2095,9 @@ static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_pl
             far = sqrtf(dx * dx + dy * dy);
             cost = ps2_func_123350(near) * 20 + (far <= 2.0f ? -40 : far > 4.0f ? 40 : 0) -
                    (g->master->unit_class == 58 ? 100 : g->master->unit_class == 7 ? 75 :
-                    g->master->id == 50 ? 50 : 0);
+                    g->master->id == 50 ? 50 : 0) + ps2_ai_units_picked(ai, g);
+            if(minds && animal && g->state > 2 && g->carried_amount > 25.0f)
+                cost -= 25;
             if(best != NULL && cost >= best_cost)
                 continue;
             room = g->master->id == 50 ? 1 : kind == 1 ? 2 : kind >= 2 ? 5 : 4;
@@ -1825,9 +2107,27 @@ static ps2_object_t *ai_find_resource(const ps2_live_world_t *w, const ps2_ai_pl
                     --room;
             if(room <= 0)
                 continue;
+            if(minds) {
+                /* 1FE830 looks for the whole way. Here the zone of the tile
+                 * and a free side say whether there is one. */
+                int way;
+                if(g->master->unit_class == 58 && w->visibility[p] != NULL &&
+                   ps2_func_1378C0(w->visibility[p], ps2_func_123350(g->x),
+                                   ps2_func_123350(g->y)) != 0x0F)
+                    continue;
+                if(g->master->id == BOAR && g->state == 2 && ai->script != NULL &&
+                   ai_hunters(w, ai, g) < ai->script->state.number[0xCC])
+                    continue;
+                if((way = ps2_live_world_free_side(w, v, g)) == 0)
+                    continue;
+                if(way < 0)
+                    break;
+            }
             best = g;
             best_cost = cost;
         }
+    if(!ps2_ai_units_pick(w, ai, best))
+        fprintf(stderr, "ps2 ai: no memory to remember a resource\n");
     return best;
 }
 
@@ -1892,7 +2192,7 @@ static void ai_task_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
         for(int16_t i = 0; i < pl->count && assigned < 2; ++i) {
             ps2_object_t *v = pl->items[i];
             const ps2_object_t *target;
-            int idle, kind, tried = 0;
+            int idle, kind, tried = 0, first = -1;
             if(v == NULL || v->state != 2 || v->master == NULL || v->fCC == NULL ||
                v->master->unit_class != 4 || ps2_ai_units_explorer(ai, v->id) || ai_aboard(w, v))
                 continue;
@@ -1911,6 +2211,13 @@ static void ai_task_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
             }
             if(!idle && (kind < 0 || now[kind] <= want[kind] || v->carried_amount > 0.0f))
                 continue;
+            { /* 2B9B30: not until it has brought enough of what it was sent for */
+                int same = -1;
+                if(ps2_ai_script_task_left(ai, v->id, &same) > 0 && !idle)
+                    continue;
+                if(same >= 0 && ps2_ai_script_task_left(ai, v->id, NULL) > 0 && same < 4)
+                    first = same;
+            }
             for(int turn = 0; turn < 4; ++turn) {
                 ps2_object_t *best;
                 int pick = -1, lack = 0;
@@ -1921,6 +2228,8 @@ static void ai_task_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
                         lack = part;
                     }
                 }
+                if(turn == 0 && first >= 0)
+                    pick = first;
                 if(!idle && lack <= 0)
                     break;
                 tried |= 1 << pick;
@@ -1933,12 +2242,239 @@ static void ai_task_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
                     --now[kind];
                 ++now[pick];
                 ++assigned;
+                ps2_ai_script_task(w, ai, v->id, pick);
                 break;
             }
         }
         for(int k = 0; pass == 0 && k < 4; ++k)
             want[k] = ps2_func_123350((float)(total * ai->sn[percent[k]]) / 100.0f + 0.5f);
     }
+}
+
+/* What 2B9140 counts: `works` are the villagers that gather each kind, `want`
+ * how many there should be and `order` the kinds from the most wanted on. */
+typedef struct {
+    int works[4], want[4], order[4];
+} ai_share_t;
+
+/* What a villager gathers now, its load on the way back included, or -1. */
+static int ai_gathers(const ps2_object_t *v) {
+    const ps2_object_t *target = ai_target(v);
+    int kind;
+    if(ai_villager_needs_task(v))
+        return -1;
+    kind = ai_resource_kind(target);
+    if(kind < 0 && target != NULL && v->carried_amount > 0.0f && v->carried_resource >= 0 &&
+       v->carried_resource < 4 && target->owner == v->owner)
+        kind = v->carried_resource;
+    return kind;
+}
+
+static int ai_gatherer(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
+                       const ps2_object_t *v) {
+    return v != NULL && v->state == 2 && v->master != NULL && v->fCC != NULL &&
+           v->master->unit_class == 4 && !ps2_ai_units_explorer(ai, v->id) && !ai_aboard(w, v);
+}
+
+/* 2B9140. The number 5 limits those that gather (2B1C60). */
+static void ai_share(const ps2_live_world_t *w, const ps2_ai_player_t *ai, ai_share_t *out) {
+    static const uint8_t percent[4] = {0x75, 0x78, 0x77, 0x76}, more[4] = {0x9C, 0x9D, 0x9E, 0x9F};
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    const int32_t *number = ai->script->state.number;
+    int with = 0, all = 0, left;
+    memset(out, 0, sizeof *out);
+    for(int16_t i = 0; i < own->count; ++i) {
+        const ps2_object_t *v = own->items[i];
+        int kind, task = -1;
+        if(!ai_gatherer(w, ai, v))
+            continue;
+        ++all;
+        kind = ai_gathers(v);
+        (void)ps2_ai_script_task_left(ai, v->id, &task);
+        if(kind == 0 && (v->master->id == 0x103 || v->master->id == 0xD6))
+            task = 0;
+        if(task < 0)
+            continue;
+        ++with;
+        if(kind >= 0)
+            ++out->works[task];
+    }
+    if(number[5] != -1 && number[5] < all)
+        all = number[5];
+    left = all;
+    for(int k = 0; k < 4; ++k) {
+        out->want[k] = ps2_func_123350((float)with * (float)(number[percent[k]] + number[more[k]]) /
+                                       100.0f + 0.5f);
+        left -= out->want[k];
+        out->order[k] = k;
+    }
+    for(int k = 0; left > 0 && k < 4; ++k)
+        out->want[k] += ps2_func_123350((float)left * (float)(number[percent[k]] + number[more[k]]) /
+                                        100.0f + 0.5f);
+    for(int a = 0; a < 4; ++a)
+        for(int b = a; b < 4; ++b)
+            if(out->want[out->order[a]] < out->want[out->order[b]]) {
+                const int k = out->order[a];
+                out->order[a] = out->order[b];
+                out->order[b] = k;
+            }
+}
+
+/* 2BAA20: to gather one kind, or with -1 the most wanted that is not in
+ * `tried`. 1 sent, 0 nowhere. */
+static int ai_send(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *v, int kind, int tried,
+                   const ai_share_t *share, int *searches) {
+    ps2_object_t *best = NULL;
+    if(kind >= 0) {
+        --*searches;
+        best = ai_find_resource(w, ai, v, kind);
+    } else
+        for(int i = 0; i < 4 && best == NULL; ++i) {
+            if((tried >> share->order[i] & 1) != 0)
+                continue;
+            kind = share->order[i];
+            --*searches;
+            best = ai_find_resource(w, ai, v, kind);
+            tried |= 1 << kind;
+            if(best != NULL)
+                tried = -1;
+        }
+    if(best == NULL || ps2_func_13A280(v, best, -1, best->x, best->y, best->z,
+                                       &w->action_queue_view) < 0)
+        return 0;
+    ps2_ai_script_task(w, ai, v->id, kind);
+    if(tried == -1)
+        ps2_ai_script_task_short(ai, v->id, 10);
+    if(ai_sent.count < PS2_AI_TASKS)
+        ai_sent.id[ai_sent.count++] = v->id;
+    if(best->master->id == BOAR) { /* 2BF550 */
+        const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+        int more = ai->script->state.number[0xCC] - 1;
+        for(int16_t i = 0; i < own->count && more > 0; ++i) {
+            ps2_object_t *o = own->items[i];
+            if(!ai_joins_hunt(ai, o, best))
+                continue;
+            if(ps2_func_13A280(o, best, -1, best->x, best->y, best->z, &w->action_queue_view) < 0)
+                break;
+            if(ai_sent.count < PS2_AI_TASKS)
+                ai_sent.id[ai_sent.count++] = o->id;
+            --more;
+        }
+    }
+    return 1;
+}
+
+/* 2C1920: again to what it was gathering. */
+static int ai_send_again(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *v, int kind,
+                         const ai_share_t *share, int *searches) {
+    if(ai_send(w, ai, v, kind, 0, share, searches))
+        return 1;
+    ps2_ai_script_task(w, ai, v->id, -1);
+    return 0;
+}
+
+/* 2B9B30, one villager. 1 when it got something else to do. */
+static int ai_employ(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *v,
+                     const ai_share_t *share, int *searches) {
+    const int idle = ai_villager_needs_task(v), gathers = ai_gathers(v);
+    int kind = -1, left = ps2_ai_script_task_left(ai, v->id, &kind), tried = 0;
+    int order[4] = {0, 1, 2, 3}, lack[4];
+    const ps2_object_t *prey = ai_target(v);
+    if(!idle && gathers < 0) /* it builds, repairs, fights, runs */
+        return 0;
+    if(prey != NULL && prey->state == 2 && prey->master != NULL && prey->master->id == BOAR)
+        return 0; /* it fights too, although here its order is to gather */
+    if(v->carried_amount > 0.0f)
+        return idle && ai_send_again(w, ai, v, kind, share, searches);
+    if(kind >= 0 && share->works[kind] <= share->want[kind]) {
+        if(!idle)
+            return 0;
+        if(ai_send_again(w, ai, v, kind, share, searches))
+            return 1;
+        tried = 1 << kind;
+        kind = -1;
+        left = 0;
+    }
+    if(kind >= 0 && left > 0) {
+        if(!idle)
+            return 0;
+        if(ai_send_again(w, ai, v, kind, share, searches))
+            return 1;
+        tried = 1 << kind;
+        kind = -1;
+    }
+    for(int k = 0; k < 4; ++k)
+        lack[k] = share->want[k] < 1 ? -100
+                                     : (share->want[k] - share->works[k]) * 100 / share->want[k];
+    for(int a = 0; a < 3; ++a)
+        for(int b = 0; b < 3; ++b)
+            if(lack[order[b]] < lack[order[b + 1]]) {
+                const int k = order[b];
+                order[b] = order[b + 1];
+                order[b + 1] = k;
+            }
+    for(int i = 0; i < 4; ++i) {
+        const int k = order[i];
+        if((tried >> k & 1) != 0 || share->works[k] >= share->want[k])
+            continue;
+        if(k == kind && !idle)
+            return 0;
+        tried |= 1 << k;
+        if(ai_send(w, ai, v, k, 0, share, searches))
+            return 1;
+    }
+    return (kind < 0 || idle) && ai_send(w, ai, v, -1, tried, share, searches);
+}
+
+/* 2B1EB0 goes through all the villagers, as many as fit in its time. Here it is
+ * so many searches a turn: each one looks at all the resources of the map. */
+static void ai_employ_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai) {
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    ai_share_t share;
+    int searches = 8;
+    ai_sent.count = 0;
+    ai_share(w, ai, &share);
+    for(int idle = 1; idle >= 0; --idle)
+        for(int16_t i = 0; i < own->count && searches > 0; ++i) {
+            ps2_object_t *v = own->items[i];
+            if(ai_gatherer(w, ai, v) && ai_villager_needs_task(v) == idle &&
+               !ai_was_sent(v->id) && ai_employ(w, ai, v, &share, &searches))
+                ai_share(w, ai, &share);
+        }
+}
+
+/* 2C16F0, from 284090: a building where they leave what they gather is up, and
+ * those that gather it look again for the best place. */
+void ps2_ai_new_store(ps2_live_world_t *w, ps2_ai_player_t *ai, const ps2_object_t *b) {
+    const ps2_object_list_t *own = &w->players[ai->player_index].objects;
+    const int id = b->master->id;
+    const int kinds = id == 109 ? 15 : id == 68 ? 1 : id == 562 ? 2 : id == 584 ? 12 : 0;
+    static const uint8_t order[4] = {2, 3, 1, 0};
+    ai_share_t share;
+    int searches = 0;
+    if(kinds == 0 || w->session->rules < PS2_RULES_MINDS || ai->script == NULL)
+        return;
+    ai_sent.count = 0;
+    memset(&share, 0, sizeof share);
+    for(int i = 0; i < 4; ++i)
+        for(int16_t j = 0; (kinds >> order[i] & 1) != 0 && j < own->count; ++j) {
+            ps2_object_t *v = own->items[j];
+            int kind = -1, work;
+            if(!ai_gatherer(w, ai, v) || (ai_gathers(v) < 0 && !ai_villager_needs_task(v)))
+                continue;
+            /* 2C17D0 leaves alone those that fight, build or repair. The building
+             * is finished from inside the action of its builder: an order now
+             * would free that action while it runs. */
+            work = v->fC8 != NULL && ((const ps2_behavior_slot_t *)v->fC8)->state != NULL
+                       ? ((const ps2_behavior_slot_t *)v->fC8)->state->f44[2] : -1;
+            if(work == 600 || work == 0x25A || work == 0x26A ||
+               (v->fCC->head != NULL && v->fCC->head->action != NULL &&
+                v->fCC->head->action->kind == 0x65))
+                continue;
+            (void)ps2_ai_script_task_left(ai, v->id, &kind);
+            if(kind == order[i])
+                (void)ai_send_again(w, ai, v, kind, &share, &searches);
+        }
 }
 
 /* 2BC840: class 43 never joins an attack. Class 18 stays out from difficulty 3
@@ -2007,12 +2543,18 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
 
     if(ai->script != NULL && ps2_ai_defence_step(w, ai) < 0)
         fprintf(stderr, "ps2 ai: player %d could not answer an attack\n", p);
+    if(ps2_ai_notice_step(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not make room\n", p);
     if(ai->units != NULL && ps2_ai_units_walk(w, ai) < 0)
         fprintf(stderr, "ps2 ai: player %d could not explore\n", p);
+    if(ai->plan != NULL && ai->plan->looking && ai_keep_looking(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not look for a place\n", p);
     ai->econ_accum_ms += dt_ms;
     if(ai->econ_accum_ms < 2000u)
         return;
     ai->econ_accum_ms = 0u;
+    if(ps2_ai_units_watch(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not look at the others\n", p);
     ai_look(w, ai, &ai_now);
     ai->sn[AI_RESOURCES_FOUND] = ai_now.found;
     if(ai->script != NULL) {
@@ -2036,6 +2578,11 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
             switch(act->kind) {
             case AI_ACT_DISABLE_SELF:
                 rule->disabled = 1u;
+                break;
+            case AI_ACT_RULE: /* 1418E0 and 141980: all those of the name */
+                for(int k = 0; act->arg1 >= 0 && k < ai->rule_count; ++k)
+                    if(ai->rules[k].name == act->arg1 + 1)
+                        ai->rules[k].disabled = act->pad;
                 break;
             case AI_ACT_SET_SN:
                 if(act->arg0 >= 0 && act->arg0 < 128)
@@ -2063,6 +2610,11 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
             case AI_ACT_GEN_RAND: {
                 int mod = act->arg1 > 0 ? act->arg1 : 10;
                 ai->last_rand = (ps2_func_1AAB30() % mod) + 1;
+                /* D8ED50: all the computers share the number. */
+                for(int q = 0; q < PS2_SCN_MAX_PLAYERS && w->session != NULL &&
+                               w->session->rules >= PS2_RULES_MINDS; ++q)
+                    if(w->ai_players[q] != NULL)
+                        w->ai_players[q]->last_rand = ai->last_rand;
                 break;
             }
             case AI_ACT_TRAIN: {
@@ -2091,6 +2643,12 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                    ps2_func_2E01E0(bp, (int16_t)best, 1.0f, NULL, 1, ai->script != NULL,
                                    ai->script != NULL) <= 0)
                     break;
+                if(ai->plan != NULL) {
+                    if(act->arg0 != 72 && act->arg0 != 117 && act->arg0 != 155 &&
+                       act->arg0 != 487 && act->arg0 != -399)
+                        (void)ps2_ai_plan_add(ai, mid, act->pad != 0);
+                    break;
+                }
                 /* One pending foundation per building type at a time. */
                 if(count_player_units(w, p, (int16_t)best, 1, 1) >
                    count_player_units(w, p, (int16_t)best, 1, 0))
@@ -2098,7 +2656,7 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
                 if(act->pad != 0 && !ps2_ai_script_forward(w, ai, &middle[0], &middle[1]))
                     break;
                 if(ai->units != NULL && mid == 45 ? ps2_ai_units_dock_site(w, ai, mid, &bx, &by) == 1
-                                                  : find_build_site(w, p, mid, act->pad != 0 ? middle : NULL,
+                                                  : find_build_site(w, ai, mid, act->pad != 0 ? middle : NULL,
                                                                     &bx, &by) == 0)
                     (void)ps2_live_world_place_building_for(w, p, mid, bx, by);
                 break;
@@ -2137,8 +2695,16 @@ void ps2_ai_tick(ps2_live_world_t *w, ps2_ai_player_t *ai, uint32_t dt_ms) {
             }
         }
     }
-    ai_task_builders(w, ai);
+    if(ai->plan == NULL)
+        ai_task_builders(w, ai);
+    else if(ps2_ai_plan_tend(w, ai) < 0 || ai_build_planned(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not build\n", p);
     if(ai->units != NULL && ps2_ai_units_tick(w, ai) < 0)
         fprintf(stderr, "ps2 ai: player %d could not order its groups\n", p);
-    ai_task_villagers(w, ai);
+    if(ai->units != NULL && ps2_ai_town_turn(w, ai) < 0)
+        fprintf(stderr, "ps2 ai: player %d could not look after its town\n", p);
+    if(w->session->rules >= PS2_RULES_MINDS && ai->script != NULL)
+        ai_employ_villagers(w, ai);
+    else
+        ai_task_villagers(w, ai);
 }

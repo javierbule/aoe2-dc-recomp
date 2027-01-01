@@ -35,7 +35,7 @@ static int valid_world(const ps2_live_world_t *w, size_t *players) {
        w->registry.player_count != (size_t)w->session->world->player_count ||
        w->registry.ai_active_player < 0 ||
        (size_t)w->registry.ai_active_player >= w->registry.player_count ||
-       w->trigger_accum_ms > 250u ||
+       w->trigger_accum_ms > 1000u ||
        w->ai_scan_accum_ms >= 500u ||
        w->sound_view.world_random > 0x7fffu ||
        w->registry.step_ms < 0 || w->registry.step_ms > 100)

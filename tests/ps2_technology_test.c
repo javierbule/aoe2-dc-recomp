@@ -688,9 +688,10 @@ static void attached_unit_accounting(void) {
     assert(ps2_func_2786F0(&view, &child, &rate) == 1 && rate == 0);
     child_master.unit_class = 4;
     assert(ps2_func_2786F0(&view, &child, &rate) == 1 && rate == 2.5f);
-    divisor[1] = 0;
-    assert(ps2_func_2786F0(&view, &child, &rate) == 1 && rate == 0);
+    divisor[1] = 0; /* 278704 -> 27872C -> 2787F4: the class 4 goes on */
+    assert(ps2_func_2786F0(&view, &child, &rate) == 1 && rate == 2.5f);
     child_master.unit_class = 1;
+    assert(ps2_func_2786F0(&view, &child, &rate) == 1 && rate == 0);
     assert(ps2_func_278870(NULL, &child, NULL, 1) == 1);
     assert(ps2_func_2786F0(NULL, &child, &rate) == -1);
     assert(ps2_func_278FA0(&view, NULL) == -1);

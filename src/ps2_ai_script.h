@@ -68,8 +68,15 @@ typedef struct {
     uint8_t relics[12], wonder[12];
 } ps2_ai_script_state_t;
 
+enum { PS2_AI_TASKS = 50 };
+typedef struct { /* tactical AI+164: what a villager was sent for and has brought */
+    int32_t id, kind, brought;
+} ps2_ai_task_t;
+
 typedef struct ps2_ai_script {
     ps2_ai_script_state_t state;
+    ps2_ai_task_t tasks[PS2_AI_TASKS]; /* since PS2_RULES_NUMBERS */
+    int32_t task_count;
     ps2_ai_wall_segment_t *segments[PS2_AI_WALLS];
     int16_t heard[16][2];      /* victims and attackers of this step */
     int heard_count;
@@ -104,7 +111,14 @@ int ps2_ai_script_forward(const struct ps2_live_world *w, const ps2_ai_player_t 
 /* Once a turn, before the rules. */
 int ps2_ai_script_turn(struct ps2_live_world *w, ps2_ai_player_t *ai);
 
+/* 2BAA20: this villager goes for a resource. 2B9B30: what is left of its number
+ * 0x94 before it may change to another, and which one it was sent for. */
+void ps2_ai_script_task(const struct ps2_live_world *w, ps2_ai_player_t *ai, int32_t id, int kind);
+void ps2_ai_script_task_short(ps2_ai_player_t *ai, int32_t id, int32_t amount); /* no more than this */
+int32_t ps2_ai_script_task_left(const ps2_ai_player_t *ai, int32_t id, int *kind);
+
 /* What the world tells them. Without a script they do nothing. */
+void ps2_ai_script_brought(ps2_ai_player_t *ai, int32_t id, int kind, int32_t amount); /* 2BF0B0 */
 void ps2_ai_script_tribute(ps2_ai_player_t *ai, int from, int resource, int32_t amount);
 void ps2_ai_script_event(ps2_ai_player_t *ai, int player, int event);
 /* 13FB50 and 13FC80. */
@@ -119,7 +133,7 @@ int32_t ps2_ai_base_unit(int32_t id);
 int ps2_ai_walls_start(struct ps2_live_world *w);
 int ps2_ai_walls_turn(struct ps2_live_world *w, ps2_ai_player_t *ai);
 int32_t ps2_ai_walls_value(const struct ps2_live_world *w, const ps2_ai_player_t *ai,
-                           int fact, int perimeter, int32_t wall);
+                           int fact, int perimeter, int32_t wall, int spare);
 int ps2_ai_walls_build(struct ps2_live_world *w, ps2_ai_player_t *ai, int perimeter,
                        int32_t wall);
 int ps2_ai_walls_gate(struct ps2_live_world *w, ps2_ai_player_t *ai, int perimeter);

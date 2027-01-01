@@ -10,6 +10,7 @@
 
 #ifdef _arch_dreamcast
 #include "aica_fw.h"
+#include "aica_reverb.h"
 
 #include <dc/g2bus.h>
 #include <dc/sound/sfxmgr.h>
@@ -98,10 +99,13 @@ typedef struct {
     uint32_t last_note[16];
     uint8_t volume[16], pan[16], expression[16], program[16];
     uint8_t mono[16];
+    uint8_t nrpn; /* CC 0x62: what CC 6 sets */
     uint16_t bend[16];
     /* Channel modulation LFO (FUN_3294): da92, daa8, daaa, daac, daae, dab0. */
     uint8_t mod_amount[16], mod_rate[16], mod_mode[16], mod_dir[16];
     int16_t mod_step[16], mod_value[16], mod_depth[16];
+    ps2_audio_lfo_t vibrato[16], tremolo[16];
+    ps2_audio_glide_t glide[16];
     uint8_t sequence_volume;
     uint16_t tempo; /* SOUNDCD per-timer-call accumulator step */
     uint16_t tick_mul, tick_div;
@@ -118,6 +122,8 @@ static unsigned music_recent_cursor;
 static unsigned music_candidate;
 static uint32_t music_playlist_tick;
 static void music_stop_playback(void);
+/* 114C leaves it at 0x7f and each song sets its own; it is not lost between songs. */
+static uint16_t music_reverb_depth = 0x7f00;
 
 enum {
     MUSIC_NOTE_ON = PS2_MUSIC_NOTE_ON,
@@ -484,6 +490,34 @@ invalid_catalog:
     return audio_error("invalid DATA.CAT bank directory");
 }
 
+int ps2_audio_volume_of(uint32_t sound_id) {
+    if((sound_id >= 0x4000u && sound_id <= 0x4FFFu) ||
+       (sound_id >= 5000u && sound_id <= 0x1963u && ps2_audio_cue_from_id(sound_id) == 0x3100))
+        return 0x50;
+    return 127;
+}
+
+int ps2_audio_repeated(uint32_t cue, uint32_t now_ms) {
+    static struct { uint32_t cue, ms; } last[32];
+    static unsigned next;
+    for(unsigned i = 0; i < 32; ++i)
+        if(last[i].cue == cue && now_ms - last[i].ms < 262u)
+            return 1;
+    last[next].cue = cue;
+    last[next].ms = now_ms;
+    next = (next + 1u) % 32u;
+    return 0;
+}
+
+uint32_t ps2_audio_clock_ms(void) {
+#ifdef _arch_dreamcast
+    return (uint32_t)timer_ms_gettime64();
+#else
+    static uint32_t now;
+    return now += 1000u;
+#endif
+}
+
 int32_t ps2_audio_cue_from_id(uint32_t sound_id) {
     if(sound_id >= 0x4000u && sound_id <= 0x4fffu)
         return (int32_t)sound_id;
@@ -594,6 +628,7 @@ static int audio_resolve_note_in_bank(unsigned bank_index, unsigned program,
     out->center_fine = smpl[0x0c];
     out->sample_pan = smpl[0x0d];
     out->sample_volume = smpl[0x10];
+    out->reverb = (smpl[0x29] & 0x10) != 0;
     out->adsr1 = (uint16_t)rd16(smpl + 0x12);
     out->adsr2 = (uint16_t)rd16(smpl + 0x14);
     out->program_volume = prog[6];
@@ -872,6 +907,8 @@ int ps2_audio_music_start(uint16_t track_id) {
 #ifdef _arch_dreamcast
     if(audio_ensure_snd() != 0)
         return -1;
+    if(aica_reverb_start() == 0)
+        aica_reverb_set_depth(music_reverb_depth);
 #endif
     music.track_id = track_id;
     music.tempo = MUSIC_DEFAULT_STEP;
@@ -894,6 +931,7 @@ int ps2_audio_music_start(uint16_t track_id) {
         music.expression[i] = 127;
         music.program[i] = 0;
         music.bend[i] = 0x2000;
+        music.glide[i].last = 0x3c; /* 38C4 */
         music.last_note[i] = UINT32_MAX;
     }
     music.active = 1;
@@ -943,7 +981,7 @@ int ps2_audio_music_next(void) {
         return audio_error("no active KDT1 music track");
     if(music.automatic) {
 #ifdef _arch_dreamcast
-        uint32_t tick = (uint32_t)(timer_ms_gettime64() * 60u / 1000u);
+        uint32_t tick = (uint32_t)(timer_ms_gettime64() * PS2_AUDIO_VBLANKS / 1000u);
 #else
         uint32_t tick = music.playlist_tick + 1u;
 #endif
@@ -966,6 +1004,21 @@ size_t ps2_audio_music_event_type_count(unsigned type) {
     for(size_t i = 0; i < music.count; ++i)
         count += music.events[i].type == type;
     return count;
+}
+
+/* 4F78 case 0x10: NRPN 16 is the depth of the echo, the same on both sides. */
+static int music_reverb_control(unsigned control, unsigned value) {
+    if(control == 0x62)
+        music.nrpn = (uint8_t)value;
+    else if(control == 0x06 && music.nrpn == 0x10) {
+        music_reverb_depth = (uint16_t)(value << 8);
+        return 1;
+    }
+    return 0;
+}
+
+unsigned ps2_audio_music_reverb_depth(void) {
+    return music_reverb_depth;
 }
 
 unsigned ps2_audio_music_tempo_step(void) {
@@ -991,6 +1044,76 @@ int32_t ps2_audio_bend_units(const ps2_audio_sample_t *sample, unsigned bend) {
     if(bend < 0x2000u)
         return -(int32_t)(((int32_t)sample->bend_down * (int32_t)(0x2000u - bend)) >> 6);
     return ((int32_t)sample->bend_up * (int32_t)(bend - 0x2000u)) >> 6;
+}
+
+void ps2_audio_lfo_set(ps2_audio_lfo_t *lfo, unsigned which, unsigned value) {
+    if(which == 0)
+        lfo->delay = (uint8_t)(value << 1);
+    else if(which == 1)
+        lfo->rate = (uint8_t)value;
+    else if(which == 2) {
+        lfo->depth = lfo->amount = (uint16_t)value;
+        lfo->steps = 0;
+    } else {
+        lfo->steps = (uint8_t)value;
+        if(value != 0 && lfo->depth != 0) {
+            lfo->grow = (uint16_t)(lfo->depth / value);
+            if(lfo->grow == 0)
+                lfo->grow = 1;
+        }
+    }
+}
+
+void ps2_audio_lfo_start(ps2_audio_lfo_t *voice, const ps2_audio_lfo_t *channel) {
+    *voice = *channel;
+    voice->waited = voice->grown = voice->phase = 0;
+    voice->amount = 0;
+}
+
+int ps2_audio_lfo_step(ps2_audio_lfo_t *lfo, unsigned shift) {
+    int phase, wave, value;
+    if(lfo->depth == 0)
+        return 0;
+    if(lfo->waited != lfo->delay) {
+        ++lfo->waited;
+        return 0;
+    }
+    if(lfo->grown < lfo->steps) {
+        lfo->amount = (uint16_t)(lfo->grown == 0 ? lfo->grow : lfo->amount + lfo->grow);
+        ++lfo->grown;
+    } else
+        lfo->amount = lfo->depth;
+    lfo->phase = (uint8_t)(lfo->phase + lfo->rate);
+    phase = lfo->phase < 128 ? lfo->phase : lfo->phase - 256;
+    wave = phase < 0 ? -phase : phase;
+    wave = wave <= 64 ? wave * 2 : 256 - wave * 2;
+    value = (lfo->amount * wave) >> shift; /* towards zero */
+    return phase < 0 ? -value : value;
+}
+
+unsigned ps2_audio_glide_note(ps2_audio_glide_t *glide, unsigned note) {
+    unsigned from = glide->last;
+    glide->now = 0;
+    glide->last = (uint8_t)note;
+    if(glide->time == 0)
+        return note;
+    if(from == note) {
+        glide->step = 0;
+        return note;
+    }
+    glide->up = from < note;
+    glide->target = (uint16_t)((from < note ? note - from : from - note) * 0x80u);
+    glide->step = (int16_t)(((unsigned)glide->target << 2) / glide->time);
+    return from;
+}
+
+void ps2_audio_glide_step(ps2_audio_glide_t *glide) {
+    int reached = glide->step + (glide->up ? glide->now : -glide->now);
+    if(glide->time == 0)
+        return;
+    if(reached >= (int)glide->target)
+        reached = glide->target;
+    glide->now = (int16_t)(glide->up ? reached : -reached);
 }
 
 static unsigned velocity_square(unsigned v) {
@@ -1116,6 +1239,11 @@ uint32_t ps2_audio_playback_rate(const ps2_audio_sample_t *sample) {
     return (uint32_t)(rate + 0.5);
 }
 
+uint32_t ps2_audio_sample_ms(const ps2_audio_sample_t *sample) {
+    return (uint32_t)((uint64_t)(sample->bytes / 16u) * 28u * 1000u /
+                      ps2_audio_playback_rate(sample));
+}
+
 uint32_t ps2_audio_note_rate(const ps2_audio_sample_t *sample, int32_t pitch) {
     int32_t units = pitch + sample->fine;
     int32_t note, fine;
@@ -1142,6 +1270,62 @@ int ps2_audio_note_gain(uint8_t velocity, uint8_t volume, uint8_t expression,
                       (unsigned)(master > PS2_AUDIO_MASTER_MAX ? PS2_AUDIO_MASTER_MAX : master) * 255u;
     scaled /= 127ull * 127u * 127u * 127u * (unsigned)PS2_AUDIO_MASTER_MAX;
     return scaled > 255u ? 255 : (int)scaled;
+}
+
+/* 344120: what a position of a slider takes away, of 127. */
+static int slider_attenuation(int master) {
+    const int steps = master < 0 ? 50 : 50 - (master > 50 ? 50 : master);
+    return steps == 50 ? 127 : steps * 5 / 2;
+}
+
+/* 220E90 gives the long streams (1E80, 1F80) 0x1B of attenuation for good: the
+ * sliders only move 1E00 and 1F00. Here the slider of the music still turns
+ * them down when it is under its first position (344120), and off. */
+int ps2_audio_stream_level(int master) {
+    enum { STREAM_LESS = 0x1b, FIRST_LESS = 0xf * 5 / 2 };
+    const int slider = slider_attenuation(master);
+    const int less = STREAM_LESS + (slider > FIRST_LESS ? slider - FIRST_LESS : 0);
+    return slider == 127 || less >= 127 ? 0 : (127 - less) * 255 / 127;
+}
+
+/* SOUNDCD 3F2C: a free voice; if there is none, the first one that is fading
+ * out; then the one with the same note; or none, and the note is not heard. */
+int ps2_audio_music_voice_pick(const ps2_audio_voice_state_t *voices, int count,
+                               unsigned channel, unsigned note) {
+    for(int i = 0; i < count; ++i)
+        if(voices[i].state == PS2_AUDIO_VOICE_FREE)
+            return i;
+    for(int i = 0; i < count; ++i)
+        if(voices[i].state == PS2_AUDIO_VOICE_RELEASING)
+            return i;
+    for(int i = 0; i < count; ++i)
+        if(voices[i].channel == channel && voices[i].note == note)
+            return i;
+    return -1;
+}
+
+int ps2_audio_effect_gain(const ps2_audio_sample_t *sample, int32_t pan, int32_t volume,
+                          int master, int side[2], int *aica_pan) {
+    const int less = slider_attenuation(master);
+    const int voice = sample->program_volume * sample->sample_volume * 127 >> 7;
+    int level, loud, quiet;
+    volume = volume < 0 ? 0 : volume > 127 ? 127 : volume;
+    pan = pan < 0 ? 0 : pan > 127 ? 127 : pan;
+    level = sample->cue_volume * volume / 127 & 0x7f;
+    side[0] = pan > 0x40 ? level * (0x80 - pan) >> 6 : level;
+    side[1] = pan < 0x40 ? level * pan >> 6 : level;
+    for(int i = 0; i < 2; ++i)
+        side[i] = side[i] > less ? voice * (side[i] - less) >> 7 : 0;
+    loud = side[0] > side[1] ? side[0] : side[1];
+    quiet = side[0] > side[1] ? side[1] : side[0];
+    *aica_pan = 0x80;
+    if(loud != quiet) {
+        int db = quiet > 0 ? (int)(20.0 * log10((double)loud / quiet) / 3.0 + 0.5) : 15;
+        db = db > 15 ? 15 : db;
+        if(db > 0)
+            *aica_pan = side[0] > side[1] ? 0x7f - 8 * db : 0x80 + 8 * db;
+    }
+    return (loud * 255 + 8191) / 16383;
 }
 
 /* AICA decay times in ms to -96 dB per effective rate (2*R with KRS=0xF). */
@@ -1214,14 +1398,15 @@ void ps2_audio_aica_envelope(uint16_t adsr1, uint16_t adsr2,
 /* FUN_299c volume and pan, returning AICA TL (0.375 dB units) and DIPAN. */
 void ps2_audio_kdt_levels(const ps2_audio_sample_t *sample, unsigned velocity,
                           unsigned volume, unsigned expression, unsigned pan,
-                          unsigned sequence_volume, int master,
+                          unsigned sequence_volume, int master, int tremolo,
                           uint8_t *tl, uint8_t *dipan) {
     uint32_t level, left, right;
     int32_t position;
+    int slider = 127 - slider_attenuation(master);
     unsigned curve = ps2_audio_velocity_curve(velocity, sample->velocity_curve);
     level = (127u * sequence_volume * expression * volume) >> 14;
     level = (level * sample->program_volume * sample->sample_volume) >> 14;
-    level = (level * 127u) >> 7;
+    level = (level * (uint32_t)slider) >> 7; /* 2198 */
     level = (level * (curve & 0x7fu)) >> 7;
     position = 64 + (int32_t)sample->program_pan + (int32_t)sample->sample_pan +
                (int32_t)(pan == 0 ? 1u : pan) - 0xc0;
@@ -1234,10 +1419,19 @@ void ps2_audio_kdt_levels(const ps2_audio_sample_t *sample, unsigned velocity,
         right = (uint32_t)(position * (int32_t)level * 2) >> 7;
     else if(position != 0x40)
         left = ((0x40u - ((uint32_t)position & 0x3fu)) * level * 2u) >> 7;
+    if(tremolo != 0) { /* 2518: a side that is silent stays so */
+        uint32_t *side[2] = {&left, &right};
+        for(unsigned i = 0; i < 2; ++i) {
+            int32_t v = (int32_t)*side[i] + ((tremolo * slider) >> 7);
+            int32_t top = (0x3fff * slider) >> 7;
+            if(*side[i] != 0)
+                *side[i] = (uint32_t)(v < 0 ? 0 : v > top ? top : v);
+        }
+    }
     {
         uint32_t loud = left > right ? left : right;
         uint32_t quiet = left > right ? right : left;
-        double gain = (double)loud / 16383.0 * (master > PS2_AUDIO_MASTER_MAX ? PS2_AUDIO_MASTER_MAX : master) / (double)PS2_AUDIO_MASTER_MAX;
+        double gain = (double)loud / 16383.0;
         double t = gain <= 0.0 ? 255.0 : -16.0 * log2(gain);
         unsigned steps = 15;
         if(quiet != 0) {
@@ -1376,7 +1570,6 @@ typedef struct {
     uint32_t bytes;
     uint32_t stamp;
     uint32_t loop_start, loop_end;
-    uint8_t volume;
 } audio_slot_t;
 
 typedef struct {
@@ -1387,13 +1580,18 @@ typedef struct {
     uint16_t reg16, reg20;
     uint32_t stamp, start_ms, release_end_ms, attack_ms;
     uint32_t freq_reg;
+    uint8_t base; /* the note it counts from: the one before with portamento */
+    int16_t vibrato_now, tremolo_now;
+    ps2_audio_lfo_t vibrato, tremolo;
     ps2_audio_sample_t sample;
 } audio_music_voice_t;
 
-#define MUSIC_VOICES 40u
+#define MUSIC_VOICES PS2_AUDIO_MUSIC_VOICES
 
 static audio_slot_t slots[AUDIO_CACHE_SLOTS];
 static uint32_t slot_bytes, slot_clock;
+static uint32_t channel_cue[64]; /* the effect last started on each channel */
+static uint32_t channel_end[64]; /* and the ms when it ends */
 static audio_music_voice_t music_voices[MUSIC_VOICES];
 static uint32_t music_clock_ms;
 static snd_stream_hnd_t stream_handle = SND_STREAM_INVALID;
@@ -1631,8 +1829,7 @@ static int audio_stream_start(uint16_t cue, int master_volume, int repeat) {
         ps2_audio_stream_stop();
         return audio_error("cannot read original stream");
     }
-    snd_stream_volume(stream_handle, master_volume <= 0 ? 0 :
-                      master_volume >= PS2_AUDIO_MASTER_MAX ? 255 : master_volume * 255 / PS2_AUDIO_MASTER_MAX);
+    snd_stream_volume(stream_handle, ps2_audio_stream_level(master_volume));
     {
         kthread_attr_t attr;
         memset(&attr, 0, sizeof(attr));
@@ -1687,8 +1884,7 @@ int ps2_audio_stream_tick(int master_volume) {
 #else
     (void)now;
 #endif
-    snd_stream_volume(stream_handle, master_volume <= 0 ? 0 :
-                      master_volume >= PS2_AUDIO_MASTER_MAX ? 255 : master_volume * 255 / PS2_AUDIO_MASTER_MAX);
+    snd_stream_volume(stream_handle, ps2_audio_stream_level(master_volume));
     failed = stream_failed;
     mutex_unlock(&stream_lock);
     if(failed) {
@@ -1703,6 +1899,8 @@ static void backend_reset(void) {
     for(unsigned i = 0; i < AUDIO_CACHE_SLOTS; ++i)
         if(slots[i].handle != 0)
             slot_free(&slots[i]);
+    memset(channel_cue, 0, sizeof channel_cue);
+    aica_reverb_stop();
     aica_fw_shutdown();
 }
 
@@ -1711,7 +1909,7 @@ static audio_slot_t *slot_load_sample(uint32_t cue,
     int16_t *pcm;
     uint32_t frames, padded, bytes, loop_start, loop_end;
     audio_slot_t *slot = NULL;
-    sfxhnd_t handle;
+    sfxhnd_t handle = SFXHND_INVALID;
 
     if(sample == NULL ||
        ps2_audio_decode_full(sample, &pcm, &frames, &loop_start, &loop_end) != 0)
@@ -1748,18 +1946,17 @@ static audio_slot_t *slot_load_sample(uint32_t cue,
                     (oldest == NULL || slots[i].stamp < oldest->stamp))
                 oldest = &slots[i];
         }
-        if(slot != NULL && slot_bytes + bytes <= AUDIO_CACHE_BYTES)
+        /* The sound memory also splits: with bytes to spare a long effect may
+         * need the place of some of the old ones. */
+        if(slot != NULL && slot_bytes + bytes <= AUDIO_CACHE_BYTES &&
+           (handle = snd_sfx_load_raw_buf((char *)pcm, bytes,
+                                          ps2_audio_playback_rate(sample), 16, 1)) !=
+               SFXHND_INVALID)
             break;
         if(oldest == NULL)
             break;
         slot_free(oldest);
     }
-    if(slot == NULL || slot_bytes + bytes > AUDIO_CACHE_BYTES) {
-        free(pcm);
-        return NULL;
-    }
-    handle = snd_sfx_load_raw_buf((char *)pcm, bytes,
-                                  ps2_audio_playback_rate(sample), 16, 1);
     free(pcm);
     if(handle == SFXHND_INVALID)
         return NULL;
@@ -1768,7 +1965,6 @@ static audio_slot_t *slot_load_sample(uint32_t cue,
     slot->bytes = bytes;
     slot->loop_start = loop_start;
     slot->loop_end = loop_end;
-    slot->volume = (uint8_t)((sample->sample_volume * sample->cue_volume + 63) / 127);
     slot_bytes += bytes;
     return slot;
 }
@@ -1830,7 +2026,7 @@ static uint32_t aica_freq_reg(uint32_t freq) {
 
 static int32_t music_voice_pitch(const audio_music_voice_t *voice) {
     unsigned ch = voice->midi_channel;
-    return (int32_t)voice->note * 128 +
+    return (int32_t)voice->base * 128 + voice->vibrato_now + music.glide[ch].now +
            ps2_audio_bend_units(&voice->sample, music.bend[ch]) + music.mod_value[ch];
 }
 
@@ -1839,7 +2035,7 @@ static void music_voice_levels(audio_music_voice_t *voice, int master) {
     uint8_t tl, dipan;
     ps2_audio_kdt_levels(&voice->sample, voice->velocity, music.volume[ch],
                          music.expression[ch], music.pan[ch], music.sequence_volume,
-                         master, &tl, &dipan);
+                         master, voice->tremolo_now, &tl, &dipan);
     if(tl != voice->tl || dipan != voice->dipan) {
         voice->tl = tl;
         voice->dipan = dipan;
@@ -1858,6 +2054,7 @@ static void music_voice_retune(audio_music_voice_t *voice) {
 
 static void music_voice_release_hw(int channel) {
     g2_write_32(AICA_CHANNEL_REG(channel, 0x14), 0x1fu);
+    aica_reverb_channel(channel, -1); /* an effect may take it next */
 }
 
 static void music_voice_stop(audio_music_voice_t *voice) {
@@ -1902,6 +2099,17 @@ static void music_all_notes_off(unsigned channel) {
             music_voice_release(&music_voices[i]);
 }
 
+/* 5FEC: what a voice takes from its channel when a note starts or goes on. */
+static void music_voice_begin(audio_music_voice_t *voice, unsigned channel,
+                              unsigned note, unsigned base, unsigned velocity) {
+    voice->note = (uint16_t)note;
+    voice->base = (uint8_t)base;
+    voice->velocity = (uint8_t)velocity;
+    voice->vibrato_now = voice->tremolo_now = 0;
+    ps2_audio_lfo_start(&voice->vibrato, &music.vibrato[channel]);
+    ps2_audio_lfo_start(&voice->tremolo, &music.tremolo[channel]);
+}
+
 static void music_note_on(unsigned channel, unsigned note, unsigned velocity,
                           int master) {
     ps2_audio_sample_t sample;
@@ -1909,9 +2117,11 @@ static void music_note_on(unsigned channel, unsigned note, unsigned velocity,
     audio_slot_t *slot = NULL;
     audio_music_voice_t *voice = NULL;
     uint32_t key;
+    unsigned base;
     int result = ps2_audio_resolve_note(music.program[channel], note, velocity, &sample);
     if(result <= 0 || audio_ensure_snd() < 0)
         return;
+    base = ps2_audio_glide_note(&music.glide[channel], note);
     if(music.mono[channel]) {
         /* CC 0x7e: mono channels reuse the sounding voice (legato) and cut a
          * releasing one, as FUN_5fec does when daa2 is set. */
@@ -1920,8 +2130,7 @@ static void music_note_on(unsigned channel, unsigned note, unsigned velocity,
             if(!other->active || other->midi_channel != channel)
                 continue;
             if(!other->releasing && other->sample.file_offset == sample.file_offset) {
-                other->note = (uint16_t)note;
-                other->velocity = (uint8_t)velocity;
+                music_voice_begin(other, channel, note, base, velocity);
                 music_voice_retune(other);
                 music_voice_levels(other, master);
                 return;
@@ -1941,28 +2150,29 @@ static void music_note_on(unsigned channel, unsigned note, unsigned velocity,
     }
     if(slot == NULL)
         return;
-    for(unsigned i = 0; i < MUSIC_VOICES; ++i)
-        if(!music_voices[i].active) {
-            voice = &music_voices[i];
-            break;
-        }
-    if(voice == NULL) {
-        /* Steal the oldest releasing voice, otherwise the oldest voice. */
+    {
+        ps2_audio_voice_state_t states[MUSIC_VOICES];
+        int pick;
         for(unsigned i = 0; i < MUSIC_VOICES; ++i) {
-            audio_music_voice_t *other = &music_voices[i];
-            if(voice == NULL || (other->releasing && !voice->releasing) ||
-               (other->releasing == voice->releasing && other->stamp < voice->stamp))
-                voice = other;
+            const audio_music_voice_t *other = &music_voices[i];
+            states[i].state = !other->active ? PS2_AUDIO_VOICE_FREE :
+                              other->releasing ? PS2_AUDIO_VOICE_RELEASING : PS2_AUDIO_VOICE_ON;
+            states[i].channel = other->midi_channel;
+            states[i].note = other->note;
         }
-        music_voice_stop(voice);
+        pick = ps2_audio_music_voice_pick(states, (int)MUSIC_VOICES, channel, note);
+        if(pick < 0)
+            return;
+        voice = &music_voices[pick];
+        if(voice->active)
+            music_voice_stop(voice);
     }
     voice->channel = snd_sfx_chn_alloc();
     if(voice->channel < 0)
         return;
     voice->sample = sample;
-    voice->note = (uint16_t)note;
     voice->midi_channel = (uint8_t)channel;
-    voice->velocity = (uint8_t)velocity;
+    music_voice_begin(voice, channel, note, base, velocity);
     voice->tl = 0xff;
     voice->dipan = 0xff;
     voice->freq_reg = 0;
@@ -1974,6 +2184,7 @@ static void music_note_on(unsigned channel, unsigned note, unsigned velocity,
     voice->start_ms = music_clock_ms;
     /* reg20 (KRS/DL/RR) is not touched by the ARM's aica_play. */
     g2_write_32(AICA_CHANNEL_REG(voice->channel, 0x14), voice->reg20);
+    aica_reverb_channel(voice->channel, sample.reverb ? voice->dipan : -1);
     {
         unsigned linear = voice->tl >= 255 ? 0 :
                           (unsigned)(255.0 * pow(2.0, -(double)voice->tl / 16.0) + 0.5);
@@ -2043,8 +2254,29 @@ static void music_modulation_control(unsigned ch, unsigned control, unsigned val
     }
 }
 
+/* 27C0, 2518 and 3098: the voices, after their channels. */
+static void music_voices_step(int master) {
+    for(unsigned i = 0; i < MUSIC_VOICES; ++i) {
+        audio_music_voice_t *voice = &music_voices[i];
+        int vibrato, tremolo;
+        if(!voice->active)
+            continue;
+        vibrato = ps2_audio_lfo_step(&voice->vibrato, PS2_AUDIO_VIBRATO);
+        tremolo = ps2_audio_lfo_step(&voice->tremolo, PS2_AUDIO_TREMOLO);
+        if(vibrato != voice->vibrato_now) {
+            voice->vibrato_now = (int16_t)vibrato;
+            music_voice_retune(voice);
+        }
+        if(tremolo != voice->tremolo_now) {
+            voice->tremolo_now = (int16_t)tremolo;
+            music_voice_levels(voice, master);
+        }
+    }
+}
+
 static void music_modulation_step(void) {
     for(unsigned ch = 0; ch < 16; ++ch) {
+        const int16_t slid = music.glide[ch].now;
         int16_t before = music.mod_value[ch];
         int cur = before, step = music.mod_step[ch], depth = music.mod_depth[ch];
         if(music.mod_amount[ch] == 0) {
@@ -2063,7 +2295,8 @@ static void music_modulation_step(void) {
             cur = depth;
         }
         music.mod_value[ch] = (int16_t)cur;
-        if(cur != before)
+        ps2_audio_glide_step(&music.glide[ch]);
+        if(cur != before || music.glide[ch].now != slid)
             music_channel_changed(ch, 1, 0);
     }
 }
@@ -2072,6 +2305,17 @@ static void music_control(unsigned ch, unsigned control, unsigned value, int mas
     switch(control) {
     case 0x01: case 0x02: case 0x03:
         music_modulation_control(ch, control, value);
+        break;
+    case 0x05:
+        music.glide[ch].time = (uint8_t)value;
+        break;
+    case 0x14: case 0x15: case 0x16: case 0x17:
+        ps2_audio_lfo_set(&music.vibrato[ch], control - 0x14u,
+                          control == 0x16 ? value << 4 : value);
+        break;
+    case 0x19: case 0x1a: case 0x1b: case 0x1c:
+        ps2_audio_lfo_set(&music.tremolo[ch], control - 0x19u,
+                          control == 0x1b ? value << 7 : value);
         break;
     case 0x07:
         music.volume[ch] = (uint8_t)value;
@@ -2095,9 +2339,12 @@ static void music_control(unsigned ch, unsigned control, unsigned value, int mas
     case 0x7e:
         music.mono[ch] = (uint8_t)value;
         break;
+    case 0x06: case 0x62:
+        if(music_reverb_control(control, value))
+            aica_reverb_set_depth(music_reverb_depth);
+        break;
     default:
-        /* Reverb (NRPN 16, CC 0x5b/0x76) and per-voice vibrato/tremolo
-         * (CC 0x14..0x1c) have no AICA equivalent here. */
+        /* CC 0x5b is only stored and 0x76 marks the loop. */
         break;
     }
 }
@@ -2113,8 +2360,10 @@ static void music_service_voices(int master) {
                 snd_sfx_chn_free(voice->channel);
                 memset(voice, 0, sizeof(*voice));
                 voice->channel = -1;
+                continue;
             }
-            continue;
+            if(!voice->started || voice->attack_ms != 0)
+                continue; /* it keeps the level it had */
         }
         if(!voice->started) {
             /* The ARM keys on asynchronously and rewrites reg16; program the
@@ -2142,6 +2391,8 @@ static void music_service_voices(int master) {
             g2_write_32(AICA_CHANNEL_REG(voice->channel, 0x18), voice->freq_reg);
         if(voice->dirty & 2u) {
             g2_write_32(AICA_CHANNEL_REG(voice->channel, 0x24), 0x0f00u | voice->dipan);
+            if(voice->sample.reverb)
+                aica_reverb_channel(voice->channel, voice->dipan);
             g2_write_32(AICA_CHANNEL_REG(voice->channel, 0x28),
                         ((uint32_t)voice->tl << 8) | 0x24u);
         }
@@ -2204,16 +2455,17 @@ void ps2_audio_music_tick(uint32_t dt_ms, int master_volume) {
     while(music.lfo_fp >= lfo_period) {
         music.lfo_fp -= lfo_period;
         music_modulation_step();
+        music_voices_step(master_volume);
     }
     music_service_voices(master_volume);
     if(music.cursor >= music.count && music.count != 0 &&
        current_tick > music.events[music.count - 1].tick) {
         /* SOUNDCD thread 0x1C0: after the sequencer reports state3 it counts
-         * vblanks and queues the next candidate once the counter exceeds
+         * vblanks (50 a second, PAL) and queues the next candidate once the counter exceeds
          * 0x225, i.e. on the 551st vblank of silence. */
         if(music.automatic) {
             music.ended_ms += dt_ms;
-            if(music.ended_ms * 60u < 551u * 1000u)
+            if(music.ended_ms < PS2_AUDIO_MUSIC_PAUSE_MS)
                 goto done;
         }
         if(ps2_audio_music_next() < 0)
@@ -2240,9 +2492,11 @@ done:
 static int audio_play_sample_locked(uint32_t cache_key, const ps2_audio_sample_t *sample,
                                    int32_t pan, int32_t volume, int master) {
     audio_slot_t *slot = NULL;
-    int gain, pos;
+    int gain, pos, side[2], channel, playing = 0;
+    uint32_t now;
     if(!audio.open || master <= 0)
         return 0;
+    gain = ps2_audio_effect_gain(sample, pan, volume, master, side, &pos);
     if(audio_ensure_snd() < 0)
         return -1;
     for(unsigned i = 0; i < AUDIO_CACHE_SLOTS; ++i)
@@ -2252,15 +2506,36 @@ static int audio_play_sample_locked(uint32_t cache_key, const ps2_audio_sample_t
         }
     if(slot == NULL)
         slot = slot_load_sample(cache_key, sample);
-    if(slot == NULL)
-        return audio_error("cannot load decoded sound into AICA");
+    if(slot == NULL) { /* it is not heard; no reason to stop a game */
+        (void)audio_error("cannot load decoded sound into AICA");
+        return 1;
+    }
     slot->stamp = ++slot_clock;
-    volume = volume < 0 ? 0 : volume > 127 ? 127 : volume;
-    pan = pan < 0 ? 0 : pan > 127 ? 127 : pan;
-    gain = (int)((uint32_t)volume * slot->volume * (uint32_t)(master > PS2_AUDIO_MASTER_MAX ? PS2_AUDIO_MASTER_MAX : master) * 255u /
-                 (127u * 127u * (uint32_t)PS2_AUDIO_MASTER_MAX));
-    pos = pan * 255 / 127;
-    return snd_sfx_play(slot->handle, gain > 255 ? 255 : gain, pos) >= 0 ? 1 : -1;
+    for(channel = 0; channel < 64; ++channel) /* C078: an effect cuts itself */
+        if(channel_cue[channel] == cache_key) {
+            int music_has_it = 0;
+            for(unsigned i = 0; i < MUSIC_VOICES; ++i)
+                music_has_it |= music_voices[i].active && music_voices[i].channel == channel;
+            if(!music_has_it)
+                snd_sfx_stop(channel);
+            channel_cue[channel] = 0;
+        }
+    if(gain <= 0)
+        return 1;
+    /* BCA0: with its 20 voices busy the new effect is not heard. */
+    now = (uint32_t)timer_ms_gettime64();
+    for(channel = 0; channel < 64; ++channel)
+        playing += channel_cue[channel] != 0 && (int32_t)(channel_end[channel] - now) > 0;
+    if(playing >= PS2_AUDIO_EFFECT_VOICES)
+        return 1;
+    channel = snd_sfx_play(slot->handle, gain > 255 ? 255 : gain, pos);
+    if(channel < 0)
+        return 1; /* none free: not heard either */
+    if(channel < 64) {
+        channel_cue[channel] = cache_key;
+        channel_end[channel] = now + ps2_audio_sample_ms(sample);
+    }
+    return 1;
 }
 
 static int audio_play_sample(uint32_t cache_key, const ps2_audio_sample_t *sample,
@@ -2277,6 +2552,7 @@ int ps2_audio_play(uint32_t cue, int32_t pan, int32_t volume, int master) {
     int resolved = ps2_audio_resolve(cue, &sample);
     if(resolved <= 0)
         return resolved;
+    volume = volume * ps2_audio_volume_of(cue) / 127;
     return audio_play_sample(cue, &sample, pan, volume, master);
 }
 
@@ -2325,6 +2601,9 @@ void ps2_audio_music_tick(uint32_t dt_ms, int master_volume) {
           music.events[music.cursor].tick <= music_tick_now()) {
         if(music.events[music.cursor].type == MUSIC_TEMPO)
             music.tempo = music.events[music.cursor].value;
+        else if(music.events[music.cursor].type == MUSIC_CONTROL)
+            music_reverb_control(music.events[music.cursor].value & 0xffu,
+                                 music.events[music.cursor].value >> 8);
         ++music.cursor;
     }
 }

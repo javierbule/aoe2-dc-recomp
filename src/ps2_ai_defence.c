@@ -2,6 +2,7 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 #include "ps2_ai_script.h"
+#include "ps2_ai_site.h"
 #include "ps2_ai_units.h"
 #include "ps2_combat.h"
 #include "ps2_live_world.h"
@@ -102,9 +103,12 @@ static int attack(ps2_live_world_t *w, ps2_object_t *o, ps2_object_t *target) { 
                            &w->action_queue_view) < 0 ? -1 : 1;
 }
 
-/* 1A2880: how long `ours` need to kill all of `theirs`. */
-static float time_to_kill(const ps2_live_world_t *w, ps2_object_t *const *ours, int count,
-                          ps2_object_t *const *theirs, int enemies) {
+/* 1A2880: how long `ours` need to kill all of `theirs`. The heights count, and a
+ * monk with all its faith is worth a tenth of the life of whom it can convert. */
+float ps2_func_1A2880(const ps2_live_world_t *w, ps2_object_t *const *ours, int count,
+                      ps2_object_t *const *theirs, int enemies) {
+    const ps2_combat_damage_view_t *view = &w->combat_damage_view;
+    const int minds = w->session->rules >= PS2_RULES_MINDS;
     float life = 0.0f, damage = 0.0f;
     if(count < 1 || enemies < 1)
         return INFINITY;
@@ -112,16 +116,41 @@ static float time_to_kill(const ps2_live_world_t *w, ps2_object_t *const *ours, 
         life += theirs[e]->hitpoints;
         for(int i = 0; i < count; ++i) {
             const ps2_object_master_t *m = ours[i]->master;
-            float hit = 0.0f;
+            const ps2_behavior_slot_t *slot = ours[i]->fC8;
+            float hit = 0.0f, factor = 1.0f;
+            if(minds && (slot == NULL || slot->state == NULL))
+                continue;
             if(m->attack_count > 0 &&
-               ps2_func_1960D0(theirs[e], m->attack_count, m->attacks, 1.0f,
-                               w->combat_damage_view.terrain_tables, &hit) < 0)
+               ((minds && ps2_func_368B60(ours[i], theirs[e], view, &factor) < 0) ||
+                ps2_func_1960D0(theirs[e], m->attack_count, m->attacks, factor,
+                                view->terrain_tables, &hit) < 0))
                 return INFINITY;
-            if(hit > 0.0f && m->f100 > 0.0f)
-                damage += hit / m->f100;
+            if(hit > 1e-7f) {
+                if(m->f100 > 0.0f)
+                    damage += hit / m->f100;
+            } else if(minds && slot->state->f2B == 5 &&
+                      ps2_live_world_can_convert(ours[i], theirs[e]))
+                damage += theirs[e]->hitpoints / 10.0f;
         }
     }
-    return damage <= 0.0f ? INFINITY : life / damage;
+    return damage < 1e-7f ? INFINITY : life / damage;
+}
+
+/* 2A0420: what it was building is given up, and nobody goes to gather there for
+ * a while. */
+static int leave_place(ps2_live_world_t *w, ps2_ai_player_t *ai, const ps2_object_t *victim,
+                       const ps2_object_t *attacker, const ps2_object_t *town) {
+    const int id = attacker->master->id;
+    ps2_object_t *site = (ps2_object_t *)(uintptr_t)target_of(victim, 0x65);
+    if(site != NULL && attacker->owner->number != 0 && site->owner == victim->owner &&
+       site->state == 0 && site->master != NULL && site->master->id != 0x114 &&
+       site->master->unit_class != 0x1B && site->master->unit_class != 0x27 &&
+       ps2_live_world_destroy_object(w, site) < 0)
+        return -1;
+    if(attacker->master->unit_class == 0x34 || id == 0x52 || id == 0x6D || town == NULL ||
+       distance(town, victim) > 10.0f)
+        ps2_ai_site_run_from(w, ai, ps2_func_123350(victim->x), ps2_func_123350(victim->y));
+    return 1;
 }
 
 /* 2BFE30: a villager was hit. Those around it and the soldiers near it fight
@@ -170,11 +199,13 @@ static int villager_hit(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *
         fighters -= joined - 2;
         joined = 2;
     }
-    run = !wolf && !(time_to_kill(w, ours, fighters, theirs, enemies) <
-                         time_to_kill(w, theirs, enemies, ours, fighters) &&
+    run = !wolf && !(ps2_func_1A2880(w, ours, fighters, theirs, enemies) <
+                         ps2_func_1A2880(w, theirs, enemies, ours, fighters) &&
                      joined < villagers / 3 && enemies < 5);
     if(run) {
         const int away = ps2_func_1AAB30() % 3 < 1 || town == NULL;
+        if(ai->sites != NULL && leave_place(w, ai, victim, attacker, town) < 0)
+            return -1;
         for(int i = 0; i < all; ++i) {
             ps2_object_t *o = ours[i];
             int r;
@@ -221,6 +252,12 @@ static int hide_villagers(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t
     return 1;
 }
 
+/* Whatever thinks and does not have the order to explore. */
+static int not_exploring(const ps2_object_t *o) {
+    const ps2_behavior_slot_t *slot = o->fC8;
+    return slot != NULL && slot->state != NULL && ps2_func_147170(slot->state) != 0x2C1;
+}
+
 /* 2BF1E0 and 2BF4A0: the allied computers turn against the attacker. */
 static void ask_help(ps2_live_world_t *w, ps2_ai_player_t *ai, int against) {
     ps2_ai_script_state_t *s = &ai->script->state;
@@ -245,7 +282,9 @@ static void ask_help(ps2_live_world_t *w, ps2_ai_player_t *ai, int against) {
     }
     for(int q = 1; q < players && q <= 8; ++q)
         if(q != p && w->ai_players[q] != NULL && w->diplomacy[p][q] == 0 &&
-           ((p < q && q != s->help_leader) || p == s->help_leader))
+           ((p < q && q != s->help_leader) || p == s->help_leader) &&
+           (w->session->rules < PS2_RULES_ATTACKERS || w->ai_players[q]->units == NULL ||
+            w->ai_players[q]->units->may_attack)) /* +CE0. Here no group waits for more */
             ps2_ai_script_feel(w->ai_players[q]->script, against, 0, 100, 0);
 }
 
@@ -274,6 +313,15 @@ static int answer(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *victim
     if(ps2_ai_units_unmoved(ai, victim->id, s->number[0xE7] != 0))
         return 1;
 
+    if(w->session->rules >= PS2_RULES_ATTACKERS && foe != 0 &&
+       ((victim->master->unit_class == 4 && !ps2_ai_units_explorer(ai, victim->id)) ||
+        (w->session->rules >= PS2_RULES_MINDS && not_exploring(victim)))) {
+        if(w->difficulty >= 3) /* the easy ones only hurry up */
+            s->number[0x68] -= w->difficulty == 3 ? 2 : 1;
+        else
+            ps2_ai_units_let_attack(ai, 3);
+    }
+
     ++s->hits[foe];
     if(human) {
         if(w->diplomacy[p][foe] == 0 && s->hits[foe] >= s->number[0xDD] && s->number[0xD7] == 1)
@@ -285,14 +333,22 @@ static int answer(ps2_live_world_t *w, ps2_ai_player_t *ai, ps2_object_t *victim
     } else if(foe != 0 && w->diplomacy[p][foe] == 0 && w->diplomacy[foe][p] == 3)
         ps2_ai_script_feel(ai->script, foe, 0, 100, 0);
 
+    if(foe != 0) { /* 29DD20 */
+        const int x = ps2_func_123350(victim->x), y = ps2_func_123350(victim->y);
+        ps2_ai_site_fight(w, ai, x, y, x, y, p);
+    }
     if(victim->master->unit_class == 4) {
         if(attacker->master->id == 48) /* a boar: whoever hunts it goes on */
             return 1;
         if(villager_hit(w, ai, victim, attacker) < 0)
             return -1;
     }
-    if(victim->master->unit_class == 0x15 && ps2_live_world_flee(w, victim) < 0) /* 2B9770 */
-        return -1;
+    if(victim->master->unit_class == 0x15) { /* 2B9770 */
+        if(ps2_live_world_flee(w, victim) < 0 ||
+           (w->session->rules >= PS2_RULES_MINDS && ai->sites != NULL &&
+            leave_place(w, ai, victim, attacker, town) < 0))
+            return -1;
+    }
 
     if((sent = ps2_ai_units_respond(w, ai, attacker, s->number[0x14])) != 0)
         return sent;

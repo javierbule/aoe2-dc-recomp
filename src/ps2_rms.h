@@ -18,7 +18,7 @@ enum {
 
 typedef struct {
     int map_index;      /* 0..13 playable .rms scripts in E[5] */
-    int map_size;       /* e.g. 72 (Tiny), 96 (Small), 120 (Medium) */
+    int map_size;       /* 120, 144 or 168 (2FEAB0); 72 and 96 before 1.0 */
     int player_count;   /* 2..4 (human player 1 + AI players 2..player_count) */
     int player_civ;     /* 1..13 real PS2 civs in E[173..185] */
     int ai_civ;         /* 1..13 real PS2 civs in E[173..185] */
@@ -35,8 +35,10 @@ typedef struct {
     int fixed_positions;
     int team_together;
     int all_techs;
-    int16_t lock_teams;
-    int16_t rules; /* PS2_RULES_*. With lock_teams it fills one old int, so
+    uint8_t lock_teams;
+    uint8_t people; /* bit of each player that is a person; 0 only player 1 */
+    /* Two people of one colour are one player: ps2_rms_shared. */
+    int16_t rules; /* PS2_RULES_*. With those two it fills one old int, so
                     * games saved before it existed read 0. */
     int player_color[4]; /* map colour index 0..7, stored */
     int player_team[4];  /* 0 none (-), 1..4, stored */
@@ -45,7 +47,16 @@ typedef struct {
 
 int ps2_rms_map_count(void);
 const char *ps2_rms_map_name(int index);
+unsigned ps2_rms_map_text(int map); /* its name in the string table */
 const char *ps2_rms_civ_name(int civ_id);
+
+/* 37E050 and 386350: a death match has no resources to choose, and no score
+ * under 8000. */
+void ps2_rms_fix_mode(ps2_rms_config_t *cfg);
+
+/* 2FC350: the people of one colour lead one people of the world together.
+ * Here they are the first two, and the computers move one place up. */
+int ps2_rms_shared(const ps2_rms_config_t *cfg);
 
 /* Generates a playable ps2_campaign_session_t from real ALL_DATA.BIN E[5] .rms
  * scripts and E[163..185] game data. Ownership transfers to caller, who frees

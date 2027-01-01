@@ -53,6 +53,17 @@ int drs_load_palette(FILE *alldata, const drs_archive_t *ar1, int32_t pal_id, ui
 /* Returns frame count of a 4.1k, 4.2k, kind=3 or kind=4 blob (0 on error). */
 unsigned drs_frame_count(const uint8_t *blob, size_t size);
 
+/* Reads one frame of a "4.1k", "4.2k" or kind 3 SLP without the rest of the
+ * file: the result has the frame table and that frame, which the decoders take
+ * with the same index. Fails on any other kind. Free it with free(). */
+int drs_read_frame(FILE *alldata, uint32_t off, uint32_t size, unsigned frame_idx,
+                   uint8_t **out_buf, size_t *out_size);
+
+/* The same for some rows of a frame of a "4.2k" one, as a file with only them:
+ * its frame is the 0. Returns the rows of the whole frame, or -1. */
+int drs_read_frame_part(FILE *alldata, uint32_t off, uint32_t size, unsigned frame_idx,
+                        unsigned first, unsigned rows, uint8_t **out_buf, size_t *out_size);
+
 /* Decoders: 4.1k -> ARGB1555, 4.2k & kinds3/4 -> ARGB4444. */
 int drs_decode_41k(const uint8_t *blob, size_t size, unsigned frame_idx,
                    const uint8_t pal[256][3], drs_bitmap_t *out);
@@ -68,6 +79,23 @@ int drs_decode_k3(const uint8_t *blob, size_t size, unsigned frame_idx,
 int drs_decode_k4(const uint8_t *blob, size_t size, unsigned frame_idx,
                   const uint8_t *const *bands, size_t atlas_size,
                   const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
+/* Any of the above for the game: colours of 5:6:5 with DRS_SPRITE_COLOR set, or
+ * one of the marks. `bands` and `atlas_size` are only for kind 4. */
+#define DRS_SPRITE_COLOR   0x0020u
+#define DRS_SPRITE_CLEAR   0x0000u
+#define DRS_SPRITE_SHADOW  0x0040u /* command 0B */
+#define DRS_SPRITE_OUTLINE 0x0080u /* index FE: only seen over what hides it */
+int drs_decode_sprite(const uint8_t *blob, size_t size, unsigned frame_idx,
+                      const uint8_t *const *bands, size_t atlas_size,
+                      const uint8_t pal[256][3], uint8_t team_base, drs_bitmap_t *out);
+/* The same for `rows` of its rows from `first` on, or what is left of them: a
+ * whole one takes up to 400 KB in one block. The bitmap has only those rows. */
+int drs_decode_sprite_rows(const uint8_t *blob, size_t size, unsigned frame_idx,
+                           const uint8_t *const *bands, size_t atlas_size,
+                           const uint8_t pal[256][3], uint8_t team_base,
+                           unsigned first, unsigned rows, drs_bitmap_t *out);
+/* The rows of a frame, or -1. */
+int drs_frame_rows(const uint8_t *blob, size_t size, unsigned frame_idx);
 /* Atlas rows [y, y + h) that a frame covers. */
 int drs_k4_rows(const uint8_t *blob, size_t size, unsigned frame_idx,
                 unsigned *y, unsigned *h);

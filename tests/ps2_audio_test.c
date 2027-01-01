@@ -148,6 +148,11 @@ int main(int argc, char **argv) {
     check_stream_pcm(0x3200, 28);
     assert(ps2_audio_cue_from_id(5011) == 0x4103);
     assert(ps2_audio_cue_from_id(0x4114) == 0x4114);
+    assert(ps2_audio_volume_of(0x4028) == 0x50 && ps2_audio_volume_of(5011) == 127 &&
+           ps2_audio_volume_of(0x2008) == 127);
+    assert(!ps2_audio_repeated(0x4103, 1000) && ps2_audio_repeated(0x4103, 1200) &&
+           !ps2_audio_repeated(0x4104, 1200) && !ps2_audio_repeated(0x4103, 1262) &&
+           ps2_audio_repeated(0x4103, 1523) && !ps2_audio_repeated(0x4103, 1524));
     assert(ps2_audio_cue_from_id(5345) == 0x4091);
     assert(ps2_audio_cue_from_id(6281) == 0x4508);
     assert(ps2_audio_cue_from_id(6342) == 0x4500);
@@ -218,6 +223,36 @@ int main(int argc, char **argv) {
     assert(civ_found == 12u * 62u);
     assert(ps2_audio_resolve_civ(0x4500, 3, &s) == 1 && s.bank == 8);
     assert(ps2_audio_resolve_civ(0x4500, 4, &s) == 1 && s.bank == 8);
+    { /* 220E90: the long streams at 100 of 127, whatever the slider says over its first place */
+        assert(ps2_audio_stream_level(PS2_AUDIO_MASTER_MAX) == 100 * 255 / 127);
+        assert(ps2_audio_stream_level(35) == 100 * 255 / 127);
+        assert(ps2_audio_stream_level(20) == 62 * 255 / 127 && ps2_audio_stream_level(0) == 0);
+        for(int i = 1; i <= 50; ++i)
+            assert(ps2_audio_stream_level(i) >= ps2_audio_stream_level(i - 1));
+        assert(PS2_AUDIO_MUSIC_PAUSE_MS == 11020);
+    }
+    { /* SOUNDCD 3F2C */
+        ps2_audio_voice_state_t v[PS2_AUDIO_MUSIC_VOICES];
+        for(int i = 0; i < PS2_AUDIO_MUSIC_VOICES; ++i)
+            v[i] = (ps2_audio_voice_state_t){PS2_AUDIO_VOICE_ON, (uint8_t)(i & 15), (uint16_t)(40 + i)};
+        assert(ps2_audio_music_voice_pick(v, PS2_AUDIO_MUSIC_VOICES, 3, 99) == -1);
+        assert(ps2_audio_music_voice_pick(v, PS2_AUDIO_MUSIC_VOICES, 3, 43) == 3);
+        assert(ps2_audio_music_voice_pick(v, PS2_AUDIO_MUSIC_VOICES, 4, 43) == -1);
+        v[9].state = v[7].state = PS2_AUDIO_VOICE_RELEASING;
+        assert(ps2_audio_music_voice_pick(v, PS2_AUDIO_MUSIC_VOICES, 3, 43) == 7);
+        v[20].state = PS2_AUDIO_VOICE_FREE;
+        assert(ps2_audio_music_voice_pick(v, PS2_AUDIO_MUSIC_VOICES, 3, 43) == 20);
+    }
+    assert(ps2_audio_resolve(0x4015, &s) == 1);
+    {
+        int16_t *pcm; uint32_t frames;
+        assert(ps2_audio_decode(&s, &pcm, &frames) == 0);
+        free(pcm);
+        /* the block with the end mark, 28 frames, may count too */
+        const uint32_t rate = ps2_audio_playback_rate(&s), ms = ps2_audio_sample_ms(&s);
+        assert(ms >= (uint32_t)((uint64_t)frames * 1000u / rate) &&
+               ms <= (uint32_t)((uint64_t)(frames + 28u) * 1000u / rate));
+    }
     assert(ps2_audio_resolve_note(0, 60, 64, &s) == 1);
     assert(s.bank == 15 && s.bytes > 0);
     /* Bank 15 program 0: Smpl root 81 fine 64, Split bend 3/3, Sset curve 4. */
@@ -257,18 +292,110 @@ int main(int argc, char **argv) {
         memset(&full, 0, sizeof(full));
         full.program_volume = full.sample_volume = 127;
         full.program_pan = full.sample_pan = 64;
-        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, PS2_AUDIO_MASTER_MAX, &tl, &dipan);
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, PS2_AUDIO_MASTER_MAX, 0, &tl, &dipan);
         assert(tl <= 2 && dipan == 0);
-        ps2_audio_kdt_levels(&full, 127, 127, 127, 127, 127, PS2_AUDIO_MASTER_MAX, &tl, &dipan);
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 127, 127, PS2_AUDIO_MASTER_MAX, 0, &tl, &dipan);
         assert(dipan == 12);
-        ps2_audio_kdt_levels(&full, 127, 127, 127, 1, 127, PS2_AUDIO_MASTER_MAX, &tl, &dipan);
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 1, 127, PS2_AUDIO_MASTER_MAX, 0, &tl, &dipan);
         assert(dipan == (0x10 | 12));
+        /* The music slider takes away too: 25 of 127 at 40, all of it at 0. */
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, 40, 0, &tl, &dipan);
+        assert(tl >= 5 && tl <= 7);
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, 0, 0, &tl, &dipan);
+        assert(tl == 255);
+        /* 2518: the tremolo goes to both sides, up to the top and down to nothing. */
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, PS2_AUDIO_MASTER_MAX, 0x3fff, &tl, &dipan);
+        assert(tl == 1 && dipan == 0);
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, PS2_AUDIO_MASTER_MAX, -8000, &tl, &dipan);
+        assert(tl == 19); /* (15505 - 8000) * 125 >> 7 of 16383 */
+        ps2_audio_kdt_levels(&full, 127, 127, 127, 64, 127, PS2_AUDIO_MASTER_MAX, -0x3fff, &tl, &dipan);
+        assert(tl == 255);
+    }
+    { /* SOUNDCD 52E8, 5FEC, 27C0, 2518 and 3344 with what song 5000 sends */
+        ps2_audio_lfo_t channel = {0}, voice;
+        ps2_audio_glide_t glide = {.last = 0x3c};
+        int top = 0, low = 0, turns = 0;
+        ps2_audio_lfo_start(&voice, &channel);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == 0);
+        ps2_audio_lfo_set(&channel, 0, 5); /* channel 1: CC 14..17 = 5, 21, 11, 6 */
+        ps2_audio_lfo_set(&channel, 1, 21);
+        ps2_audio_lfo_set(&channel, 2, 11 << 4);
+        ps2_audio_lfo_set(&channel, 3, 6);
+        assert(channel.delay == 10 && channel.grow == 29 && channel.depth == 176);
+        ps2_audio_lfo_start(&voice, &channel);
+        for(int i = 0; i < 10; ++i)
+            assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == 0);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == (29 * 42) >> 10);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == (58 * 84) >> 10);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == (87 * 126) >> 10);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == (116 * 88) >> 10);
+        for(; turns < 256; ++turns) {
+            int v = ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO);
+            top = v > top ? v : top;
+            low = v < low ? v : low;
+        }
+        assert(top == 22 && low == -22); /* 176 * 128 / 1024: a sixth of a semitone */
+        ps2_audio_lfo_set(&channel, 2, 0); /* CC 16 = 0: the next notes have none */
+        ps2_audio_lfo_start(&voice, &channel);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_VIBRATO) == 0);
+        ps2_audio_lfo_set(&channel, 0, 0);
+        ps2_audio_lfo_set(&channel, 1, 64);
+        ps2_audio_lfo_set(&channel, 2, 27 << 7); /* the tremolo of channel 6 */
+        ps2_audio_lfo_start(&voice, &channel);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_TREMOLO) == 1728);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_TREMOLO) == 0);
+        assert(ps2_audio_lfo_step(&voice, PS2_AUDIO_TREMOLO) == -1728);
+        assert(ps2_audio_glide_note(&glide, 64) == 64 && glide.now == 0);
+        glide.time = 2; /* channel 13: it gets there in one turn */
+        assert(ps2_audio_glide_note(&glide, 67) == 64 && glide.now == 0);
+        ps2_audio_glide_step(&glide);
+        assert(glide.now == 3 * 128);
+        ps2_audio_glide_step(&glide);
+        assert(glide.now == 3 * 128);
+        glide.time = 40;
+        assert(ps2_audio_glide_note(&glide, 55) == 67);
+        ps2_audio_glide_step(&glide);
+        assert(glide.now == -(12 * 128 * 4 / 40));
+        for(int i = 0; i < 10; ++i)
+            ps2_audio_glide_step(&glide);
+        assert(glide.now == -12 * 128);
+        assert(ps2_audio_glide_note(&glide, 55) == 55);
+        ps2_audio_glide_step(&glide);
+        assert(glide.now == 0);
     }
     assert(ps2_audio_resolve_note(0, 60, 64, &s) == 1);
     assert(ps2_audio_note_gain(127, 127, 127, 127, PS2_AUDIO_MASTER_MAX) == 255);
     assert(ps2_audio_note_gain(127, 127, 127, 127, 40) == 208);
     assert(ps2_audio_note_gain(64, 100, 95, 119, 40) == 57);
     assert(ps2_audio_note_gain(127, 127, 127, 127, 0) == 0);
+    { /* SOUNDCD 2254, 1F84 and CBAC with the numbers of the disc */
+        ps2_audio_sample_t e = {.program_volume = 127, .sample_volume = 127, .cue_volume = 127};
+        int side[2], where, at49, quieter = 0, all = 0;
+        assert(ps2_audio_effect_gain(&e, 64, 127, 50, side, &where) >= 245 && where == 0x80 &&
+               side[0] == side[1] && side[0] > 15700);
+        assert(ps2_audio_effect_gain(&e, 64, 127, 0, side, &where) == 0);
+        at49 = ps2_audio_effect_gain(&e, 64, 127, 40, side, &where); /* 25 less of 127 */
+        assert(side[0] == (127 * 127 * 127 >> 7) * 102 >> 7);
+        (void)ps2_audio_effect_gain(&e, 64, 80, 40, side, &where); /* 25 less of 80 */
+        assert(side[0] == (127 * 127 * 127 >> 7) * 55 >> 7 && at49 > 0);
+        assert(ps2_audio_effect_gain(&e, 64, 20, 40, side, &where) == 0); /* nothing is left */
+        (void)ps2_audio_effect_gain(&e, 96, 127, 50, side, &where);
+        assert(side[1] > side[0] && side[0] * 2 <= side[1] + 200 && where == 0x90); /* -6 dB */
+        (void)ps2_audio_effect_gain(&e, 32, 127, 50, side, &where);
+        assert(side[0] > side[1] && where == 0x6F);
+        (void)ps2_audio_effect_gain(&e, 0, 127, 50, side, &where);
+        assert(side[1] == 0 && where == 7);
+        for(uint32_t cue = 0x4000; cue < 0x453e; ++cue)
+            if(ps2_audio_resolve(cue, &e) == 1) {
+                assert(e.program_volume >= 88 && e.program_volume <= 120 && e.program_pan == 64 &&
+                       e.sample_pan == 64);
+                assert(ps2_audio_effect_gain(&e, 64, 80, 50, side, &where) > 0);
+                ++all;
+                quieter += ps2_audio_effect_gain(&e, 64, 80, 39, side, &where) > 0;
+            }
+        printf("effects heard with the slider at 39 of 50: %d of %d\n", quieter, all);
+        assert(quieter > 0 && quieter <= all);
+    }
     assert(ps2_audio_resolve_civ(0x4500, 14, &s) < 0);
     for(uint16_t cue = 0x3004; cue <= 0x3005; ++cue) {
         ps2_audio_stream_t stream;
@@ -395,6 +522,33 @@ int main(int argc, char **argv) {
         assert(ps2_audio_music_event_type_count(PS2_MUSIC_TEMPO) > 0);
         assert(ps2_audio_music_event_type_count(PS2_MUSIC_CONTROL) > 0);
         assert(ps2_audio_music_tempo_step() == 0x68);
+    }
+    { /* the echo: each song sets its depth (NRPN 16) and the instruments say who has it */
+        static const uint8_t depth[8] = {36, 40, 36, 36, 36, 41, 40, 40};
+        static uint8_t seen[2][65536];
+        unsigned count[2] = {0, 0};
+        assert(ps2_audio_music_reverb_depth() == 0x7f00);
+        for(unsigned i = 0; i < 8; ++i) {
+            assert(ps2_audio_music_start((uint16_t)(0x5000u + i)) == 0);
+            ps2_audio_music_tick(1000, 40);
+            assert(ps2_audio_music_reverb_depth() == (unsigned)depth[i] << 8);
+        }
+        for(unsigned program = 0; program < 128; ++program)
+            for(unsigned note = 0; note < 128; ++note)
+                for(unsigned velocity = 1; velocity < 128; ++velocity) {
+                    ps2_audio_sample_t s;
+                    if(ps2_audio_resolve_note(program, note, velocity, &s) > 0 &&
+                       !seen[s.reverb][s.key_index]) {
+                        seen[s.reverb][s.key_index] = 1;
+                        ++count[s.reverb];
+                    }
+                }
+        printf("instrument samples with echo %u, without %u\n", count[1], count[0]);
+        assert(count[1] == 76 && count[0] == 0); /* all of them; no effect has it */
+        {
+            ps2_audio_sample_t effect;
+            assert(ps2_audio_resolve(0x40feu, &effect) > 0 && !effect.reverb);
+        }
     }
     {
         /* 480-division tracks advance 4 file ticks per sequencer tick at

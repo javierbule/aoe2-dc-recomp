@@ -1,35 +1,17 @@
-PS2_RUNTIME_TEST_SRCS = tests/ps2_app_runtime_test.cpp src/ps2_app_data.cpp \
-	$(DECOMP_DIR)/src/app/tribe_app.cpp $(DECOMP_DIR)/src/render/render_manager_input_translate.cpp
-PS2_RUNTIME_TEST_HEADERS = $(DECOMP_DIR)/include/game_window.h \
-	$(DECOMP_DIR)/include/tribe_app.h $(DECOMP_DIR)/include/render_manager_input_translate.h
-PS2_RUNTIME_TEST_FLAGS = -std=c++14 -Wall -Wextra -Werror -Wno-unknown-pragmas -I$(DECOMP_DIR)/include
-
-build/tests/ps2_app_runtime_test: $(PS2_RUNTIME_TEST_SRCS) $(PS2_RUNTIME_TEST_HEADERS)
-	@mkdir -p $(@D)
-	c++ $(PS2_RUNTIME_TEST_FLAGS) -O2 $(PS2_RUNTIME_TEST_SRCS) -o $@
-
-build/tests/ps2_app_runtime_test_san: $(PS2_RUNTIME_TEST_SRCS) $(PS2_RUNTIME_TEST_HEADERS)
-	@mkdir -p $(@D)
-	c++ $(PS2_RUNTIME_TEST_FLAGS) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined $(PS2_RUNTIME_TEST_SRCS) -o $@
-
-test-runtime: build/tests/ps2_app_runtime_test
-	./build/tests/ps2_app_runtime_test build/disc/AGE2.ELF
-
-test-runtime-sanitize: build/tests/ps2_app_runtime_test_san
-	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_app_runtime_test_san build/disc/AGE2.ELF
-
-HAL_TEST_SRCS = tests/decomp_hal_test.c src/dc_kcet_hal.c src/drs.c \
-	src/genie_data.c src/menu_layout.c src/ps2_ui.c src/ps2_campaign.c src/ps2_scenario.c src/ps2_object.c src/ps2_object_update.c src/ps2_abi_bridge.cpp \
-	src/ps2_app_data.cpp src/ps2_action.c src/ps2_action_dispatch.c src/ps2_action_factory.c src/ps2_action_core_a.c src/ps2_action_core_b.c src/ps2_event.c src/ps2_technology.c src/ps2_group.c src/ps2_formation.c src/ps2_group_move.c src/ps2_group_order.c src/ps2_tribe.c src/ps2_tracker.c src/ps2_action_attack.c src/ps2_action_build.c src/ps2_action_gather.c src/ps2_action_k3.c src/ps2_action_k67.c src/ps2_action_k6A.c src/ps2_action_k6E.c src/ps2_action_k7A.c src/ps2_action_k7C.c src/ps2_action_k87.c src/ps2_action_make.c src/ps2_action_missile.c src/ps2_action_move.c src/ps2_terrain.c src/ps2_random.c src/ps2_math.c src/ps2_sprite.c src/ps2_spatial.c src/ps2_path.c src/ps2_behavior.c src/ps2_visibility.c src/ps2_sound.c src/ps2_combat.c src/ps2_triggers.c src/ps2_ai.c src/ps2_ai_units.c src/ps2_ai_transport.c src/ps2_ai_script.c src/ps2_ai_walls.c src/ps2_ai_defence.c src/ps2_rms.c src/ps2_rms_gen.c src/ps2_audio.c src/ps2_live_world.c src/ps2_score.c src/dc_live_play.c build/generated/elf_globals.c
+HAL_TEST_SRCS = tests/dc_menu_test.c src/dc_kcet_hal.c src/drs.c \
+	src/genie_data.c src/menu_layout.c src/ps2_ui.c src/ps2_campaign.c src/ps2_scenario.c src/ps2_object.c src/ps2_object_update.c \
+	src/ps2_action.c src/ps2_action_dispatch.c src/ps2_action_factory.c src/ps2_action_core_a.c src/ps2_action_core_b.c src/ps2_event.c src/ps2_technology.c src/ps2_group.c src/ps2_formation.c src/ps2_group_move.c src/ps2_group_order.c src/ps2_tribe.c src/ps2_tracker.c src/ps2_action_attack.c src/ps2_action_build.c src/ps2_action_gather.c src/ps2_action_k3.c src/ps2_action_k67.c src/ps2_action_k6A.c src/ps2_action_k6E.c src/ps2_action_k7A.c src/ps2_action_k7C.c src/ps2_action_k87.c src/ps2_action_make.c src/ps2_action_missile.c src/ps2_action_move.c src/ps2_terrain.c src/ps2_random.c src/ps2_math.c src/ps2_sprite.c src/ps2_spatial.c src/ps2_path.c src/ps2_behavior.c src/ps2_visibility.c src/ps2_sound.c src/ps2_combat.c src/ps2_triggers.c src/ps2_ai.c src/ps2_ai_units.c src/ps2_ai_transport.c src/ps2_ai_script.c src/ps2_ai_walls.c src/ps2_ai_defence.c src/ps2_ai_town.c src/ps2_ai_notice.c src/ps2_ai_site.c src/ps2_ai_plan.c src/ps2_rms.c src/ps2_rms_gen.c src/ps2_audio.c src/ps2_live_world.c src/ps2_score.c src/dc_live_play.c
 HAL_TEST_SRCS += src/ps2_trigger_save.c src/ps2_multimedia.c src/ps2_campaign_progress.c src/ps2_player_profile.c
-HAL_TEST_SRCS += src/ps2_command_buffer.c src/ps2_live_save.c src/ps2_live_help.c src/dc_live_help.c src/dc_saves.c src/ps2_tech_tree.c src/dc_tech_tree.c src/ps2_history.c src/dc_history.c src/dc_instructions.c
+HAL_TEST_SRCS += src/ps2_command_buffer.c src/ps2_live_save.c src/ps2_live_help.c src/dc_live_help.c src/dc_live_keys.c src/dc_live_pad.c src/dc_live_order.c src/dc_video.c src/dc_net_menu.c src/dc_saves.c src/dc_boot_card.c src/ps2_tech_tree.c src/dc_tech_tree.c src/ps2_history.c src/dc_history.c src/ps2_hotkeys.c src/dc_hotkeys.c src/dc_instructions.c src/ps2_net_order.c src/ps2_net_bytes.c src/ps2_net_match.c src/ps2_net_game.c
+HAL_TEST_SRCS += src/ps2_net_modem.c src/ps2_net_wire.c
 HAL_TEST_OBJS = $(addprefix build/host/,$(addsuffix .o,$(HAL_TEST_SRCS)))
 HAL_TEST_SAN_OBJS = $(patsubst build/host/%,build/host_san/%,$(HAL_TEST_OBJS))
-HOST_DECOMP_OBJS = $(addprefix build/host/,$(addsuffix .o,$(DECOMP_SRCS)))
-HOST_DECOMP_SAN_OBJS = $(patsubst build/host/%,build/host_san/%,$(HOST_DECOMP_OBJS))
 HOST_CFLAGS = -std=gnu11 -O2 -Wall -Wno-unused-function
 HOST_CXXFLAGS = -std=gnu++14 -fno-exceptions -fno-rtti -fpermissive -O2 -Wno-unknown-pragmas
-HOST_INCLUDES = -I$(DECOMP_DIR)/include -Isrc
+HOST_INCLUDES = -Isrc
+HAL_TEST_SRCS += src/dc_credits.c
+build/host/src/dc_credits.c.o build/host_san/src/dc_credits.c.o: build/generated/dc_version.h
+build/host/src/dc_credits.c.o build/host_san/src/dc_credits.c.o: HOST_INCLUDES += -Ibuild/generated
 HOST_SAN_FLAGS = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
 
 build/host/%.c.o: %.c
@@ -48,30 +30,19 @@ build/host_san/%.cpp.o: %.cpp
 	@mkdir -p $(@D)
 	c++ $(HOST_CXXFLAGS) $(HOST_SAN_FLAGS) $(HOST_INCLUDES) -MMD -MP -MF $@.d -c $< -o $@
 
-build/host/src/dc_kcet_hal.c.o build/host_san/src/dc_kcet_hal.c.o: build/decomp_inc/.stamp
-build/host/src/dc_kcet_hal.c.o build/host_san/src/dc_kcet_hal.c.o: HOST_CFLAGS += -Ibuild/decomp_inc
-
-build/libaoe2decomp_host.a: mk/decomp_units.mk $(HOST_DECOMP_OBJS)
-	rm -f $@
-	ar rcs $@ $(HOST_DECOMP_OBJS)
-
-build/libaoe2decomp_host_san.a: mk/decomp_units.mk $(HOST_DECOMP_SAN_OBJS)
-	rm -f $@
-	ar rcs $@ $(HOST_DECOMP_SAN_OBJS)
-
-build/tests/decomp_hal_test: $(HAL_TEST_OBJS) build/libaoe2decomp_host.a
+build/tests/dc_menu_test: $(HAL_TEST_OBJS)
 	@mkdir -p $(@D)
-	c++ -fno-exceptions -fno-rtti -o $@ $(HAL_TEST_OBJS) -Wl,-force_load,build/libaoe2decomp_host.a -lm
+	c++ -fno-exceptions -fno-rtti -o $@ $(HAL_TEST_OBJS) -lm
 
-build/tests/decomp_hal_test_san: $(HAL_TEST_SAN_OBJS) build/libaoe2decomp_host_san.a
+build/tests/dc_menu_test_san: $(HAL_TEST_SAN_OBJS)
 	@mkdir -p $(@D)
-	c++ $(HOST_SAN_FLAGS) -fno-exceptions -fno-rtti -o $@ $(HAL_TEST_SAN_OBJS) -Wl,-force_load,build/libaoe2decomp_host_san.a -lm
+	c++ $(HOST_SAN_FLAGS) -fno-exceptions -fno-rtti -o $@ $(HAL_TEST_SAN_OBJS) -lm
 
-test-hal: build/tests/decomp_hal_test
-	./build/tests/decomp_hal_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+test-hal: build/tests/dc_menu_test
+	./build/tests/dc_menu_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
-test-hal-sanitize: build/tests/decomp_hal_test_san
-	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/decomp_hal_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+test-hal-sanitize: build/tests/dc_menu_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/dc_menu_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
 CAMPAIGN_TEST_SRCS = tests/ps2_campaign_test.c src/ps2_campaign.c src/ps2_campaign_progress.c src/ps2_scenario.c src/ps2_ui.c src/ps2_object.c src/ps2_object_update.c src/ps2_action.c src/ps2_action_dispatch.c src/ps2_action_factory.c src/ps2_action_core_a.c src/ps2_action_core_b.c src/ps2_event.c src/ps2_technology.c src/ps2_group.c src/ps2_formation.c src/ps2_group_move.c src/ps2_group_order.c src/ps2_tribe.c src/ps2_tracker.c src/ps2_action_attack.c src/ps2_action_build.c src/ps2_action_gather.c src/ps2_action_k3.c src/ps2_action_k67.c src/ps2_action_k6A.c src/ps2_action_k6E.c src/ps2_action_k7A.c src/ps2_action_k7C.c src/ps2_action_k87.c src/ps2_action_make.c src/ps2_action_missile.c src/ps2_action_move.c src/ps2_terrain.c src/genie_data.c src/ps2_random.c src/ps2_math.c src/ps2_sprite.c src/ps2_spatial.c src/ps2_path.c src/ps2_behavior.c src/ps2_visibility.c src/ps2_sound.c src/ps2_combat.c
 CAMPAIGN_TEST_SRCS += src/ps2_trigger_save.c
@@ -83,12 +54,14 @@ TERRAIN_TEST_SRCS = tests/ps2_terrain_test.c $(filter-out tests/ps2_campaign_tes
 ACTION_TEST_SRCS = tests/ps2_action_test.c $(filter-out tests/ps2_campaign_test.c,$(CAMPAIGN_TEST_SRCS))
 EVENT_TEST_SRCS = tests/ps2_event_test.c src/ps2_event.c
 TECHNOLOGY_TEST_SRCS = tests/ps2_technology_test.c $(filter-out tests/ps2_campaign_test.c,$(CAMPAIGN_TEST_SRCS))
-MENU_TEST_SRCS = tests/menu_layout_test.c src/menu_layout.c src/ps2_ui.c
+MENU_TEST_SRCS = tests/menu_layout_test.c src/menu_layout.c src/dc_instructions.c src/ps2_ui.c
 LIVE_WORLD_TEST_SRCS = tests/ps2_live_world_test.c $(filter-out tests/ps2_campaign_test.c,$(CAMPAIGN_TEST_SRCS)) \
-	src/ps2_triggers.c src/ps2_ai.c src/ps2_ai_units.c src/ps2_ai_transport.c src/ps2_ai_script.c src/ps2_ai_walls.c src/ps2_ai_defence.c src/ps2_rms.c src/ps2_rms_gen.c \
+	src/ps2_triggers.c src/ps2_ai.c src/ps2_ai_units.c src/ps2_ai_transport.c src/ps2_ai_script.c src/ps2_ai_walls.c src/ps2_ai_defence.c src/ps2_ai_town.c src/ps2_ai_notice.c src/ps2_ai_site.c src/ps2_ai_plan.c src/ps2_rms.c src/ps2_rms_gen.c \
 	src/ps2_audio.c src/ps2_live_world.c src/ps2_score.c src/ps2_live_economy.c src/ps2_live_object_manifest.c src/ps2_live_visibility_save.c src/ps2_live_clock_save.c src/ps2_live_ai_save.c src/ps2_live_ui_save.c src/ps2_live_vitals_save.c src/ps2_live_index_save.c src/ps2_live_player_lists_save.c src/ps2_live_rally_save.c src/ps2_live_selection_save.c \
-	src/ps2_live_terrain_save.c src/dc_live_play.c src/ps2_live_help.c src/dc_live_help.c src/dc_saves.c src/ps2_live_save.c src/drs.c src/ps2_command_buffer.c
+	src/ps2_live_terrain_save.c src/dc_live_play.c src/menu_layout.c src/ps2_live_help.c src/dc_live_help.c src/dc_saves.c src/ps2_live_save.c src/drs.c src/ps2_command_buffer.c \
+	src/ps2_net_order.c src/ps2_net_bytes.c src/ps2_net_match.c src/ps2_net_game.c
 HOST_TEST_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -ffp-contract=off
+LIVE_WORLD_TEST_SRCS += src/dc_live_keys.c src/dc_live_pad.c src/dc_live_order.c src/dc_video.c src/ps2_hotkeys.c
 RMS_TEST_SRCS = tests/ps2_rms_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 AI_TEST_SRCS = tests/ps2_ai_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 CAMPAIGN_TEST_OBJS = $(addprefix build/engine/,$(CAMPAIGN_TEST_SRCS:.c=.o))
@@ -130,7 +103,7 @@ test-campaign: build/tests/ps2_campaign_test build/tests/menu_layout_test
 test-campaign-sanitize: build/tests/ps2_campaign_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_campaign_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
-build/tests/ps2_campaign_progress_test: tests/ps2_campaign_progress_test.c src/ps2_campaign_progress.c src/ps2_campaign_progress.h src/ps2_player_profile.c src/ps2_player_profile.h
+build/tests/ps2_campaign_progress_test: tests/ps2_campaign_progress_test.c src/ps2_campaign_progress.c src/ps2_campaign_progress.h src/ps2_player_profile.c src/ps2_player_profile.h src/ps2_hotkeys.h
 	@mkdir -p $(@D)
 	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) tests/ps2_campaign_progress_test.c src/ps2_campaign_progress.c src/ps2_player_profile.c -o $@
 
@@ -293,7 +266,12 @@ build/tests/ps2_audio_test: tests/ps2_audio_test.c src/ps2_audio.c
 	@mkdir -p $(@D)
 	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $^ -lm -o $@
 
-test-audio: build/tests/ps2_audio_test
+build/tests/aica_reverb_test: tests/aica_reverb_test.c src/aica_reverb.c tests/aica_reverb_model.h src/aica_reverb.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -Itests -O2 $(filter %.c,$^) -lm -o $@
+
+test-audio: build/tests/ps2_audio_test build/tests/aica_reverb_test
+	./build/tests/aica_reverb_test
 	./build/tests/ps2_audio_test build/disc/DATA.CAT build/disc/AGE2.ELF
 
 test-ai: build/tests/ps2_ai_test
@@ -306,7 +284,7 @@ test-rms: build/tests/ps2_rms_test
 test-rms-sanitize: build/tests/ps2_rms_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_rms_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
--include $(addsuffix .d,$(HAL_TEST_OBJS) $(HAL_TEST_SAN_OBJS) $(HOST_DECOMP_OBJS) $(HOST_DECOMP_SAN_OBJS) $(ENGINE_TEST_OBJS) $(ENGINE_TEST_SAN_OBJS))
+-include $(addsuffix .d,$(HAL_TEST_OBJS) $(HAL_TEST_SAN_OBJS) $(ENGINE_TEST_OBJS) $(ENGINE_TEST_SAN_OBJS))
 
 LIVE_SAVE_TEST_SRCS = tests/ps2_live_save_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
@@ -377,6 +355,23 @@ test-live-monk-sanitize: build/tests/ps2_live_monk_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_monk_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
 
+LIVE_KEYS_TEST_SRCS = tests/ps2_live_keys_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_keys_test: $(LIVE_KEYS_TEST_SRCS) tests/ps2_live_test_game.h src/dc_live_keys.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_KEYS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_keys_test_san: $(LIVE_KEYS_TEST_SRCS) tests/ps2_live_test_game.h src/dc_live_keys.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_KEYS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-keys test-live-keys-sanitize
+test-live-keys: build/tests/ps2_live_keys_test
+	./build/tests/ps2_live_keys_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-keys-sanitize: build/tests/ps2_live_keys_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_keys_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
 LIVE_SIEGE_TEST_SRCS = tests/ps2_live_siege_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
 build/tests/ps2_live_siege_test: $(LIVE_SIEGE_TEST_SRCS) tests/ps2_live_test_game.h
@@ -394,6 +389,125 @@ test-live-siege: build/tests/ps2_live_siege_test
 test-live-siege-sanitize: build/tests/ps2_live_siege_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_siege_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
+LIVE_MINDS_TEST_SRCS = tests/ps2_live_minds_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_minds_test: $(LIVE_MINDS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_MINDS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_minds_test_san: $(LIVE_MINDS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_MINDS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-minds test-live-minds-sanitize
+test-live-minds: build/tests/ps2_live_minds_test
+	./build/tests/ps2_live_minds_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-minds-sanitize: build/tests/ps2_live_minds_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_minds_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_CHAOS_TEST_SRCS = tests/ps2_live_chaos_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_chaos_test: $(LIVE_CHAOS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_CHAOS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_chaos_test_san: $(LIVE_CHAOS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_CHAOS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-chaos test-live-chaos-sanitize
+test-live-chaos: build/tests/ps2_live_chaos_test
+	./build/tests/ps2_live_chaos_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-chaos-sanitize: build/tests/ps2_live_chaos_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_chaos_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_HEIGHTS_TEST_SRCS = tests/ps2_live_heights_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_heights_test: $(LIVE_HEIGHTS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_HEIGHTS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_heights_test_san: $(LIVE_HEIGHTS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_HEIGHTS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-heights test-live-heights-sanitize
+test-live-heights: build/tests/ps2_live_heights_test
+	./build/tests/ps2_live_heights_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-heights-sanitize: build/tests/ps2_live_heights_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_heights_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_VILLAGERS_TEST_SRCS = tests/ps2_live_villagers_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_villagers_test: $(LIVE_VILLAGERS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_VILLAGERS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_villagers_test_san: $(LIVE_VILLAGERS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_VILLAGERS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-villagers test-live-villagers-sanitize
+test-live-villagers: build/tests/ps2_live_villagers_test
+	./build/tests/ps2_live_villagers_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-villagers-sanitize: build/tests/ps2_live_villagers_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_villagers_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_FARM_TEST_SRCS = tests/ps2_live_farm_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_farm_test: $(LIVE_FARM_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_FARM_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_farm_test_san: $(LIVE_FARM_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_FARM_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-farm test-live-farm-sanitize
+test-live-farm: build/tests/ps2_live_farm_test
+	./build/tests/ps2_live_farm_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-farm-sanitize: build/tests/ps2_live_farm_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_farm_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_MEMORY_TEST_SRCS = tests/ps2_live_memory_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_memory_test: $(LIVE_MEMORY_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_MEMORY_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_memory_test_san: $(LIVE_MEMORY_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_MEMORY_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-memory test-live-memory-sanitize
+test-live-memory: build/tests/ps2_live_memory_test
+	./build/tests/ps2_live_memory_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-memory-sanitize: build/tests/ps2_live_memory_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_memory_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_AI_NOTICE_TEST_SRCS = tests/ps2_live_ai_notice_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_ai_notice_test: $(LIVE_AI_NOTICE_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_AI_NOTICE_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_ai_notice_test_san: $(LIVE_AI_NOTICE_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_AI_NOTICE_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-ai-notice test-live-ai-notice-sanitize
+test-live-ai-notice: build/tests/ps2_live_ai_notice_test
+	./build/tests/ps2_live_ai_notice_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-ai-notice-sanitize: build/tests/ps2_live_ai_notice_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_ai_notice_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
 LIVE_MISSION_TEST_SRCS = tests/ps2_live_mission_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
 build/tests/ps2_live_mission_test: $(LIVE_MISSION_TEST_SRCS) tests/ps2_live_test_game.h
@@ -410,6 +524,62 @@ test-live-mission: build/tests/ps2_live_mission_test
 
 test-live-mission-sanitize: build/tests/ps2_live_mission_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_mission_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_LOCKSTEP_TEST_SRCS = tests/ps2_live_lockstep_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_lockstep_test: $(LIVE_LOCKSTEP_TEST_SRCS) tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_LOCKSTEP_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_lockstep_test_san: $(LIVE_LOCKSTEP_TEST_SRCS) tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_LOCKSTEP_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-lockstep test-live-lockstep-sanitize
+test-live-lockstep: build/tests/ps2_live_lockstep_test
+	./build/tests/ps2_live_lockstep_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-lockstep-sanitize: build/tests/ps2_live_lockstep_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_lockstep_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+NET_TEST_SRCS = tests/ps2_net_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_net_test: $(NET_TEST_SRCS) tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(NET_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_net_test_san: $(NET_TEST_SRCS) tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(NET_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net test-net-sanitize
+test-net: build/tests/ps2_net_test
+	./build/tests/ps2_net_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-net-sanitize: build/tests/ps2_net_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_net_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+NET_HOSTILE_TEST_SRCS = tests/ps2_net_hostile_test.c $(filter-out tests/ps2_net_test.c,$(NET_TEST_SRCS))
+
+build/tests/ps2_net_hostile_test_san: $(NET_HOSTILE_TEST_SRCS) tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(NET_HOSTILE_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net-hostile
+test-net-hostile: build/tests/ps2_net_hostile_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_net_hostile_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+# It includes dc_kcet_hal.c, to look at what no screen shows.
+NET_HAL_TEST_OBJS = build/host_san/tests/dc_net_hal_test.c.o $(filter-out build/host_san/src/dc_kcet_hal.c.o build/host_san/tests/dc_menu_test.c.o,$(HAL_TEST_SAN_OBJS))
+build/host_san/tests/dc_net_hal_test.c.o: src/dc_kcet_hal.c
+
+build/tests/dc_net_hal_test_san: $(NET_HAL_TEST_OBJS)
+	@mkdir -p $(@D)
+	c++ $(HOST_SAN_FLAGS) -fno-exceptions -fno-rtti -o $@ $(NET_HAL_TEST_OBJS) -lm
+
+.PHONY: test-net-hal
+test-net-hal: build/tests/dc_net_hal_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/dc_net_hal_test_san
 
 LIVE_COUNT_TEST_SRCS = tests/ps2_live_count_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
@@ -462,6 +632,23 @@ test-live-speed: build/tests/ps2_live_speed_test
 test-live-speed-sanitize: build/tests/ps2_live_speed_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_speed_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
+LIVE_DRAW_FAST_TEST_SRCS = tests/ps2_live_draw_fast_test.c $(filter-out tests/ps2_live_world_test.c src/dc_live_play.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_draw_fast_test: $(LIVE_DRAW_FAST_TEST_SRCS) src/dc_live_play.c
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_DRAW_FAST_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_draw_fast_test_san: $(LIVE_DRAW_FAST_TEST_SRCS) src/dc_live_play.c
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_DRAW_FAST_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-draw-fast test-live-draw-fast-sanitize
+test-live-draw-fast: build/tests/ps2_live_draw_fast_test
+	./build/tests/ps2_live_draw_fast_test
+
+test-live-draw-fast-sanitize: build/tests/ps2_live_draw_fast_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_draw_fast_test_san
+
 LIVE_PANEL_TEST_SRCS = tests/ps2_live_panel_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
 build/tests/ps2_live_panel_test: $(LIVE_PANEL_TEST_SRCS) tests/ps2_live_test_game.h
@@ -479,6 +666,40 @@ test-live-panel: build/tests/ps2_live_panel_test
 test-live-panel-sanitize: build/tests/ps2_live_panel_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_panel_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
+LIVE_WALLS_TEST_SRCS = tests/ps2_live_walls_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_walls_test: $(LIVE_WALLS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_WALLS_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_walls_test_san: $(LIVE_WALLS_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_WALLS_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-walls test-live-walls-sanitize
+test-live-walls: build/tests/ps2_live_walls_test
+	./build/tests/ps2_live_walls_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-walls-sanitize: build/tests/ps2_live_walls_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_walls_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_DRAWING_TEST_SRCS = tests/ps2_live_drawing_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_drawing_test: $(LIVE_DRAWING_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_DRAWING_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_drawing_test_san: $(LIVE_DRAWING_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_DRAWING_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-drawing test-live-drawing-sanitize
+test-live-drawing: build/tests/ps2_live_drawing_test
+	./build/tests/ps2_live_drawing_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-drawing-sanitize: build/tests/ps2_live_drawing_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_drawing_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
 TECH_TREE_TEST_SRCS = tests/ps2_tech_tree_test.c src/ps2_tech_tree.c src/dc_tech_tree.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
 build/tests/ps2_tech_tree_test: $(TECH_TREE_TEST_SRCS)
@@ -495,6 +716,40 @@ test-tech-tree: build/tests/ps2_tech_tree_test
 
 test-tech-tree-sanitize: build/tests/ps2_tech_tree_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_tech_tree_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+HOTKEYS_TEST_SRCS = src/ps2_hotkeys.c src/ps2_ui.c src/drs.c
+build/tests/ps2_hotkeys_test: tests/ps2_hotkeys_test.c src/ps2_player_profile.c src/ps2_campaign_progress.c src/ps2_player_profile.h $(HOTKEYS_TEST_SRCS) src/ps2_hotkeys.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) $(HOST_SAN_FLAGS) -Isrc tests/ps2_hotkeys_test.c src/ps2_player_profile.c src/ps2_campaign_progress.c $(HOTKEYS_TEST_SRCS) -o $@
+
+build/tests/dc_hotkeys_test: tests/dc_hotkeys_test.c src/dc_hotkeys.c src/dc_hotkeys.h $(HOTKEYS_TEST_SRCS) src/ps2_hotkeys.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) $(HOST_SAN_FLAGS) -Isrc tests/dc_hotkeys_test.c src/dc_hotkeys.c $(HOTKEYS_TEST_SRCS) -o $@
+
+test-hotkeys: build/tests/ps2_hotkeys_test build/tests/dc_hotkeys_test
+	./build/tests/ps2_hotkeys_test build/disc/AGE2.ELF build/disc/LANG
+	./build/tests/dc_hotkeys_test build/disc/AGE2.ELF build/disc/LANG build/disc/ALL_DATA.BIN
+
+CREDITS_TEST_SRCS = tests/dc_credits_test.c src/dc_credits.c src/ps2_ui.c src/drs.c
+CREDITS_TEST_DEPS = $(CREDITS_TEST_SRCS) src/dc_credits.h src/dc_credits_text.h src/dc_credits_qr.h build/generated/dc_version.h
+
+build/tests/dc_credits_test: $(CREDITS_TEST_DEPS)
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -Ibuild/generated -O2 $(CREDITS_TEST_SRCS) -o $@
+
+build/tests/dc_credits_test_san: $(CREDITS_TEST_DEPS)
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -Ibuild/generated $(HOST_SAN_FLAGS) $(CREDITS_TEST_SRCS) -o $@
+
+.PHONY: test-credits test-credits-sanitize test-version
+test-credits: build/tests/dc_credits_test test-version
+	./build/tests/dc_credits_test build/disc/AGE2.ELF build/disc/LANG
+
+test-credits-sanitize: build/tests/dc_credits_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/dc_credits_test_san build/disc/AGE2.ELF build/disc/LANG
+
+test-version: build/generated/dc_version.h
+	python3 tests/test_version.py
 
 HISTORY_TEST_SRCS = tests/ps2_history_test.c src/ps2_history.c src/dc_history.c src/ps2_ui.c src/drs.c
 
@@ -564,6 +819,40 @@ test-live-ai-units: build/tests/ps2_live_ai_units_test
 test-live-ai-units-sanitize: build/tests/ps2_live_ai_units_test_san
 	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_ai_units_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
 
+LIVE_AI_PLAN_TEST_SRCS = tests/ps2_live_ai_plan_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_ai_plan_test: $(LIVE_AI_PLAN_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_AI_PLAN_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_ai_plan_test_san: $(LIVE_AI_PLAN_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_AI_PLAN_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-ai-plan test-live-ai-plan-sanitize
+test-live-ai-plan: build/tests/ps2_live_ai_plan_test
+	./build/tests/ps2_live_ai_plan_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-ai-plan-sanitize: build/tests/ps2_live_ai_plan_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_ai_plan_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_IDLE_TEST_SRCS = tests/ps2_live_idle_test.c $(filter-out tests/ps2_live_world_test.c src/ps2_ai.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_idle_test: $(LIVE_IDLE_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_IDLE_TEST_SRCS) -lm -o $@
+
+build/tests/ps2_live_idle_test_san: $(LIVE_IDLE_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(LIVE_IDLE_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-idle test-live-idle-sanitize
+test-live-idle: build/tests/ps2_live_idle_test
+	./build/tests/ps2_live_idle_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+test-live-idle-sanitize: build/tests/ps2_live_idle_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_live_idle_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
 LIVE_AI_TRANSPORT_TEST_SRCS = tests/ps2_live_ai_transport_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
 
 build/tests/ps2_live_ai_transport_test: $(LIVE_AI_TRANSPORT_TEST_SRCS) tests/ps2_live_test_game.h
@@ -576,7 +865,140 @@ build/tests/ps2_live_ai_transport_test_san: $(LIVE_AI_TRANSPORT_TEST_SRCS) tests
 
 .PHONY: test-live-ai-transport test-live-ai-transport-sanitize
 test-live-ai-transport: build/tests/ps2_live_ai_transport_test
-	printf '%s\n' 0 1 2 | xargs -P 3 -I{} ./build/tests/ps2_live_ai_transport_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF {}
+	printf '%s\n' 0 1 2 3 | xargs -P 4 -I{} ./build/tests/ps2_live_ai_transport_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF {}
 
 test-live-ai-transport-sanitize: build/tests/ps2_live_ai_transport_test_san
-	printf '%s\n' 0 1 2 | UBSAN_OPTIONS=halt_on_error=1 xargs -P 3 -I{} ./build/tests/ps2_live_ai_transport_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF {}
+	printf '%s\n' 0 1 2 3 | UBSAN_OPTIONS=halt_on_error=1 xargs -P 4 -I{} ./build/tests/ps2_live_ai_transport_test_san build/disc/ALL_DATA.BIN build/disc/AGE2.ELF {}
+
+SCENARIO_OLD_TEST_SRCS = tests/ps2_scenario_old_test.c $(filter-out tests/ps2_campaign_test.c,$(CAMPAIGN_TEST_SRCS))
+build/tests/ps2_scenario_old_test: $(SCENARIO_OLD_TEST_SRCS) src/ps2_scenario.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(SCENARIO_OLD_TEST_SRCS) -lm -o $@
+
+test-scenario-old: build/tests/ps2_scenario_old_test
+	./build/tests/ps2_scenario_old_test
+
+LIVE_STACKED_TEST_SRCS = tests/ps2_live_stacked_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_stacked_test: $(LIVE_STACKED_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_STACKED_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-stacked
+test-live-stacked: build/tests/ps2_live_stacked_test
+	./build/tests/ps2_live_stacked_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+LIVE_TREASURE_TEST_SRCS = tests/ps2_live_treasure_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_live_treasure_test: $(LIVE_TREASURE_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(LIVE_TREASURE_TEST_SRCS) -lm -o $@
+
+.PHONY: test-live-treasure
+test-live-treasure: build/tests/ps2_live_treasure_test
+	./build/tests/ps2_live_treasure_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+NET_LAN_TEST_SRCS = tests/ps2_net_lan_test.c src/ps2_net_lan.c src/ps2_net_wire.c src/ps2_net_bytes.c
+
+build/tests/ps2_net_lan_test: $(NET_LAN_TEST_SRCS) src/ps2_net_lan.h src/ps2_net_wire.h
+	mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(NET_LAN_TEST_SRCS) -o $@
+
+build/tests/ps2_net_lan_test_san: $(NET_LAN_TEST_SRCS) src/ps2_net_lan.h src/ps2_net_wire.h
+	mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(NET_LAN_TEST_SRCS) -o $@
+
+.PHONY: test-net-lan test-net-lan-sanitize
+test-net-lan: build/tests/ps2_net_lan_test
+	./build/tests/ps2_net_lan_test
+
+test-net-lan-sanitize: build/tests/ps2_net_lan_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_net_lan_test_san 60000
+
+NET_MODEM_TEST_SRCS = tests/ps2_net_modem_test.c src/ps2_net_modem.c src/ps2_net_wire.c src/ps2_net_bytes.c
+
+build/tests/ps2_net_modem_test: $(NET_MODEM_TEST_SRCS) src/ps2_net_modem.h src/ps2_net_wire.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(NET_MODEM_TEST_SRCS) -o $@
+
+NET_MODEM_PLAY_TEST_SRCS = tests/ps2_net_modem_play_test.c src/ps2_net_modem.c src/ps2_net_wire.c $(filter-out tests/ps2_net_test.c,$(NET_TEST_SRCS))
+
+build/tests/ps2_net_modem_play_test: $(NET_MODEM_PLAY_TEST_SRCS) tests/ps2_net_test.c tests/ps2_live_test_game.h tests/ps2_net_test_world.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(NET_MODEM_PLAY_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net-modem test-net-modem-play
+test-net-modem: build/tests/ps2_net_modem_test
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/ps2_net_modem_test
+
+test-net-modem-play: build/tests/ps2_net_modem_play_test
+	./build/tests/ps2_net_modem_play_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+NET_SLOW_TEST_SRCS = tests/ps2_net_slow_test.c src/ps2_net_game.c src/ps2_net_modem.c src/ps2_net_wire.c src/ps2_net_bytes.c \
+	src/ps2_net_order.c src/ps2_command_buffer.c src/ps2_random.c src/ps2_rms.c src/ps2_rms_gen.c
+
+# Only what the turns use is linked: there is no world in it.
+build/tests/ps2_net_slow_test: $(NET_SLOW_TEST_SRCS) src/ps2_net_match.c
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 -ffunction-sections -fdata-sections -Wl,-dead_strip $(NET_SLOW_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net-slow
+test-net-slow: build/tests/ps2_net_slow_test
+	./build/tests/ps2_net_slow_test
+
+NET_HEARD_TEST_SRCS = tests/ps2_net_heard_test.c $(filter-out tests/ps2_live_world_test.c,$(LIVE_WORLD_TEST_SRCS))
+
+build/tests/ps2_net_heard_test: $(NET_HEARD_TEST_SRCS) tests/ps2_live_test_game.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(NET_HEARD_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net-heard
+test-net-heard: build/tests/ps2_net_heard_test
+	./build/tests/ps2_net_heard_test build/disc/ALL_DATA.BIN build/disc/AGE2.ELF
+
+NET_MENU_TEST_SRCS = tests/dc_net_menu_test.c src/dc_net_menu.c src/ps2_net_modem.c src/ps2_net_wire.c $(filter-out tests/ps2_net_test.c,$(NET_TEST_SRCS))
+
+build/tests/dc_net_menu_test: $(NET_MENU_TEST_SRCS)
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(NET_MENU_TEST_SRCS) -lm -o $@
+
+.PHONY: test-net-elf
+test-net-elf:
+	sh tests/dc_net_elf_test.sh
+
+.PHONY: test-net-menu
+test-net-menu: build/tests/dc_net_menu_test
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/dc_net_menu_test
+
+build/tests/dc_boot_card_test: tests/dc_boot_card_test.c src/dc_boot_card.c src/dc_boot_card.h src/ps2_ui.c src/ps2_ui.h src/dc_labels.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) tests/dc_boot_card_test.c src/dc_boot_card.c src/ps2_ui.c -lm -o $@
+
+.PHONY: test-boot-card
+test-boot-card: build/tests/dc_boot_card_test
+	./build/tests/dc_boot_card_test build/disc/AGE2.ELF build/disc/LANG
+
+DRS_TEST_SRCS = tests/drs_test.c src/drs.c
+
+build/tests/drs_test: $(DRS_TEST_SRCS) src/drs.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc -O2 $(DRS_TEST_SRCS) -o $@
+
+build/tests/drs_test_san: $(DRS_TEST_SRCS) src/drs.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) $(DRS_TEST_SRCS) -o $@
+
+.PHONY: test-drs test-drs-sanitize
+test-drs: build/tests/drs_test
+	./build/tests/drs_test build/disc/ALL_DATA.BIN
+
+test-drs-sanitize: build/tests/drs_test_san
+	UBSAN_OPTIONS=halt_on_error=1 ./build/tests/drs_test_san build/disc/ALL_DATA.BIN
+
+build/tests/dc_misprints_test: tests/dc_misprints_test.c src/dc_misprints.h src/ps2_ui.c src/ps2_ui.h src/dc_labels.h
+	@mkdir -p $(@D)
+	cc $(HOST_TEST_CFLAGS) -Isrc $(HOST_SAN_FLAGS) tests/dc_misprints_test.c src/ps2_ui.c -lm -o $@
+
+.PHONY: test-misprints
+test-misprints: build/tests/dc_misprints_test
+	./build/tests/dc_misprints_test build/disc/AGE2.ELF build/disc/LANG

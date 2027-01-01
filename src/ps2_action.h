@@ -145,12 +145,13 @@ struct ps2_action_queue_view {
     const ps2_object_master_change_view_t *master_change; /* RGE vt+68 139DE0 */
     const struct ps2_action_factory_view *factory; /* borrowed services for 138F90/27FF20 */
     const ps2_object_neighbor_view_t *neighbors; /* 26EDF0 wall headings 26E560 */
+    int32_t task_by_kind; /* 13C11C as in the original; 0 for the older rules */
 };
 
 /* Original type upgrade of the running actions. 139920 (list vt+20) calls
  * every action's vt+48; 139980 (list vt+24) every action's vt+4C with the
  * same three arguments. 13C0D0 (vt+48) finds the last task of the new master
- * with the command's id; without a command or task list it only passes
+ * of the command's kind (older rules: its id); without a command or task list it only passes
  * NULL/NULL on. No match leaves the action untouched. A match remaps the
  * owner graphic from the NEW task through vt+4C of the owner, then its own
  * vt+4C, the children, and finally the command. */
@@ -332,6 +333,12 @@ int ps2_func_139430(ps2_object_action_list_t *list, ps2_action_state_t *action,
  * 139430(fCC, action). */
 int ps2_func_13A9D0(ps2_object_t *self, ps2_action_state_t *action,
                     const ps2_action_queue_view_t *view);
+/* What 139EA0 and 32DA90 do to look: the task of one kind, or of any with -1,
+ * that a unit with this master has for the target, or else another master of
+ * the same worker (+CE). 1 with *task, 0 without, -1. */
+int ps2_action_find_task(ps2_object_t *self, const ps2_object_master_t *master,
+                         ps2_object_t *target, int32_t kind, float x, float y,
+                         const ps2_action_queue_view_t *view, ps2_object_task_t **task);
 /* Original unit vt+AC 139EA0: the kind of task an order would start, -1 for
  * none, and the range it needs. Unlike 13AE00 it never changes the master. */
 int ps2_func_139EA0(ps2_object_t *self, ps2_object_t *target, float x, float y,

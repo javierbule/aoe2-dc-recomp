@@ -679,6 +679,10 @@ typedef struct {
 typedef int (*ps2_memory_reclaim_t)(void *context);
 void ps2_memory_set_reclaim(ps2_memory_reclaim_t reclaim, void *context);
 void *ps2_memory_calloc(size_t count, size_t size);
+void *ps2_memory_malloc(size_t size);
+/* If there was no room for something since this was last asked. */
+int ps2_memory_missed(void);
+void *ps2_memory_realloc(void *data, size_t size);
 /* Heap bytes still available on the Dreamcast, possibly not contiguous; 0 on
  * the host. For diagnostics. */
 size_t ps2_memory_free_bytes(void);
@@ -1235,6 +1239,8 @@ int ps2_func_197E40(ps2_object_t *self, const ps2_object_derived_motion_view_t *
  * marks/records the new footprint when tile!=NULL and f130==NULL.
  * The dispatcher selects the original <30/<50/<80/>=80 bodies.
  * Both retain the same partial-mutation/error contract; no class install. */
+/* 1CA430 on the ground of a building that is no more (26B710, 26C600). */
+int ps2_object_clear_region(ps2_object_t *self);
 int ps2_object_mark_region(ps2_object_t *self, ps2_scn_region_table_t *regions);
 int ps2_func_26F9E0(ps2_object_t *self, const ps2_object_derived_motion_view_t *view,
                     float x, float y, float z, float *terrain_height);
@@ -1457,6 +1463,9 @@ int ps2_func_270530(ps2_object_t *self, const ps2_object_production_cancel_view_
  * queue run and refunds them; the first run gone also stops the training. */
 int ps2_func_26FFB0(ps2_object_t *self, int16_t id, int32_t quantity,
                     const ps2_object_production_cancel_view_t *view);
+/* Original 2701D0: takes the unit at a place of the training queue out, from 0. */
+int ps2_func_2701D0(ps2_object_t *self, int32_t place,
+                    const ps2_object_production_cancel_view_t *view);
 /* Original 26A300: one more object that the searches of self may cross. */
 int ps2_func_26A300(ps2_object_t *self, int32_t id);
 /* Original type70 vt+B8 1950D0: base13AA40 on the action list, then for a
@@ -1504,6 +1513,8 @@ int ps2_func_271B40(ps2_object_t *self, const ps2_object_spawn_search_view_t *vi
  * Invalid counts or requests above32767 are diagnosed before allocation. */
 int ps2_func_1DEDB0(ps2_object_t *self, int32_t capacity);
 int ps2_func_1DED60(ps2_object_t *self);
+/* vt+1E4: a point to go through before the place of the next order. */
+int ps2_func_1DEB80(ps2_object_t *self, float x, float y, float z);
 /* Original vt+1E8 tail-dispatch through the actual object's vt+1EC. */
 int ps2_func_1DEDA0(ps2_object_t *self);
 typedef struct {
@@ -1622,8 +1633,8 @@ ps2_object_t *ps2_func_2DCC30(ps2_object_player_t *self, int16_t type, uint8_t s
                              float x, float y, float z, float angle);
 
 /* Building work: 1 = complete/inactive, 0 = unfinished, -1 = native error.
- * The flag-0x800 services func_26E9C0/func_271220 are not ported: that branch
- * reports an error instead of pretending construction completed. */
+ * A foundation still off the map (flag 0x800) is an error: whoever builds it
+ * calls 26E9C0 and 271220 first (ps2_action_build_view_t.start). */
 int ps2_func_26EAB0(ps2_object_t *self, float amount);
 
 #ifdef _arch_dreamcast
@@ -1631,7 +1642,7 @@ enum {
     PS2_POOL_NORMAL_COUNT = 3800,
     PS2_POOL_TYPE10_COUNT = 3000,
     PS2_POOL_TYPE60_COUNT = 80,
-    PS2_POOL_TYPE25_COUNT = 120
+    PS2_POOL_TYPE25_COUNT = 500
 };
 #else
 enum {
@@ -1642,7 +1653,7 @@ enum {
 };
 #endif
 
-/* DC: the two large pools keep the original limits but get their storage in
+/* DC: the large pools keep the original limits but get their storage in
  * immovable blocks on first use; a map with few objects does not pay for the
  * rest. Blocks stay allocated until ps2_object_pool_release. */
 enum {
@@ -1650,6 +1661,8 @@ enum {
     PS2_POOL_NORMAL_BLOCKS = (PS2_POOL_NORMAL_COUNT + PS2_POOL_BLOCK_OBJECTS - 1) /
                              PS2_POOL_BLOCK_OBJECTS,
     PS2_POOL_TYPE10_BLOCKS = (PS2_POOL_TYPE10_COUNT + PS2_POOL_BLOCK_OBJECTS - 1) /
+                             PS2_POOL_BLOCK_OBJECTS,
+    PS2_POOL_TYPE25_BLOCKS = (PS2_POOL_TYPE25_COUNT + PS2_POOL_BLOCK_OBJECTS - 1) /
                              PS2_POOL_BLOCK_OBJECTS
 };
 
@@ -1657,7 +1670,8 @@ struct ps2_object_pool {
     ps2_object_t *normal[PS2_POOL_NORMAL_BLOCKS];
     ps2_object_t *type10[PS2_POOL_TYPE10_BLOCKS];
     ps2_object_t type60[PS2_POOL_TYPE60_COUNT];
-    ps2_object_t type25[PS2_POOL_TYPE25_COUNT];
+    ps2_object_t *type25[PS2_POOL_TYPE25_BLOCKS];
+    const ps2_object_vtable_t *type25_vtable; /* 1C48C0 uses the class of the slot */
     int32_t recycled, next, remaining; /* gp-0x71D4, -0x71D0, -0x71CC */
 };
 
@@ -1670,6 +1684,7 @@ void ps2_func_366F90(ps2_object_pool_t *pool);
  * not the pool itself, and does not destroy live objects. */
 ps2_object_t *ps2_object_pool_normal_slot(ps2_object_pool_t *pool, size_t index);
 ps2_object_t *ps2_object_pool_type10_slot(ps2_object_pool_t *pool, size_t index);
+ps2_object_t *ps2_object_pool_type25_slot(ps2_object_pool_t *pool, size_t index);
 void ps2_object_pool_release(ps2_object_pool_t *pool);
 ps2_object_t *ps2_func_367230(ps2_object_pool_t *pool, uint8_t type);
 
@@ -1715,7 +1730,28 @@ struct ps2_object_registry {
     const ps2_object_initialization_view_t *initialization; /* borrowed actual services */
     ps2_map_objects_t *map_objects;     /* borrowed sidecar for this world's map */
     const struct ps2_group_view *groups; /* borrowed actual world group lists/workspace */
+    uint8_t several_screens;            /* DC: a game of two consoles */
+    struct ps2_hidden_ground *hidden_ground; /* DC: only then, may be NULL; ps2_terrain.h */
+    /* DC: a bit for each slot of `objects` that 332F60 filled and 333000 has
+     * not emptied: a quarter of the 10000 are in use, spread everywhere. */
+    uint32_t used[(PS2_OBJECT_REGISTRY_CAPACITY + 31) / 32];
 };
+
+/* DC: the first slot from i on with an object, or the capacity. What is
+ * created or removed after i during a walk is taken into account. */
+static inline int32_t ps2_object_registry_next(const ps2_object_registry_t *self, int32_t i) {
+    while(i < self->capacity) {
+        uint32_t left = self->used[i >> 5] >> (i & 31);
+        if(left == 0) {
+            i = (i | 31) + 1;
+            continue;
+        }
+        for(; (left & 1u) == 0; left >>= 1)
+            ++i;
+        return i;
+    }
+    return self->capacity;
+}
 
 /* Startup initialization of the registry/map/visibility view, not a world.
  * Clears borrowed references without destroying objects, map or word plane. */
@@ -1770,6 +1806,9 @@ int ps2_func_1ECBD0(ps2_object_footprint_list_t *list, ps2_object_player_t *owne
 int ps2_func_1ECBF0(ps2_object_footprint_list_t *list, ps2_object_t *object,
                     const uint32_t *cell);
 int ps2_func_1ECD00(ps2_object_footprint_list_t *list, ps2_object_t *object);
+/* Whoever stops seeing an object of the list gets a memory of it. The 0x20D
+ * that a computer gets too says nothing that its explored map does not. */
+int ps2_func_1ECE10(ps2_object_footprint_list_t *list);
 
 /* Original player statistics update. 1 = counted, 0 = original skip branch,
  * -1 = invalid native table. Counter arithmetic preserves 16-bit wrapping. */

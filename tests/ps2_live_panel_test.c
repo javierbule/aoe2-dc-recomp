@@ -2,6 +2,7 @@
  * and converting, relics, several units at once, and the signal. */
 #include "ps2_live_test_game.h"
 #include "dc_live_play.h"
+#include "dc_live_pad.h"
 
 enum { BARRACKS = 12, STABLE = 101, CARRIER = 0x11E, RELIC = 0x11D, FLARE = 0x112 };
 
@@ -28,9 +29,8 @@ static ps2_live_world_t *field(ps2_campaign_session_t **session, float at[2]) {
 static int find(ps2_live_world_t *w, dc_live_commands_t *view, int kind, int id,
                 ps2_live_cmd_t *found) {
     ps2_live_cmd_t page[DC_LIVE_COMMAND_PAGE_SIZE];
-    int n = dc_live_commands_list(w, view, page);
-    for(view->page = 0; view->page * DC_LIVE_COMMAND_PAGE_SIZE < view->total; ++view->page) {
-        n = dc_live_commands_list(w, view, page);
+    for(view->page = 0; view->page < PS2_LIVE_PANELS; ++view->page) {
+        const int n = dc_live_commands_list(w, view, page);
         for(int i = 0; i < n; ++i)
             if(page[i].kind == kind && (id < 0 || page[i].master_id == id)) {
                 if(found != NULL)
@@ -65,8 +65,8 @@ static void check_pad_reach(void) {
     static const int dialogs[] = {
         DC_LIVE_DIALOG_MENU, DC_LIVE_DIALOG_QUIT, DC_LIVE_DIALOG_RESTART, DC_LIVE_DIALOG_OPTIONS,
         DC_LIVE_DIALOG_MEMORY, DC_LIVE_DIALOG_GROUPING, DC_LIVE_DIALOG_SHORTCUTS,
-        DC_LIVE_DIALOG_SCREEN, DC_LIVE_DIALOG_DIPLOMACY};
-    static const int counts[] = {9, 2, 2, 12, 4, 15, 24, 7, DC_LIVE_DIPLOMACY_ITEMS};
+        DC_LIVE_DIALOG_SCREEN, DC_LIVE_DIALOG_SAVE_OPTIONS, DC_LIVE_DIALOG_DIPLOMACY};
+    static const int counts[] = {9, 2, 2, 12, 4, 15, 24, 7, 2, DC_LIVE_DIPLOMACY_ITEMS};
     static const int step[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
     for(size_t d = 0; d < sizeof dialogs / sizeof *dialogs; ++d) {
         const int diplomacy = dialogs[d] == DC_LIVE_DIALOG_DIPLOMACY;
@@ -162,7 +162,7 @@ static void check_gather(void) {
     choose(w, &barracks, 1);
     assert(press(w, &view, PS2_LIVE_CMD_GATHER, -1, &mode) == 1 && mode == DC_LIVE_TARGET_GATHER);
     assert(dc_live_commands_list(w, &view, page) == 2 && page[0].icon == 0x2E && page[1].icon == 0 &&
-           page[0].kind == PS2_LIVE_CMD_GATHER_OFF && page[1].kind == PS2_LIVE_CMD_GATHER_CANCEL);
+           page[0].kind == PS2_LIVE_CMD_GATHER_OFF && page[1].kind == PS2_LIVE_CMD_CANCEL);
     assert(barracks->f15B == 0);
     assert(dc_live_play_order_target(w, mode, NULL, at[0] + 5.0f, at[1] + 1.0f) == 1);
     assert(barracks->f15B == 1 && barracks->f15C == at[0] + 5.0f && barracks->f168 == -1);
@@ -174,7 +174,7 @@ static void check_gather(void) {
     assert(dc_live_play_target_minimap(w, mode, 508, 392) == 1 && barracks->f168 == -1);
     assert(dc_live_play_target_minimap(w, mode, 100, 100) == 0);
     /* Its two buttons: leave it as it is, and no gather point. */
-    assert(dc_live_commands_activate(w, &view, 1, &mode) == 1 && mode == -1 && view.gather == 0);
+    assert(dc_live_commands_activate(w, &view, 1, &mode) == 1 && mode == -1 && view.page == 0);
     assert(barracks->f15B == 1);
     assert(press(w, &view, PS2_LIVE_CMD_GATHER, -1, &mode) == 1);
     assert(dc_live_commands_activate(w, &view, 0, &mode) == 1 && mode == -1);
@@ -182,7 +182,7 @@ static void check_gather(void) {
     stop(w, session);
 }
 
-static void check_queue(void) {
+static void check_queue(const char *data_path) {
     ps2_campaign_session_t *session;
     float at[2], had[4];
     ps2_live_world_t *w = field(&session, at);
@@ -234,6 +234,30 @@ static void check_queue(void) {
         ticks(w, 50);
         assert(w->message_count == messages && barracks->f158 == 5);
     }
+    { /* The population lights up and goes out until there are houses. */
+        enum { W = 640, H = 448 };
+        static uint16_t lit[W * H], dark[W * H];
+        int inside = 0, outside = 0;
+        w->panel_time_ms = 1500;
+        assert(dc_live_play_render_host(w, data_path, at[0], at[1], lit, W, H, W) == 0);
+        w->panel_time_ms = 2250;
+        assert(dc_live_play_render_host(w, data_path, at[0], at[1], dark, W, H, W) == 0);
+        for(int y = 0; y < 40; ++y)
+            for(int x = 0; x < W; ++x)
+                if(lit[y * W + x] != dark[y * W + x])
+                    ++*(x >= 0x159 && x < 0x159 + 84 && y >= 0x11 && y < 0x11 + 17 ? &inside : &outside);
+        printf("housing light: %d pixels, %d elsewhere\n", inside, outside);
+        if(getenv("AOE_DUMP") != NULL) {
+            FILE *f = fopen(getenv("AOE_DUMP"), "wb");
+            fprintf(f, "P6 %d %d 255\n", W, 80);
+            for(int i = 0; i < W * 80; ++i) {
+                const uint16_t p = i < W * 40 ? lit[i] : dark[i - W * 40];
+                fputc((p >> 11) << 3, f), fputc((p >> 5 & 63) << 2, f), fputc((p & 31) << 3, f);
+            }
+            fclose(f);
+        }
+        assert(inside > 200 && outside == 0);
+    }
     stop(w, session);
 }
 
@@ -255,6 +279,7 @@ static void check_monks(void) {
     for(t = 0; t < 2400 && friend->hitpoints < 40.0f; ++t)
         ticks(w, 1);
     assert(t < 2400);
+    dc_live_commands_wait(&view, -1); /* 2526F0: only Cancel meanwhile */
     assert(press(w, &view, PS2_LIVE_CMD_CONVERT, -1, &mode) == 1 && mode == DC_LIVE_TARGET_CONVERT);
     assert(dc_live_play_order_target(w, mode, friend, friend->x, friend->y) == 0);
     assert(dc_live_play_order_target(w, mode, enemy, enemy->x, enemy->y) == 1);
@@ -267,9 +292,215 @@ static void check_monks(void) {
     choose(w, both, 2);
     assert(find(w, &view, PS2_LIVE_CMD_HEAL, -1, NULL) < 0);
     choose(w, &monk, 1);
+    dc_live_commands_wait(&view, -1);
     w->players[1].resources[67] = 0.0f;
     assert(find(w, &view, PS2_LIVE_CMD_CONVERT, -1, NULL) < 0 &&
            find(w, &view, PS2_LIVE_CMD_HEAL, -1, NULL) >= 0);
+    stop(w, session);
+}
+
+/* 2DF990: what the button of the villagers repairs. */
+static void check_repair(void) {
+    ps2_campaign_session_t *session;
+    float at[2];
+    ps2_live_world_t *w = field(&session, at);
+    ps2_object_t *man = add(w, 1, VILLAGER, at, 0.0f), *soldier = add(w, 1, MILITIA, at, 3.0f);
+    ps2_object_t *house = add(w, 1, HOUSE, at, 7.0f), *ram = add(w, 1, RAM, at, 11.0f);
+    ps2_object_t *other = add(w, 2, HOUSE, at, 15.0f);
+    dc_live_commands_t view = {0};
+    ps2_live_cmd_t button;
+    int16_t mode = -1;
+    int t;
+    for(int i = 0; i < 4; ++i)
+        w->players[1].resources[i] = 5000.0f;
+    choose(w, &soldier, 1);
+    assert(find(w, &view, PS2_LIVE_CMD_REPAIR, -1, NULL) < 0);
+    choose(w, &man, 1);
+    assert(find(w, &view, PS2_LIVE_CMD_REPAIR, -1, &button) >= 0 && button.icon == 0x1C);
+    assert(press(w, &view, PS2_LIVE_CMD_REPAIR, -1, &mode) == 1 && mode == DC_LIVE_TARGET_REPAIR);
+    assert(dc_live_play_target_prompt(mode) == 3052);
+    assert(dc_live_play_order_target(w, mode, house, house->x, house->y) == 0); /* nothing to do */
+    assert(dc_live_play_order_target(w, mode, NULL, at[0], at[1]) == 0);
+    soldier->hitpoints -= 5.0f;
+    assert(dc_live_play_order_target(w, mode, soldier, soldier->x, soldier->y) == 0);
+    other->hitpoints = 100.0f;
+    assert(dc_live_play_order_target(w, mode, other, other->x, other->y) == 0);
+    house->hitpoints = (float)house->master->hitpoints - 60.0f;
+    assert(dc_live_play_order_target(w, mode, house, house->x, house->y) == 1);
+    for(t = 0; t < 4000 && house->hitpoints < (float)house->master->hitpoints; ++t)
+        ticks(w, 1);
+    printf("house repaired in %d ticks\n", t);
+    assert(t < 4000);
+    ram->hitpoints = (float)ram->master->hitpoints - 20.0f;
+    assert(dc_live_play_order_target(w, mode, ram, ram->x, ram->y) == 1);
+    for(t = 0; t < 4000 && ram->hitpoints < (float)ram->master->hitpoints; ++t)
+        ticks(w, 1);
+    printf("ram repaired in %d ticks\n", t);
+    assert(t < 4000);
+    stop(w, session);
+}
+
+/* 24BCB0 and 24D140: a building or a research that cannot be had says why. */
+/* 2EC320, 2EBC20: the cells of the queue, the research and the foundation. */
+static int cell(ps2_live_world_t *w, const char *data, int x, int y, unsigned text) {
+    enum { W = 640, H = 448, LEFT = 0x10, TOP = 0x133 };
+    static uint16_t screen[W * H];
+    unsigned found = 0;
+    const int done = dc_live_play_press_panel_host(w, data, screen, W, H, W, LEFT + x, TOP + y, &found);
+    if(found != text)
+        fprintf(stderr, "cell %d,%d: help %u, not %u\n", x, y, found, text);
+    assert(found == text);
+    return done;
+}
+
+static void check_cells(const char *data) {
+    enum { FIRST = 0x89 + 20, THIRD = 0x89 + 61 };
+    ps2_campaign_session_t *session;
+    float at[2], had[4], reserved;
+    ps2_live_world_t *w = field(&session, at);
+    ps2_object_player_t *p = &w->players[1];
+    ps2_object_t *barracks = add(w, 1, BARRACKS, at, 0.0f), *site;
+    dc_live_commands_t view = {0};
+    ps2_live_cmd_t c[DC_LIVE_COMMAND_PAGE_SIZE];
+    int hit, techs = 0, pct;
+    int16_t tech;
+    p->resources[4] = 100.0f;
+    for(int i = 0; i < 4; ++i)
+        had[i] = p->resources[i] = 5000.0f;
+    reserved = p->resources[80];
+    choose(w, &barracks, 1);
+    hit = find(w, &view, PS2_LIVE_CMD_TRAIN, MILITIA, NULL);
+    assert(hit >= 0 && dc_live_commands_queue(w, &view, hit, 3) == 3);
+    ticks(w, 40);
+    assert(barracks->f14C->head != NULL);
+    /* The third goes and the first goes on. */
+    assert(cell(w, data, THIRD, 0x2E + 0x2A + 20, 42104) == 1 && barracks->f158 == 2);
+    assert(barracks->f14C->head != NULL && p->resources[80] == reserved + 2.0f);
+    /* The first goes and the next begins again. */
+    assert(cell(w, data, FIRST, 0x2E + 20, 42107) == 1 && barracks->f158 == 1);
+    assert(barracks->f14C->head == NULL && p->resources[80] == reserved + 1.0f);
+    ticks(w, 40);
+    assert(barracks->f14C->head != NULL);
+    assert(ps2_live_world_unqueue(w, barracks, 1) == 0 && barracks->f158 == 1);
+    assert(cell(w, data, FIRST, 0x2E + 20, 42107) == 1 && barracks->f158 == 0);
+    assert(barracks->f157 == 0 && barracks->f14C->head == NULL && p->resources[80] == reserved);
+    for(int i = 0; i < 4; ++i)
+        assert(p->resources[i] == had[i]);
+    /* The research stops and gives back what it cost. */
+    for(int i = 0; i < p->objects.count && techs == 0; ++i) {
+        ps2_object_t *o = p->objects.items[i];
+        int n;
+        if(o == NULL || o->master == NULL || o->master->type != GENIE_UNIT_BUILDING || o->state != 2)
+            continue;
+        assert(ps2_live_world_select(w, o, 0) >= 0);
+        memset(&view, 0, sizeof view);
+        n = dc_live_commands_list(w, &view, c);
+        for(int k = 0; k < n && techs == 0; ++k)
+            if(c[k].kind == PS2_LIVE_CMD_TECH && !c[k].off) {
+                assert(dc_live_commands_activate(w, &view, k, NULL) == 1);
+                ticks(w, 5);
+                assert(ps2_live_world_research_progress(w, o, &tech, &pct) == 1);
+                assert(cell(w, data, FIRST, 0x2E + 20, 42100) == 1);
+                assert(ps2_live_world_research_progress(w, o, &tech, &pct) == 0);
+                for(int r = 0; r < 4; ++r)
+                    assert(fabsf(p->resources[r] - had[r]) < 30.0f);
+                ++techs;
+            }
+    }
+    assert(techs == 1);
+    /* And the foundation goes. */
+    site = ps2_live_world_spawn_unit(w, 1, HOUSE, at[0] + 6.0f, at[1], 0.0f, 0);
+    assert(site != NULL && site->state == 0);
+    choose(w, &site, 1);
+    hit = (int)site->id;
+    assert(cell(w, data, FIRST, 0x2E + 20, 42103) == 1);
+    site = ps2_func_332E60(&w->registry, hit);
+    assert(site == NULL || site->state != 0);
+    stop(w, session);
+}
+
+/* 2EDA60: what goes out of sight is let go, but a market. */
+static void check_unseen(void) {
+    ps2_campaign_session_t *session;
+    float at[2], far[2] = {-1.0f, 0.0f};
+    ps2_live_world_t *w = field(&session, at);
+    ps2_object_t *man = add(w, 1, VILLAGER, at, 0.0f), *foe, *hidden, *market;
+    for(int i = 0; i < w->players[2].objects.count && far[0] < 0.0f; ++i) {
+        const ps2_object_t *o = w->players[2].objects.items[i];
+        if(o != NULL && o->master != NULL && o->master->type == GENIE_UNIT_CREATABLE && o->state == 2)
+            far[0] = o->x, far[1] = o->y;
+    }
+    assert(far[0] >= 0.0f);
+    foe = add(w, 2, MILITIA, at, 1.0f);
+    hidden = add(w, 2, MILITIA, far, 0.0f);
+    market = add(w, 2, 0x54, far, 0.0f);
+    ticks(w, 2);
+    choose(w, &foe, 1);
+    assert(ps2_live_world_let_go_unseen(w) == 0 && w->selected_count == 1);
+    choose(w, &market, 1);
+    assert(ps2_live_world_let_go_unseen(w) == 0 && w->selected_count == 1);
+    choose(w, &hidden, 1);
+    assert(ps2_live_world_let_go_unseen(w) == 1 && w->selected_count == 0);
+    choose(w, &man, 1);
+    assert(ps2_live_world_let_go_unseen(w) == 0 && w->selected_count == 1);
+    stop(w, session);
+}
+
+static void check_refusals(void) {
+    enum { GATE = 0x1E7, TOWN = 109 };
+    ps2_campaign_session_t *session;
+    float at[2];
+    ps2_live_world_t *w = field(&session, at);
+    ps2_object_player_t *p = &w->players[1];
+    ps2_object_t *man = add(w, 1, VILLAGER, at, 0.0f);
+    dc_live_commands_t view = {0};
+    ps2_live_cmd_t c[DC_LIVE_COMMAND_PAGE_SIZE];
+    int16_t mode = -1, count;
+    int n, techs = 0;
+    for(int i = 0; i < 4; ++i)
+        p->resources[i] = 5000.0f;
+    choose(w, &man, 1);
+    assert(press(w, &view, PS2_LIVE_CMD_BUILD, HOUSE, &mode) == 1 && mode == HOUSE && view.notice == 0);
+    assert(dc_live_play_target_prompt(DC_LIVE_PROMPT_SITE) == 3095 &&
+           dc_live_play_target_prompt(DC_LIVE_PROMPT_WALL) == 3096);
+    mode = -1;
+    dc_live_commands_wait(&view, mode);
+    p->resources[1] = 1.0f;
+    assert(press(w, &view, PS2_LIVE_CMD_BUILD, HOUSE, &mode) == 0 && mode == -1 && view.notice == 3002);
+    p->resources[1] = 5000.0f;
+    assert(ps2_live_world_build_refusal(w, HOUSE) == 0 && ps2_live_world_build_refusal(w, GATE) == 0);
+    count = p->counts_a.by_id[TOWN];
+    p->counts_a.by_id[TOWN] = 5;
+    assert(ps2_live_world_build_refusal(w, TOWN) == 56005 && ps2_live_world_build_refusal(w, HOUSE) == 0);
+    p->counts_a.by_id[TOWN] = count;
+    count = p->counts_a.by_class[39];
+    p->counts_a.by_class[39] = 10;
+    assert(ps2_live_world_build_refusal(w, GATE) == 56006 && ps2_live_world_build_refusal(w, HOUSE) == 0);
+    p->counts_a.by_class[39] = count;
+    count = p->counts_a.by_class[3];
+    p->counts_a.by_class[3] = 200;
+    assert(ps2_live_world_build_refusal(w, HOUSE) == 56004);
+    p->counts_a.by_class[3] = count;
+    for(int i = 0; i < p->objects.count && techs == 0; ++i) {
+        ps2_object_t *o = p->objects.items[i];
+        if(o == NULL || o->master == NULL || o->master->id != TOWN || o->state != 2)
+            continue;
+        assert(ps2_live_world_select(w, o, 0) >= 0);
+        memset(&view, 0, sizeof view);
+        n = dc_live_commands_list(w, &view, c);
+        for(int k = 0; k < n; ++k)
+            if(c[k].kind == PS2_LIVE_CMD_TECH && !c[k].off) { /* the next age waits for buildings */
+                const int lacks = c[k].food > 0 ? 0 : c[k].wood > 0 ? 1 : c[k].stone > 0 ? 2 : 3;
+                p->resources[lacks] = 0.0f;
+                view.notice = 0;
+                assert(dc_live_commands_activate(w, &view, k, &mode) == 0 &&
+                       view.notice == 3001 + lacks);
+                p->resources[lacks] = 5000.0f;
+                ++techs;
+            }
+    }
+    printf("%d researches refused\n", techs);
+    assert(techs > 0);
     stop(w, session);
 }
 
@@ -429,26 +660,153 @@ static void check_minimap(const char *data) {
 
 /* Game Speed (331270) and Adjust Screen (1D9EEC0) of the options. */
 
-/* Y goes to the next order when it comes up, unless a click used it. */
-static void check_tap(void) {
-    int waiting = 0;
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 0, 0) && !dc_live_play_tap(&waiting, 1, 0, 0, 0, 0));
-    assert(dc_live_play_tap(&waiting, 0, 0, 1, 0, 0) && !dc_live_play_tap(&waiting, 0, 0, 0, 0, 0));
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 0, 0) && !dc_live_play_tap(&waiting, 1, 0, 0, 1, 0));
-    assert(!dc_live_play_tap(&waiting, 1, 0, 0, 0, 0) && !dc_live_play_tap(&waiting, 0, 0, 1, 0, 0));
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 1, 0) && !dc_live_play_tap(&waiting, 0, 0, 1, 0, 0));
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 0, 0) && !dc_live_play_tap(&waiting, 0, 0, 1, 1, 0));
-    /* the other button wants the next order now, and only once */
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 0, 0) && dc_live_play_tap(&waiting, 1, 0, 0, 0, 1));
-    assert(!dc_live_play_tap(&waiting, 1, 0, 0, 0, 1) && !dc_live_play_tap(&waiting, 0, 0, 1, 0, 0));
-    /* it came up while a window was open */
-    assert(!dc_live_play_tap(&waiting, 1, 1, 0, 0, 0) && !dc_live_play_tap(&waiting, 0, 0, 0, 0, 0));
-    assert(waiting == 0);
+static dc_live_pad_input_t pad_read(dc_live_pad_t *pad, unsigned held, int buttons, int triggers) {
+    dc_live_pad_input_t in;
+    dc_live_pad_read(pad, held, 0, buttons, triggers, 17, &in);
+    return in;
+}
+
+/* 21F8F0 and 21F280, with the buttons that this pad has. */
+static void check_pad(void) {
+    dc_live_pad_t pad = {0};
+    dc_live_pad_input_t in = pad_read(&pad, DC_LIVE_PAD_A, 0, 0);
+    assert(in.left && in.left_pressed && !in.left_released && !in.right_pressed && in.jump == -1);
+    in = pad_read(&pad, DC_LIVE_PAD_A | DC_LIVE_PAD_RIGHT, 0, 0); /* a frame with the cross */
+    assert(in.left && !in.left_pressed && in.move_x == 6 && in.move_y == 0);
+    in = pad_read(&pad, 0, 0, 0);
+    assert(!in.left && in.left_released);
+    in = pad_read(&pad, DC_LIVE_PAD_B, 0, 0);
+    assert(in.right_pressed && !in.left);
+    in = pad_read(&pad, DC_LIVE_PAD_B, 0, 0);
+    assert(!in.right_pressed);
+    /* Y is Shift; alone, the next order */
+    assert(pad_read(&pad, DC_LIVE_PAD_Y, 0, 0).shift && pad_read(&pad, 0, 0, 0).y);
+    in = pad_read(&pad, DC_LIVE_PAD_Y, 0, 0);
+    in = pad_read(&pad, DC_LIVE_PAD_Y | DC_LIVE_PAD_A, 0, 0);
+    assert(in.shift && in.left_pressed && !pad_read(&pad, 0, 0, 0).y);
+    /* X: the view and Ctrl; alone, the button that is marked */
+    in = pad_read(&pad, DC_LIVE_PAD_X | DC_LIVE_PAD_UP, 0, 0);
+    assert(in.ctrl && in.view_stick && in.view_y == -1 && in.view_x == 0 && in.move_y == 0);
+    assert(!pad_read(&pad, 0, 0, 0).x);
+    in = pad_read(&pad, DC_LIVE_PAD_X, 0, 0);
+    assert(!in.x && pad_read(&pad, 0, 0, 0).x);
+    in = pad_read(&pad, DC_LIVE_PAD_X, 0, 0);
+    in = pad_read(&pad, DC_LIVE_PAD_X | DC_LIVE_PAD_START, 0, 0);
+    assert(in.pause && !in.menu && !pad_read(&pad, 0, 0, 0).x);
+    in = pad_read(&pad, DC_LIVE_PAD_START, 0, 0);
+    assert(!in.pause && in.menu);
+    /* L2 and R2, and the cross from button to button */
+    assert(pad_read(&pad, DC_LIVE_PAD_L, 0, 0).panel && pad_read(&pad, DC_LIVE_PAD_R, 0, 0).cross);
+    (void)pad_read(&pad, 0, 0, 0);
+    in = pad_read(&pad, DC_LIVE_PAD_X | DC_LIVE_PAD_R, 0, 0);
+    assert(in.unit && !in.cross);
+    in = pad_read(&pad, DC_LIVE_PAD_LEFT, 1, 0);
+    assert(in.jump == DC_LIVE_JUMP_LEFT && in.move_x == 0);
+    /* string 9530: the triggers in the place of L3 and R3 */
+    (void)pad_read(&pad, 0, 0, 1);
+    in = pad_read(&pad, DC_LIVE_PAD_L, 0, 1);
+    assert(in.left_pressed && in.left && !in.panel);
+    in = pad_read(&pad, DC_LIVE_PAD_L | DC_LIVE_PAD_X, 0, 1); /* still the button it was */
+    assert(in.left && !in.left_pressed);
+    assert(pad_read(&pad, 0, 0, 1).left_released && pad_read(&pad, DC_LIVE_PAD_R, 0, 1).right_pressed);
+    in = pad_read(&pad, 0, 0, 1);
+    in = pad_read(&pad, DC_LIVE_PAD_X | DC_LIVE_PAD_L, 0, 1);
+    assert(in.panel && !in.left);
+    in = pad_read(&pad, DC_LIVE_PAD_X | DC_LIVE_PAD_R, 0, 1);
+    assert(in.cross && !in.right_pressed);
+    /* what was down when a window opened does nothing until it comes up */
+    dc_live_pad_lose(&pad, DC_LIVE_PAD_A);
+    in = pad_read(&pad, DC_LIVE_PAD_A, 0, 0);
+    assert(!in.left && !in.left_pressed && !pad_read(&pad, 0, 0, 0).left_released);
+    assert(pad_read(&pad, DC_LIVE_PAD_A, 0, 0).left_pressed);
+}
+
+/* 24E270, 250290, 250540 and 250A20: which button is in which place. */
+static void check_grid(void) {
+    ps2_campaign_session_t *session;
+    float at[2];
+    ps2_live_world_t *w = field(&session, at);
+    ps2_object_player_t *p = &w->players[1];
+    ps2_object_t *villager = add(w, 1, VILLAGER, at, 0.0f), *dock;
+    ps2_live_cmd_t out[PS2_LIVE_GRID];
+    dc_live_commands_t view = {0};
+    int16_t mode = -1;
+    int n, seen;
+    p->resources[4] = 100.0f;
+    for(int i = 0; i < 4; ++i)
+        p->resources[i] = 5000.0f;
+    choose(w, &villager, 1);
+    n = dc_live_commands_list(w, &view, out);
+    assert(n > 2 && out[0].slot == 0 && out[0].kind == PS2_LIVE_CMD_PAGE &&
+           out[0].master_id == PS2_LIVE_PANEL_BUILDINGS && out[0].icon == 0x1E &&
+           out[1].slot == 1 && out[1].master_id == PS2_LIVE_PANEL_MILITARY && out[1].icon == 0x1F);
+    for(int page = PS2_LIVE_PANEL_BUILDINGS; page <= PS2_LIVE_PANEL_MILITARY; ++page) {
+        view.page = 0;
+        n = dc_live_commands_list(w, &view, out);
+        assert(dc_live_commands_activate(w, &view, page - 1, &mode) == 1 && view.page == page);
+        n = dc_live_commands_list(w, &view, out);
+        seen = 0;
+        for(int i = 0; i < n; ++i) {
+            assert(i == 0 || out[i].slot > out[i - 1].slot);
+            if(out[i].kind != PS2_LIVE_CMD_BUILD)
+                continue;
+            ++seen;
+            assert(p->master[out[i].master_id]->f77 == (page == PS2_LIVE_PANEL_BUILDINGS ? 2 : 10));
+        }
+        assert(seen > 0 && out[n - 1].slot == 14 && out[n - 1].icon == 0 && out[n - 2].slot == 13);
+        /* the other buildings, and back again */
+        assert(dc_live_commands_activate(w, &view, n - 2, &mode) == 1 && view.page == 3 - page);
+        n = dc_live_commands_list(w, &view, out);
+        assert(dc_live_commands_activate(w, &view, n - 1, &mode) == 1 && view.page == 0);
+    }
+    /* 248120: the first panel again once a building is chosen, with only Cancel */
+    view.page = PS2_LIVE_PANEL_BUILDINGS;
+    n = dc_live_commands_list(w, &view, out);
+    for(int i = 0; i < n; ++i)
+        if(out[i].kind == PS2_LIVE_CMD_BUILD && out[i].master_id == HOUSE)
+            assert(dc_live_commands_activate(w, &view, i, &mode) == 1);
+    assert(mode == HOUSE);
+    dc_live_commands_wait(&view, mode);
+    n = dc_live_commands_list(w, &view, out);
+    assert(n == 1 && out[0].slot == 14 && out[0].kind == PS2_LIVE_CMD_CANCEL);
+    assert(dc_live_commands_activate(w, &view, 0, &mode) == 1 && mode == -1 && view.page == 0);
+    /* 250290: without what it costs the button is as the others, and says it */
+    dc_live_commands_wait(&view, mode);
+    for(int i = 0; i < 4; ++i)
+        p->resources[i] = 0.0f;
+    view.page = PS2_LIVE_PANEL_BUILDINGS;
+    n = dc_live_commands_list(w, &view, out);
+    seen = 0;
+    for(int i = 0; i < n; ++i)
+        if(out[i].kind == PS2_LIVE_CMD_BUILD && out[i].master_id == HOUSE) {
+            assert(!out[i].off && dc_live_commands_activate(w, &view, i, &mode) == 0 &&
+                   mode == -1 && view.notice > 0);
+            seen = 1;
+        }
+    assert(seen);
+    dock = add(w, 1, 45, at, 9.0f); /* two pages of ships and technologies */
+    choose(w, &dock, 1);
+    memset(&view, 0, sizeof view);
+    n = dc_live_commands_list(w, &view, out);
+    assert(n > 0);
+    stop(w, session);
+}
+
+static void check_stick(void) {
+    /* 21EAF0: three speeds and a dead zone; 21F090: the cross without a stick */
+    assert(dc_live_play_stick(0) == 0 && dc_live_play_stick(0x24) == 0 && dc_live_play_stick(-0x24) == 0);
+    assert(dc_live_play_stick(0x25) == 100 && dc_live_play_stick(-0x4e) == -100);
+    assert(dc_live_play_stick(0x4f) == 300 && dc_live_play_stick(-0x77) == -300);
+    assert(dc_live_play_stick(0x78) == 600 && dc_live_play_stick(127) == 600 &&
+           dc_live_play_stick(-128) == -600);
+    assert(dc_live_play_cross(0x40, 0) == -300 && dc_live_play_cross(0, 0x80) == 300 &&
+           dc_live_play_cross(0, 0) == 0 && dc_live_play_cross(1, 1) == 0);
 }
 
 static void check_options(void) {
-    const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0};
-    static const uint32_t expected[3] = {750, 1000, 1500};
+    const dc_options_t options = {40, 40, 1, DC_OPTIONS_SCROLL_INITIAL, 1, 0, 0, 0, 0, 0, 0};
+    /* 331270 and 344120: a real second is 1.5, 2 or 3 of the world. */
+    static const uint32_t expected[3] = {1500, 2000, 3000};
     ps2_campaign_session_t *session;
     ps2_live_world_t *w = start(1, PS2_RULES_CURRENT, &session, NULL);
     dc_live_menu_t menu;
@@ -457,7 +815,32 @@ static void check_options(void) {
         uint32_t rest = 0, total = 0;
         for(int i = 0; i < 40; ++i) /* a second of frames of 25 ms */
             total += dc_live_play_step_ms(25, speed, &rest);
-        assert(total == expected[speed + 1] * DC_LIVE_SPEED_NORMAL);
+        assert(total == expected[speed + 1]);
+        for(uint32_t ms = 17; ms <= 100; ++ms) { /* nothing is lost between frames */
+            rest = total = 0;
+            for(int i = 0; i < 1000; ++i)
+                total += dc_live_play_step_ms(ms, speed, &rest);
+            assert(total == ms * expected[speed + 1]);
+        }
+        /* The longest frame that counts fits in one step of the world. */
+        assert(dc_live_play_step_ms(100, speed, &rest) <= PS2_LIVE_TICK_MAX_MS);
+    }
+    { /* 1D9EB20, 331CA0: loaded at 2 h, played for a minute, and saved */
+        dc_live_played_t played = {.start_ms = 0xFFFFF000u, .before_ms = 7200000};
+        assert(dc_live_played_ms(&played, 0xFFFFF000u + 60000u) == 7260000);
+        assert(dc_live_played_save(&played, 0xFFFFF000u + 60000u) == 60000);
+        assert(dc_live_played_ms(&played, 0xFFFFF000u + 61000u) == 121000);
+    }
+    for(uint32_t frame = 1; frame <= 200; ++frame) { /* 331270: 50 ms at least, 100 at most */
+        uint32_t waited = 0, steps = 0, time = 0, due;
+        for(uint32_t i = 0; i < 600; ++i)
+            if((due = dc_live_play_due_ms(frame, &waited)) > 0) {
+                assert(due >= 50 && due <= 100);
+                ++steps;
+                time += due;
+            }
+        assert(steps <= 600 * frame / 50 && waited < 50);
+        assert(frame > 100 ? time == 600 * 100 : time + waited == 600 * frame);
     }
     before = w->world_time_ms;
     assert(ps2_live_world_tick(w, 150) >= 0 && w->world_time_ms == before + 150);
@@ -478,13 +861,36 @@ static void check_options(void) {
     assert(menu.options.game_speed == DC_GAME_SPEED_FAST);
     dc_live_menu_adjust(&menu, -1);
     assert(menu.options.game_speed == DC_GAME_SPEED_NORMAL);
+    { /* 1DA0870: in the campaign of William Wallace its list does nothing */
+        dc_live_menu_t locked;
+        w->speed_locked = 1;
+        dc_live_menu_open(&locked, w, &options);
+        w->speed_locked = 0;
+        locked.dialog = DC_LIVE_DIALOG_OPTIONS;
+        locked.selected = 7;
+        dc_live_menu_adjust(&locked, 1);
+        assert(dc_live_menu_activate(&locked) == DC_LIVE_MENU_CONTINUE);
+        assert(locked.options.game_speed == DC_GAME_SPEED_NORMAL);
+        locked.selected = 6;
+        dc_live_menu_adjust(&locked, 1);
+        assert(locked.options.stereo != options.stereo);
+    }
 
-    menu.selected = 0; /* the instructions, over the options; hot keys need a keyboard */
+    for(menu.selected = 8; menu.selected < 10; ++menu.selected) { /* 1DA06C0, 1DA0730 */
+        const int *box = menu.selected == 8 ? &menu.options.garrison_button : &menu.options.trigger_clicks;
+        assert(*box == 0 && dc_live_menu_help(DC_LIVE_DIALOG_OPTIONS, menu.selected) ==
+                                31161u + (unsigned)menu.selected - 8u);
+        assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE && *box == 1);
+        dc_live_menu_adjust(&menu, -1);
+        assert(*box == 0);
+    }
+
+    menu.selected = 0; /* the instructions, over the options */
     assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_INSTRUCTIONS);
     assert(menu.dialog == DC_LIVE_DIALOG_OPTIONS && menu.selected == 0);
     dc_live_menu_adjust(&menu, 1);
     menu.selected = 1;
-    assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
+    assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_HOTKEYS);
     assert(menu.dialog == DC_LIVE_DIALOG_OPTIONS);
     menu.selected = 2;
     assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
@@ -511,6 +917,39 @@ static void check_options(void) {
     assert(menu.dialog == DC_LIVE_DIALOG_OPTIONS && menu.options.screen_y == 1);
     dc_live_menu_back(&menu); /* the cancelled options keep it, as the original profile */
     assert(menu.dialog == DC_LIVE_DIALOG_MENU && menu.options.screen_y == 1);
+
+    /* The resolution: the time, B and No put back the one before; Yes keeps it. */
+    for(int way = 0; way < 4; ++way) {
+        dc_live_menu_open(&menu, w, &options);
+        menu.dialog = DC_LIVE_DIALOG_SCREEN;
+        menu.selected = 0;
+        menu.playtime_ms = 5000;
+        dc_live_menu_move(&menu, 0, -1);
+        assert(menu.selected == 7 && dc_live_menu_hit(&menu, 320, 0x160) == 7);
+        if(way == 0)
+            dc_live_menu_adjust(&menu, 1);
+        else
+            assert(dc_live_menu_activate(&menu) == DC_LIVE_MENU_CONTINUE);
+        assert(menu.dialog == DC_LIVE_DIALOG_VIDEO && menu.selected == 1 &&
+               menu.options.video == DC_VIDEO_FULL && menu.video_left == 10);
+        dc_live_menu_hold(&menu, 0, 14999);
+        assert(menu.dialog == DC_LIVE_DIALOG_VIDEO && menu.video_left == 1);
+        if(way == 0)
+            dc_live_menu_hold(&menu, 0, 15000);
+        else if(way == 1)
+            dc_live_menu_back(&menu);
+        else {
+            if(way == 3)
+                dc_live_menu_move(&menu, 0, -1);
+            (void)dc_live_menu_activate(&menu);
+        }
+        assert(menu.dialog == DC_LIVE_DIALOG_SCREEN && menu.selected == 7);
+        assert(menu.options.video == (way == 3 ? DC_VIDEO_FULL : DC_VIDEO_NORMAL));
+        dc_live_menu_back(&menu);
+        dc_live_menu_back(&menu);
+        assert(menu.dialog == DC_LIVE_DIALOG_MENU &&
+               menu.options.video == (way == 3 ? DC_VIDEO_FULL : DC_VIDEO_NORMAL));
+    }
     stop(w, session);
 }
 
@@ -622,15 +1061,21 @@ static void check_fog_borders(const char *data_path) {
 
 int main(int argc, char **argv) {
     FILE *archive = open_game(argc, argv);
-    check_tap();
+    check_pad();
+    check_stick();
+    check_grid();
     check_minimap(argv[1]);
     check_shore(argv[1]);
     check_fog_borders(argv[1]);
     check_options();
     check_formation();
     check_gather();
-    check_queue();
+    check_queue(argv[1]);
+    check_cells(argv[1]);
+    check_unseen();
     check_monks();
+    check_repair();
+    check_refusals();
     check_relic();
     check_signal();
     ps2_los_tables_release(los_tables);

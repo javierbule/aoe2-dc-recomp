@@ -941,28 +941,6 @@ static int ps2_func_1CB4D0(ps2_scn_map_t *map, int fd) {
     return 1;
 }
 
-/* TRIBE player vt+0x68 (0x2DDA20). Its RGE part func_203210 only reads for
- * version <= 1.05 (DC: not ported); func_2D3380 and the AI object built
- * with func_2D3310 are not ported. */
-static void ps2_func_2DDA20(ps2_scn_player_t *p, int fd, float version) {
-    p->present = 1;
-    if(!(version <= V(1.06f))) {
-        read_n(fd, &p->attr[0], 4);
-        read_n(fd, &p->attr[1], 4);
-        read_n(fd, &p->attr[3], 4);
-        read_n(fd, &p->attr[2], 4);
-        p->attr_mask |= UINT64_C(0xF);
-        if(!(version < V(1.12f))) {
-            read_n(fd, &p->attr[0x38], 4);
-            read_n(fd, &p->attr[9], 4);
-            p->attr_mask |= (UINT64_C(1) << 0x38) | (UINT64_C(1) << 9);
-        }
-    }
-    p->attr[0x1E] = 0.0f;
-    p->attr[0x15] = 0.0f;
-    p->attr_mask |= (UINT64_C(1) << 0x1E) | (UINT64_C(1) << 0x15);
-}
-
 static void victory_release(ps2_scn_victory_t *v) {
     free(v->entries);
     free(v->points);
@@ -1033,21 +1011,11 @@ static void ps2_func_315560(ps2_scn_victory_t *v, int fd, const int32_t *map, in
     v->f18 = 0; /* both branches at 0x315A04 store zero */
 }
 
-/* RGE player vt+0x70 (func_002036A0). self is the world index (+0xBA0).
- * DC: the game-setup scan (func_188870/func_190EB0/func_1881E0) that may set
- * s4 is not ported; s4 = 0 as in a single-player campaign. func_204A50,
- * func_315A90 and the TRIBE tail (0x2DDBD0 bytes at +0x21C0) are not
- * ported. */
-static void ps2_func_2036A0(ps2_scn_player_t *p, int fd, const int32_t *map,
-                            float version, int self, int world_players) {
-    const int s4 = 0;
-    int16_t len, count, k;
-    char *buf;
-
-    p->present = 1;
-    len = read_len(fd);
+/* Shared head of 0x203210 and 0x2036A0: name, view and +0xC58. */
+static void read_player_head(ps2_scn_player_t *p, int fd, float version) {
+    int16_t len = read_len(fd);
     if(len > 0) {
-        buf = calloc((size_t)len + 1u, 1);
+        char *buf = calloc((size_t)len + 1u, 1);
         if(buf != NULL) {
             read_n(fd, buf, (uint32_t)len);
             if(p->name == NULL)
@@ -1062,11 +1030,71 @@ static void ps2_func_2036A0(ps2_scn_player_t *p, int fd, const int32_t *map,
     p->view_y = read_f32(fd);
     read_n(fd, &p->fC74, 2);
     read_n(fd, &p->fC76, 2);
-    if(!(version <= 1.0f)) {
-        uint8_t fC58 = read_u8(fd);
-        if(!s4)
-            p->fC58 = fC58;
+    if(!(version <= 1.0f))
+        p->fC58 = read_u8(fd);
+}
+
+/* RGE player reader (0x203210), only for data up to 1.05. The game-setup
+ * scan that may set bVar2 is not ported, as in func_2036A0. A stance slot is
+ * the player's own when the *file* index is its world index. */
+void ps2_func_203210(ps2_scn_player_t *p, int fd, const int32_t *map, float version,
+                     int self, int world_players) {
+    int16_t count, k;
+    if(!(version <= V(1.05f)))
+        return;
+    read_player_head(p, fd, version);
+    read_n(fd, p->attr, 0x74); /* DC: assumes +0xBA8 attribute count > 0 */
+    p->attr_mask |= (UINT64_C(1) << 0x1D) - 1u;
+    count = read_len(fd);
+    for(k = 0; k < count; ++k) {
+        uint8_t d = read_u8(fd);
+        int idx = map != NULL ? (k < PS2_SCN_MAX_PLAYERS ? map[k] : -1) : k;
+        if(idx < 0 || idx >= world_players || idx >= PS2_SCN_MAX_PLAYERS)
+            continue;
+        p->relation[idx] = d;
+        p->stance[idx] = idx == 0 ? 0 : k == self ? 1 : d == 0 ? 2 : d == 1 ? 3 : 4;
     }
+    if(version > V(1.08f)) /* never true below 1.05; kept from 0x203210 */
+        read_n(fd, p->stance, 0x24);
+    ps2_func_315560(&p->victory, fd, map, 0);
+}
+
+/* TRIBE player vt+0x68 (0x2DDA20). func_2D3380 and the AI object built with
+ * func_2D3310 are not ported. The only caller, func_332450, always passes
+ * 1.12, so func_203210 never reads anything on the PS2 either. */
+void ps2_func_2DDA20(ps2_scn_player_t *p, int fd, const int32_t *map, float version,
+                     int self, int world_players) {
+    p->present = 1;
+    ps2_func_203210(p, fd, map, version, self, world_players);
+    if(!(version <= V(1.06f))) {
+        read_n(fd, &p->attr[0], 4);
+        read_n(fd, &p->attr[1], 4);
+        read_n(fd, &p->attr[3], 4);
+        read_n(fd, &p->attr[2], 4);
+        p->attr_mask |= UINT64_C(0xF);
+        if(!(version < V(1.12f))) {
+            read_n(fd, &p->attr[0x38], 4);
+            read_n(fd, &p->attr[9], 4);
+            p->attr_mask |= (UINT64_C(1) << 0x38) | (UINT64_C(1) << 9);
+        }
+    }
+    p->attr[0x1E] = 0.0f;
+    p->attr[0x15] = 0.0f;
+    p->attr_mask |= (UINT64_C(1) << 0x1E) | (UINT64_C(1) << 0x15);
+}
+
+/* RGE player vt+0x70 (func_002036A0). self is the world index (+0xBA0).
+ * DC: the game-setup scan (func_188870/func_190EB0/func_1881E0) that may set
+ * s4 is not ported; s4 = 0 as in a single-player campaign. func_204A50,
+ * func_315A90 and the TRIBE tail (0x2DDBD0 bytes at +0x21C0) are not
+ * ported. */
+static void ps2_func_2036A0(ps2_scn_player_t *p, int fd, const int32_t *map,
+                            float version, int self, int world_players) {
+    const int s4 = 0;
+    int16_t count, k;
+
+    p->present = 1;
+    read_player_head(p, fd, version);
     if(version <= V(1.06f))
         read_n(fd, p->attr, 0x74); /* DC: assumes +0xBA8 attribute count > 0 */
     count = read_len(fd);
@@ -1168,7 +1196,7 @@ static int ps2_func_332450(ps2_scn_world_t *w, int fd, const int32_t *player_slo
         int target = 0;
         if(i < world_players && i < PS2_SCN_MAX_PLAYERS && w->player_map[i] >= 0)
             target = w->player_map[i];
-        ps2_func_2DDA20(&w->player[target], fd, V(1.12f));
+        ps2_func_2DDA20(&w->player[target], fd, w->player_map, V(1.12f), target, world_players);
     }
 
     for(s2 = 0; s2 < w->player_count; ++s2) {

@@ -65,7 +65,7 @@ static int valid_world(const ps2_live_world_t *w) {
            w->message_start < PS2_LIVE_MESSAGE_CAPACITY &&
            w->message_count <= PS2_LIVE_MESSAGE_CAPACITY &&
            w->outcome >= -1 && w->outcome <= 1 &&
-           w->has_pending_cam <= 1 &&
+           w->has_pending_cam <= PS2_LIVE_CAM_GLIDES &&
            isfinite(w->pending_cam_x) && isfinite(w->pending_cam_y);
 }
 
@@ -103,7 +103,7 @@ int ps2_live_ui_save(const ps2_live_world_t *w,
     put_u32(out + 20, (uint32_t)w->map_copy.height);
     put_u32(out + 24, w->message_count);
     put_u32(out + 28, (uint32_t)w->outcome);
-    put_u32(out + 32, w->has_pending_cam);
+    put_u32(out + 32, w->has_pending_cam != 0);
     put_float(out + 36, w->pending_cam_x);
     put_float(out + 40, w->pending_cam_y);
     cursor = out + HEADER_SIZE;

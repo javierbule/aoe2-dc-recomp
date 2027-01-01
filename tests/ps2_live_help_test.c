@@ -126,15 +126,91 @@ static void check_texts(ps2_live_world_t *w) {
     assert(strcmp(text, "a  b < c") == 0);
     ps2_live_help_expand(w, "<cost><hp><attack>", m, &c, text, 12); /* never past its end */
     assert(strlen(text) == 11);
-    for(int kind = PS2_LIVE_CMD_GARRISON; kind <= PS2_LIVE_CMD_GATHER_CANCEL; ++kind) {
+    for(int kind = PS2_LIVE_CMD_GARRISON; kind <= PS2_LIVE_CMD_REPAIR; ++kind) {
         c = (ps2_live_cmd_t){.kind = kind, .master_id = kind == PS2_LIVE_CMD_FORMATION ? 2 : 0,
                              .gold = 70};
         snprintf(c.label, sizeof c.label, "x");
         ps2_live_help_command(w, &c, 0, text, sizeof text);
-        assert(strcmp(text, "x") == 0);
+        assert(strcmp(text, kind == PS2_LIVE_CMD_TREASON ? ps2_ui_string(40112) : "x") == 0);
         ps2_live_help_command(w, &c, 1, text, sizeof text);
         assert(text[0] != '\0' && strchr(text, '%') == NULL);
     }
+}
+
+static ps2_object_t *pressed(ps2_live_world_t *w, const ps2_object_t *view, int x, int y, int how,
+                             const ps2_object_t *previous) {
+    const char *data = "build/disc/ALL_DATA.BIN";
+    ps2_object_t *found = NULL;
+    const int result =
+        how == 0   ? dc_live_play_pick_object_host(w, data, view->x, view->y, x, y, &found)
+        : how == 1 ? dc_live_play_pick_unit_host(w, data, view->x, view->y, x, y, previous,
+                                                 &found)
+                   : dc_live_play_pick_order_host(w, data, view->x, view->y, x, y, &found);
+    assert(result == (found != NULL));
+    return found;
+}
+
+/* The leftmost pixel of what stands in the middle, on some row of it. */
+static void left_edge(ps2_live_world_t *w, const ps2_object_t *o, int *x, int *y) {
+    for(*y = 60; *y < 300; *y += 6)
+        for(*x = 220; *x < 420; *x += 6)
+            if(pressed(w, o, *x, *y, 0, NULL) == o) {
+                while(pressed(w, o, *x - 1, *y, 0, NULL) == o)
+                    --*x;
+                return;
+            }
+    assert(!"not on the screen");
+}
+
+/* 322910, 32D400 and 32DA90: near is enough, and the same place gives way. */
+static void check_press(ps2_live_world_t *w, const float at[2], const float to[2]) {
+    ps2_object_t *man = add(w, 1, MILITIA, to[0], to[1] - 6, 2), *under, *gold, *foe, *villager;
+    int x, y;
+    ticks(w, 2);
+    left_edge(w, man, &x, &y);
+    assert(pressed(w, man, x - 8, y, 0, NULL) == NULL && pressed(w, man, x - 8, y, 1, NULL) == man);
+    assert(pressed(w, man, x - 60, y, 1, NULL) == NULL);
+
+    under = add(w, 1, MILITIA, man->x + 0.1f, man->y - 0.1f, 2);
+    {
+        ps2_object_t *first = pressed(w, man, x + 4, y, 1, NULL);
+        ps2_object_t *next = pressed(w, man, x + 4, y, 1, first);
+        assert((first == man && next == under) || (first == under && next == man));
+        assert(pressed(w, man, x + 4, y, 1, next) == first);
+    }
+    /* The selection decides: a villager the gold, a soldier the enemy. */
+    villager = add(w, 1, VILLAGER, at[0], at[1], 2);
+    foe = add(w, 2, MILITIA, to[0] - 4.2f, to[1] - 1.8f, 2);
+    ticks(w, 2);
+    gold = add(w, 0, 66, to[0] - 5, to[1] - 1, 2);
+    left_edge(w, gold, &x, &y);
+    printf("press: gold is of kind %d, a house of kind %d\n", gold->master->f75,
+           w->players[1].master[HOUSE]->f75);
+    choose(w, &villager, 1);
+    assert(pressed(w, gold, x - 8, y, 0, NULL) == NULL && pressed(w, gold, x - 8, y, 2, NULL) == gold);
+    choose(w, &man, 1);
+    assert(pressed(w, foe, 320, 170, 2, NULL) == foe);
+    assert(pressed(w, gold, x - 8, y, 2, NULL) != gold);
+    ps2_live_world_clear_selection(w);
+}
+
+/* 2FFAE0: the computer is somebody of its civilization, in every language. */
+static void check_names(ps2_live_world_t *w, const ps2_campaign_session_t *session) {
+    const int civ = session->world->scenario.f1970[1];
+    char name[64], player[64];
+    unsigned found;
+    for(int language = 0; language < PS2_LANGUAGE_COUNT; ++language) {
+        assert(ps2_ui_select_language("build/disc/LANG", language) == 0);
+        ps2_live_world_player_name(w, 2, name, sizeof name);
+        snprintf(player, sizeof player, ps2_ui_string(9652), 2);
+        assert(name[0] != '\0' && strcmp(name, player) != 0);
+        for(found = 0; found < 20 &&
+                       strcmp(name, ps2_ui_string(4401u + (unsigned)(civ - 1) * 20u + found)) != 0;)
+            ++found;
+        assert(found < 19);
+        printf("computer: %s\n", name);
+    }
+    assert(ps2_ui_select_language("build/disc/LANG", 0) == 0);
 }
 
 static int stat(const ps2_live_stat_t *rows, int count, unsigned text) {
@@ -211,6 +287,36 @@ static void check_wait(void) {
     assert(h.shown && h.held);
 }
 
+static int mark_clock(void *context, int32_t *timestamp);
+
+/* 31A160: an outline blinks a quarter of a second on and a quarter off for a
+ * second and a half, one per mask, and an order to the ground puts it out. */
+static void check_blink(ps2_live_world_t *w, ps2_object_t *a, ps2_object_t *b) {
+    const uint32_t start = w->panel_time_ms;
+    const uint8_t f36 = a->f36;
+    w->effect_emission_view.clock = mark_clock;
+    assert(a->id != b->id);
+    ps2_live_world_blink(w, NULL, 2);
+    assert(ps2_live_world_blink_flags(w, a->id) == 0);
+    ps2_live_world_blink(w, a, 2);
+    for (uint32_t t = 0; t <= 2000; t += 50) {
+        w->panel_time_ms = start + t;
+        assert(ps2_live_world_blink_flags(w, a->id) ==
+               (t <= 1500 && t / 256 % 2 == 0 ? 2 : 0));
+        assert(ps2_live_world_blink_flags(w, b->id) == 0);
+    }
+    ps2_live_world_blink(w, a, 2);
+    assert(w->update_view.flare_31A160(w, a->id, 1500, 2, 4) == 1);
+    assert(ps2_live_world_blink_flags(w, a->id) == 6);
+    ps2_live_world_blink(w, b, 2);
+    assert(ps2_live_world_blink_flags(w, a->id) == 4 &&
+           ps2_live_world_blink_flags(w, b->id) == 2);
+    assert(ps2_live_world_emit_command_marker(w, 0xB91, 0, -1, a->x, a->y, 1) == 1);
+    assert(ps2_live_world_blink_flags(w, b->id) == 0 && a->f36 == f36);
+    assert(ps2_live_world_clear_command_markers(w) == 1);
+    w->panel_time_ms = start + 5000;
+}
+
 /* The flag of the gather point follows the selection and changes nothing. */
 static void check_flag(ps2_live_world_t *w, const float at[2], const float to[2]) {
     ps2_object_t *barracks = add(w, 1, BARRACKS, at[0], at[1] + 5, 2);
@@ -233,6 +339,7 @@ static void check_flag(ps2_live_world_t *w, const float at[2], const float to[2]
     free(after);
     assert(ps2_live_world_order(w, NULL, at[0], at[1]) > 0);
     assert(ps2_live_world_update_gather_flag(w) == 1 && w->gather_flag->x == barracks->f15C);
+    check_blink(w, barracks, other);
     choose(w, &other, 1);
     assert(ps2_live_world_update_gather_flag(w) == 1 && (w->gather_flag->flags & 0x10u) != 0);
     ps2_live_world_clear_selection(w);
@@ -338,12 +445,14 @@ int main(int argc, char **argv) {
     ticks(w, 20);
     find_field(w, 12.0f, at, to);
     check_wait();
+    check_names(w, session);
     check_pointer(w, at, to);
     for(int language = 0; language < PS2_LANGUAGE_COUNT; ++language) {
         assert(ps2_ui_select_language("build/disc/LANG", language) == 0);
         check_texts(w);
     }
     assert(ps2_ui_select_language("build/disc/LANG", 0) == 0);
+    check_press(w, at, to);
     check_stats(w, at);
     check_review(w);
     check_flag(w, at, to);
@@ -354,6 +463,6 @@ int main(int argc, char **argv) {
     check_objectives();
     ps2_los_tables_release(los_tables);
     fclose(archive);
-    puts("live help: pointer, texts, statistics, messages, flag and objectives OK");
+    puts("live help: pointer, presses, texts, statistics, messages, flag and objectives OK");
     return 0;
 }

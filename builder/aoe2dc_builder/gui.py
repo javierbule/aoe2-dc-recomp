@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__
+from . import __version__, ffmpeg
 from .pipeline import BuildError, build, check_payload, default_payload_dir, verify
 from .ps2disc import DiscError
 
@@ -37,7 +37,7 @@ class App:
         ttk.Entry(frame, textvariable=self.output).grid(row=2, column=1, sticky='ew', padx=6)
         ttk.Button(frame, text='Save as...', command=self.pick_output).grid(row=2, column=2)
 
-        ttk.Checkbutton(frame, text='Include intro movies (uses ffmpeg)',
+        ttk.Checkbutton(frame, text='Include intro movies (uses FFmpeg)',
                         variable=self.intros).grid(row=3, column=1, sticky='w')
         self.start = ttk.Button(frame, text='3. Build disc.cdi', command=self.start_build,
                                 state='disabled')
@@ -79,6 +79,18 @@ class App:
         if path:
             self.output.set(path)
 
+    def pick_ffmpeg(self):
+        """The FFmpeg chosen by the person, if it will do, or None."""
+        path = filedialog.askopenfilename(title='Select the FFmpeg program')
+        if not path:
+            return None
+        try:
+            return ffmpeg.check(path)
+        except ffmpeg.FFmpegError as exc:
+            self.write('ERROR: %s' % exc)
+            messagebox.showerror(TITLE, str(exc))
+            return None
+
     def set_source(self, path):
         self.source.set(path)
         if not self.output.get():
@@ -102,16 +114,32 @@ class App:
         output = self.output.get()
         if os.path.exists(output) and not messagebox.askyesno(TITLE, 'Overwrite %s?' % output):
             return
+        intros, program = self.intros.get(), None
+        if intros:
+            program = ffmpeg.find(self.write)
+        if intros and not program:
+            self.write(ffmpeg.how_to_get())  # where the link can be copied
+            answer = messagebox.askyesnocancel(
+                TITLE, ffmpeg.how_to_get() + '\n\nDo you have it already in another folder?\n'
+                'Yes: choose the program. No: build the disc without the intro movies. '
+                'Cancel: build nothing now.')
+            if answer is None:
+                return
+            intros = answer
+            if answer:
+                program = self.pick_ffmpeg()
+                if not program:
+                    return
         self.start.configure(state='disabled')
         self.browse.configure(state='disabled')
         self.bar['value'] = 0
         self.status.set('Building...')
-        threading.Thread(target=self.worker, args=(self.source.get(), output, self.intros.get()),
+        threading.Thread(target=self.worker, args=(self.source.get(), output, intros, program),
                          daemon=True).start()
 
-    def worker(self, source, output, intros):
+    def worker(self, source, output, intros, program):
         try:
-            build(source, output, intros=intros,
+            build(source, output, intros=intros, ffmpeg=program,
                   log=lambda text: self.events.put(('log', text)),
                   progress=lambda fraction: self.events.put(('progress', fraction)))
             self.events.put(('done', output))

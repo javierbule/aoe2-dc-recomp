@@ -42,6 +42,13 @@ void ps2_triggers_release(struct ps2_live_world *w);
 /* Whether some objective is no longer as the scenario had it. */
 int ps2_triggers_objective_touched(const struct ps2_live_world *w);
 
+/* 1D988E0 with 3041B0: the objectives still to do, in their order and with a
+ * blank line after each. Returns how many there are, done or not, that count. */
+int ps2_triggers_objectives(const struct ps2_live_world *w, char *out, size_t size);
+
+/* 23AD20: message 0 (instructions) or 1 (hints) of the scenario, "" without. */
+void ps2_triggers_message(const struct ps2_live_world *w, int which, char *out, size_t size);
+
 /* Advances trigger evaluation/effects for w (evaluated every ~250 ms).
  * Returns count of triggers fired in this tick, or -1 on error. */
 int ps2_triggers_tick(struct ps2_live_world *w, uint32_t dt_ms);

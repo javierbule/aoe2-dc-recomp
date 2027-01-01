@@ -488,6 +488,13 @@ static int sign(int v) {
     return v > 0 ? 1 : v < 0 ? -1 : 0;
 }
 
+/* A slanting piece that meets the edge of the map goes on along it (1D51B0).
+ * 284AB0 would walk out of the map there and never end. */
+static void next_tile(const ps2_ai_wall_segment_t *piece, int *x, int *y) {
+    *x += sign(piece->x2 - *x);
+    *y += sign(piece->y2 - *y);
+}
+
 /* 29A170 with 284AB0: how one piece stands, another each time. */
 int ps2_ai_walls_turn(ps2_live_world_t *w, ps2_ai_player_t *ai) {
     ps2_ai_script_state_t *s = &ai->script->state;
@@ -509,8 +516,7 @@ int ps2_ai_walls_turn(ps2_live_world_t *w, ps2_ai_player_t *ai) {
         missing += site == 1;
         if(x == piece->x2 && y == piece->y2)
             break;
-        x += sign(piece->x2 - piece->x1);
-        y += sign(piece->y2 - piece->y1);
+        next_tile(piece, &x, &y);
     }
     if(missing > 0 && piece->gates > 0) {
         --piece->gates;
@@ -586,7 +592,7 @@ static int gate_place(const ps2_ai_player_t *ai, int perimeter, ps2_ai_wall_segm
 }
 
 int32_t ps2_ai_walls_value(const ps2_live_world_t *w, const ps2_ai_player_t *ai, int fact,
-                           int perimeter, int32_t id) {
+                           int perimeter, int32_t id, int spare) {
     const ps2_object_player_t *pl = &w->players[ai->player_index];
     const ps2_ai_wall_t *wall;
     int32_t master;
@@ -603,17 +609,18 @@ int32_t ps2_ai_walls_value(const ps2_live_world_t *w, const ps2_ai_player_t *ai,
         return wall->enabled && master >= 0 &&
                ps2_func_2E01E0(pl, (int16_t)master, (float)(wall->unseen + wall->missing), NULL, 1,
                                1, 1) > 0;
-    case PS2_AI_FACT_CAN_WALL: { /* 2887E0 */
+    case PS2_AI_FACT_CAN_WALL: { /* 2887E0; 2886D0 with `spare` */
         const ps2_ai_wall_segment_t *piece = next_piece(ai, perimeter);
         master = wall_master(w, ai, id);
         return master >= 0 && piece != NULL &&
-               ps2_func_2E01E0(pl, (int16_t)master, (float)piece->missing, NULL, 1, 1, 0) > 0;
+               ps2_func_2E01E0(pl, (int16_t)master, (float)piece->missing, NULL, 1, 1,
+                               spare) > 0;
     }
-    case PS2_AI_FACT_CAN_GATE: { /* 288600 */
+    case PS2_AI_FACT_CAN_GATE: { /* 288600; 288530 with `spare` */
         ps2_ai_wall_segment_t *piece;
         float x, y;
         return ps2_ai_best_unit(pl, 0x1E7) >= 0 &&
-               ps2_func_2E01E0(pl, 0x1E7, 1.0f, NULL, 1, 1, 0) > 0 &&
+               ps2_func_2E01E0(pl, 0x1E7, 1.0f, NULL, 1, 1, spare) > 0 &&
                gate_place(ai, perimeter, &piece, &x, &y) >= 0;
     }
     default: return 0;
@@ -640,8 +647,7 @@ int ps2_ai_walls_build(ps2_live_world_t *w, ps2_ai_player_t *ai, int perimeter, 
             return -1;
         if(x == piece->x2 && y == piece->y2)
             return 1;
-        x += sign(piece->x2 - piece->x1);
-        y += sign(piece->y2 - piece->y1);
+        next_tile(piece, &x, &y);
     }
 }
 

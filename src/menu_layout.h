@@ -53,7 +53,9 @@ int ps2_menu_item(dc_screen_t screen, int choice, ps2_item_t *out);
 /* Plaque title of the main1 sub-lists (0x8BC at 382,16,193,24), 0 for none. */
 unsigned ps2_menu_list_title(dc_screen_t screen);
 int ps2_menu_is_main(dc_screen_t screen);
-void ps2_menu_set_dialog_victory(int victory);
+/* 385390: the victory and the mode (PS2_RMS_MODE_*) hide rows of the settings. */
+void ps2_menu_set_dialog(int victory, int mode);
+int ps2_menu_setting_shown(int victory, int mode, int row);
 /* Number of occupied slots (2..4) of the Civilization Setting dialog. */
 void ps2_menu_set_dialog_players(int count);
 
@@ -61,19 +63,23 @@ typedef enum {
     PS2_MENU_INVALID = -1,
     PS2_MENU_NAVIGATE,
     PS2_MENU_SCENARIO,
-    PS2_MENU_NOT_PORTED,
+    PS2_MENU_MULTIPLAYER,
     PS2_MENU_GAME_MODE, /* Single Player rows 1..3: Random Map, Regicide, Death Match */
     PS2_MENU_SETTING,
     PS2_MENU_OPEN_SETTINGS,
     PS2_MENU_OPEN_CIVS,
     PS2_MENU_APPLY_SETTINGS,
     PS2_MENU_CANCEL_SETTINGS,
+    PS2_MENU_RESET_SETTINGS,
+    PS2_MENU_SAVE_SETTINGS,
     PS2_MENU_START_GAME,
     PS2_MENU_REQUEST,
     PS2_MENU_PLAYER, /* MAIN_PLAYER row handled by the original profile flow */
     PS2_MENU_SAVED_GAMES, /* Single Player row 4: list of games on the card */
+    PS2_MENU_HOTKEYS, /* Options, 25A9E0 */
     PS2_MENU_TECH_TREE, /* Civilization Setting, 381280 */
-    PS2_MENU_HISTORY /* MAIN row 3: the screen is already the new one */
+    PS2_MENU_HISTORY, /* MAIN row 3: the screen is already the new one */
+    PS2_MENU_PORT_CREDITS /* MAIN row 6, the same */
 } ps2_menu_action_t;
 /* *request receives a dc_request_t for PS2_MENU_REQUEST. */
 ps2_menu_action_t ps2_menu_activate(dc_screen_t *screen, int choice, int *request);

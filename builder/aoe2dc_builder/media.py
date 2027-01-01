@@ -1,9 +1,8 @@
 """Convert the PS2 PSS intro movies to the MPEG-1 files played by the port."""
 import os
-import shutil
 import subprocess
-import sys
 
+from .ffmpeg import run_options
 from .pss import extract_audio
 
 INTROS = ('MSLOGO', 'ESLOGO', 'AGE2')
@@ -11,22 +10,8 @@ INTROS = ('MSLOGO', 'ESLOGO', 'AGE2')
 AGE2_SKIP_FRAMES = 75
 
 
-def find_ffmpeg():
-    try:
-        import imageio_ffmpeg
-        path = imageio_ffmpeg.get_ffmpeg_exe()
-        if path and os.path.exists(path):
-            return path
-    except Exception:  # noqa: BLE001 - fall back to a system ffmpeg
-        pass
-    return shutil.which('ffmpeg')
-
-
 def _run(cmd):
-    kwargs = {}
-    if sys.platform == 'win32':
-        kwargs['creationflags'] = 0x08000000  # CREATE_NO_WINDOW
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **run_options())
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode('utf-8', 'replace')[-800:])
 

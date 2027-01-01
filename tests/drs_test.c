@@ -95,6 +95,137 @@ static void check_kind4(void) {
                           pal, DRS_TEAM_RED, &bm) == -1);
 }
 
+/* Every sprite read alone is the one of the whole file. */
+static void check_single_frames(FILE *f, const drs_archive_t *ar,
+                                const uint8_t pal[256][3]) {
+    unsigned alone = 0, whole = 0, files = 0;
+    size_t most = 0, most_part = 0;
+    for(unsigned i = 0; i < ar->count; ++i) {
+        const drs_entry_t *e = &ar->entries[i];
+        uint8_t *blob, *one;
+        unsigned count;
+        int kind;
+        size_t size;
+        if(e->size < 24u || drs_read_blob(f, e->off, e->size, &blob) != 0)
+            continue;
+        count = drs_frame_count(blob, e->size);
+        kind = memcmp(blob, "4.1k", 4) == 0 ? 1 : memcmp(blob, "4.2k", 4) == 0 ? 2 :
+               count != 0 && blob[6] == 3 ? 3 : 0;
+        files += kind != 0;
+        for(unsigned k = 0; k < count; ++k) {
+            drs_bitmap_t a, b;
+            int rc[2] = {-1, -1};
+            if(drs_read_frame(f, e->off, e->size, k, &one, &size) != 0) {
+                whole += kind != 0;
+                continue;
+            }
+            assert(kind != 0 && drs_frame_count(one, size) == count);
+            for(int n = 0; n < 2; ++n) {
+                const uint8_t *from = n == 0 ? blob : one;
+                size_t bytes = n == 0 ? e->size : size;
+                drs_bitmap_t *to = n == 0 ? &a : &b;
+                rc[n] = kind == 1 ? drs_decode_41k(from, bytes, k, pal, to) :
+                        kind == 2 ? drs_decode_42k(from, bytes, k, pal, DRS_TEAM_RED, to) :
+                                    drs_decode_k3(from, bytes, k, pal, DRS_TEAM_RED, to);
+            }
+            assert(rc[0] == rc[1]);
+            for(unsigned y = 0; kind == 2 && rc[0] == 0 && y < a.h; y += 32u) { /* and by parts */
+                uint8_t *part = NULL;
+                size_t bytes = 0;
+                drs_bitmap_t rows;
+                assert(drs_read_frame_part(f, e->off, e->size, k, y, 32u, &part, &bytes) == a.h);
+                assert(drs_decode_42k(part, bytes, 0, pal, DRS_TEAM_RED, &rows) == 0);
+                assert(rows.w == a.w && rows.h == (a.h - y < 32u ? a.h - y : 32u));
+                assert(rows.hx == a.hx && rows.hy == a.hy);
+                assert(memcmp(rows.pixels, a.pixels + (size_t)y * a.tex_w,
+                              (size_t)rows.w * rows.h * 2u) == 0);
+                if(bytes > most_part)
+                    most_part = bytes;
+                drs_bitmap_free(&rows);
+                free(part);
+            }
+            if(rc[0] == 0) {
+                assert(a.hx == b.hx && a.hy == b.hy && diff_pixels(&a, &b) == 0);
+                drs_bitmap_free(&a);
+                drs_bitmap_free(&b);
+                ++alone;
+                if(size > most)
+                    most = size;
+            }
+            free(one);
+        }
+        assert(drs_read_frame(f, e->off, e->size, count, &one, &size) != 0 && one == NULL);
+        free(blob);
+    }
+    printf("single frames: %u of %u files, %u need the file, largest %lu bytes, by parts %lu\n",
+           alone, files, whole, (unsigned long)most, (unsigned long)most_part);
+    assert(files > 0 && alone > 0 && whole == 0);
+}
+
+/* The decoder of the game against the one of the menus: the same shape, colours of
+ * five bits and the outline apart, only in the frames that have it. */
+static void check_sprites(FILE *f, const drs_archive_t *ar, const uint8_t pal[256][3]) {
+    unsigned long frames = 0, outlined = 0, marks = 0, shadows = 0;
+    for(unsigned i = 0; i < ar->count; i += 7) {
+        const drs_entry_t *e = &ar->entries[i];
+        uint8_t *blob;
+        int kind;
+        if(e->size < 24u || drs_read_blob(f, e->off, e->size, &blob) != 0)
+            continue;
+        kind = memcmp(blob, "4.2k", 4) == 0 ? 2 : drs_frame_count(blob, e->size) != 0 && blob[6] == 3 ? 3 : 0;
+        for(unsigned k = 0; kind != 0 && k < drs_frame_count(blob, e->size); ++k) {
+            const uint8_t *rec = blob + 8u + k * 16u;
+            drs_bitmap_t a, b;
+            unsigned long here = 0;
+            const int rc = kind == 2 ? drs_decode_42k(blob, e->size, k, pal, DRS_TEAM_RED, &a) :
+                                       drs_decode_k3(blob, e->size, k, pal, DRS_TEAM_RED, &a);
+            assert(drs_decode_sprite(blob, e->size, k, NULL, 0, pal, DRS_TEAM_RED, &b) == rc);
+            if(rc != 0)
+                continue;
+            assert(a.w == b.w && a.h == b.h && a.hx == b.hx && a.hy == b.hy);
+            assert(drs_frame_rows(blob, e->size, k) == b.h);
+            for(unsigned y = 0; y < b.h; y += 32u) { /* and by parts */
+                drs_bitmap_t part;
+                assert(drs_decode_sprite_rows(blob, e->size, k, NULL, 0, pal, DRS_TEAM_RED, y, 32u,
+                                              &part) == 0);
+                assert(part.w == b.w && part.h == (b.h - y < 32u ? b.h - y : 32u));
+                assert(part.hx == b.hx && part.hy == b.hy);
+                assert(memcmp(part.pixels, b.pixels + (size_t)y * b.tex_w,
+                              (size_t)part.w * part.h * 2u) == 0);
+                drs_bitmap_free(&part);
+            }
+            {
+                drs_bitmap_t none;
+                assert(drs_decode_sprite_rows(blob, e->size, k, NULL, 0, pal, DRS_TEAM_RED, b.h,
+                                              32u, &none) != 0 && none.pixels == NULL);
+            }
+            for(size_t n = 0; n < (size_t)b.tex_w * b.tex_h; ++n) {
+                const uint16_t p = b.pixels[n];
+                if(p & DRS_SPRITE_COLOR) {
+                    assert(a.pixels[n] >> 12 == 15 &&
+                           (a.pixels[n] >> 8 & 15) == p >> 12 && (a.pixels[n] >> 4 & 15) == (p >> 7 & 15) &&
+                           (a.pixels[n] & 15) == (p >> 1 & 15));
+                } else {
+                    assert(p == DRS_SPRITE_CLEAR || p == DRS_SPRITE_SHADOW || p == DRS_SPRITE_OUTLINE);
+                    assert(a.pixels[n] == 0 || a.pixels[n] == 0x7000u || kind == 3);
+                    here += p == DRS_SPRITE_OUTLINE;
+                    shadows += p == DRS_SPRITE_SHADOW;
+                }
+            }
+            assert(here == 0 || (rec[6] & 8));
+            marks += here;
+            outlined += here != 0;
+            ++frames;
+            drs_bitmap_free(&a);
+            drs_bitmap_free(&b);
+        }
+        free(blob);
+    }
+    printf("sprites: %lu frames, %lu with an outline of %lu pixels, %lu of shadow\n", frames, outlined, marks,
+           shadows);
+    assert(outlined > 0 && outlined < frames && shadows > 0);
+}
+
 int main(int argc, char **argv) {
     FILE *f;
     drs_archive_t ar0, ar1, ar2;
@@ -118,6 +249,8 @@ int main(int argc, char **argv) {
     assert(pal[17][2] > pal[17][0]); /* Blue player color */
     assert(pal[33][0] > pal[33][2]); /* Red player color */
 
+    check_single_frames(f, &ar0, pal);
+    check_sprites(f, &ar0, pal);
     for(i = 0; i < sizeof(terr_ids) / sizeof(terr_ids[0]); ++i) {
         uint32_t off, sz;
         uint8_t *blob;

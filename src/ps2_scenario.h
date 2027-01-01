@@ -360,4 +360,10 @@ int ps2_func_314710(ps2_scn_world_t *w, int fd, const int32_t *player_slot,
                     const char version_word[4], ps2_string_lookup_t lookup);
 void ps2_scn_world_release(ps2_scn_world_t *w);
 
+/* TRIBE player vt+0x68 and its RGE part for data up to 1.05. */
+void ps2_func_2DDA20(ps2_scn_player_t *p, int fd, const int32_t *map, float version,
+                     int self, int world_players);
+void ps2_func_203210(ps2_scn_player_t *p, int fd, const int32_t *map, float version,
+                     int self, int world_players);
+
 #endif

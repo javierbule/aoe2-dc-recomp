@@ -89,6 +89,13 @@ int main(void) {
           "vblank counter wraps");
     check(movie_period_ns(5, 9000, 50, 9000, 777) == 777, "non-increasing time uses the fallback");
 
+    /* BOOT 140CE0, 140DF0: only START on the pad leaves for the title */
+    check(movie_skip(0, 0, 0, 0, 0) == MOVIE_SKIP_NONE, "nothing pressed");
+    check(movie_skip(0, 1, 0, 0, 0) == MOVIE_SKIP_ONE && movie_skip(0, 0, 1, 0, 0) == MOVIE_SKIP_ONE &&
+          movie_skip(0, 0, 0, 1, 0) == MOVIE_SKIP_ONE && movie_skip(0, 0, 0, 0, 1) == MOVIE_SKIP_ONE,
+          "cross, circle, keys and click end one movie");
+    check(movie_skip(1, 1, 0, 0, 0) == MOVIE_SKIP_ALL, "START ends them all");
+
     printf("movie_clock_test: ok\n");
     return 0;
 }

@@ -699,6 +699,7 @@ static void check_object_registry_tick(void) {
     world.capacity = 2;
     world.objects[0] = &objects[0];
     world.objects[1] = &objects[1];
+    world.used[0] = 3;
 
     memset(&update, 0, sizeof(update));
     update.actions = &view;
@@ -1476,6 +1477,165 @@ static void work_state_queries(void) {
     assert(ps2_func_3638E0(&action, &id, &pct) == -1 && id == 22 && pct == -10);
 }
 
+/* An action that ends its owner's list while it runs is back in the pool, where
+ * the next one takes its place: from there on nobody may read it nor write in
+ * it. Here the place is filled with rubbish the moment it is given back. */
+static ps2_action_state_t *freed;
+static int freed_count;
+
+static int free_running(void) {
+    memset(freed, 0xA5, sizeof *freed);
+    ++freed_count;
+    return 1;
+}
+static int free_vtB8(ps2_object_t *o) { (void)o; return free_running(); }
+static int give_vt58(ps2_object_t *o, ps2_object_player_t *p) { o->owner = p; return 1; }
+static int free_vt58(ps2_object_t *o, ps2_object_player_t *p) { o->owner = p; return free_running(); }
+static int free_vtA8(ps2_object_t *o, ps2_object_t *t, float x, float y, float z) {
+    (void)o; (void)t; (void)x; (void)y; (void)z;
+    return free_running();
+}
+static int free_change_master(ps2_object_t *o, const ps2_object_master_t *m,
+                              const ps2_action_queue_view_t *q) {
+    (void)q;
+    o->master = m;
+    return free_running();
+}
+static int quiet_object(ps2_object_t *o) { (void)o; return 1; }
+static int quiet_motion_flag(ps2_object_t *o, int32_t on) { (void)o; (void)on; return 1; }
+static void *no_panel(void *game) { (void)game; return NULL; }
+static int no_flare(void *p, int16_t a, int32_t b, int32_t c, int32_t d) {
+    (void)p; (void)a; (void)b; (void)c; (void)d;
+    return 1;
+}
+static int no_sound(int32_t id) { (void)id; return 1; }
+static int no_ping(void *p, ps2_object_t *o, int32_t m) { (void)p; (void)o; (void)m; return 1; }
+static int no_message(void *g, int32_t a, int32_t b, int32_t c) {
+    (void)g; (void)a; (void)b; (void)c;
+    return 1;
+}
+static int no_game_44(void *g, int32_t a, int32_t b, int32_t c, int32_t d, int32_t e) {
+    (void)g; (void)a; (void)b; (void)c; (void)d; (void)e;
+    return 1;
+}
+static int make_cart(ps2_object_player_t *p, int32_t id, int32_t a, float x, float y, float z,
+                     ps2_object_t **out) {
+    (void)p; (void)id; (void)a; (void)x; (void)y; (void)z;
+    *out = &objects[3];
+    return 1;
+}
+static int quiet_E4(ps2_object_t *o, ps2_object_t *a, int32_t b) { (void)o; (void)a; (void)b; return 1; }
+static int not_heard(const ps2_object_t *o, int32_t *pan, int32_t *attenuation) {
+    (void)o; (void)pan; (void)attenuation;
+    return 0;
+}
+
+static void check_freed(int result, int expected) {
+    const uint8_t *bytes = (const uint8_t *)freed;
+    assert(result == expected && freed_count == 1);
+    for(size_t i = 0; i < sizeof *freed; ++i)
+        assert(bytes[i] == 0xA5);
+    freed_count = 0;
+}
+
+static void check_freed_while_running(void) {
+    static ps2_object_player_t other;
+    static ps2_object_master_t carried, plain;
+    static ps2_scn_tile_t tiles[64];
+    ps2_object_t *here[2] = {&objects[0], &objects[1]}, **cells[64] = {0};
+    ps2_object_player_t *players[2] = {&player, &other};
+    ps2_object_vtable_t methods = object_methods;
+    ps2_object_action_list_t children = {0};
+    const float step = 0.1f;
+    const int32_t work = 0;
+    methods.change_master = free_change_master;
+    methods.set_motion_flag = quiet_motion_flag;
+    freed = &actions.actions[0];
+
+    /* 351530, state 6: an animal that somebody finds changes hands (vt+58). */
+    reset();
+    memset(&other, 0, sizeof other);
+    other.registry = &world;
+    other.number = 1;
+    world.players = players;
+    world.player_count = 2;
+    world.current_player = 1;
+    ps2_scn_map_t map = {.width = 8, .height = 8, .tiles = tiles};
+    ps2_map_objects_t on_map = {.map = &map, .items = cells};
+    memset(tiles, 0, sizeof tiles);
+    tiles[2 * 8 + 2].f0D = 2;
+    cells[2 * 8 + 2] = here;
+    world.map = &map;
+    world.map_objects = &on_map;
+    objects[0].x = objects[0].y = objects[1].x = objects[1].y = 2.5f;
+    objects[1].owner = &other;
+    const ps2_action_k6B_view_t found = {
+        .queue = &view, .world_step = &step, .owner_vtB8 = quiet_object, .owner_vt58 = free_vt58,
+        .game_world = &world, .game_panel_38 = no_panel, .game_panel_3C = no_panel,
+        .flare_31A160 = no_flare, .play_sound_25D060 = no_sound, .notify_3074B0 = no_ping,
+        .message_252D40 = no_message};
+    *freed = (ps2_action_state_t){.methods = &base_methods, .kind = 0x6B, .f0C = 6,
+                                  .owner = &objects[0], .children = &children,
+                                  .target_id = -1, .secondary_id = -1, .pool_flag = 1};
+    check_freed(ps2_func_351530(freed, &found), 0);
+    assert(objects[0].owner == &other);
+
+    /* State 64, which nobody sets: back to Gaia (vt+B8, then vt+58). */
+    ps2_action_k6B_view_t back = found;
+    back.owner_vtB8 = free_vtB8;
+    back.owner_vt58 = give_vt58;
+    *freed = (ps2_action_state_t){.methods = &base_methods, .kind = 0x6B, .f0C = 0x64,
+                                  .owner = &objects[0], .children = &children,
+                                  .target_id = -1, .secondary_id = -1, .pool_flag = 1};
+    check_freed(ps2_func_351530(freed, &back), 0);
+    assert(objects[0].owner == &player);
+
+    /* 35E7C0, state 6: a monk with its relic is another master (vt+68). */
+    reset();
+    world.players = players;
+    world.player_count = 2;
+    objects[0].vtable = &methods;
+    objects[0].master = &plain;
+    objects[1].master = &carried;
+    carried.id = 0x11D;
+    const ps2_action_k7C_view_t relic = {.queue = &view, .world_step = &step, .game_f9C4 = &work,
+                                         .game_vt44 = no_game_44, .object_vt7C = quiet_object};
+    static const ps2_object_master_t *all[0x200];
+    for(size_t i = 0; i < 0x200; ++i)
+        all[i] = &plain;
+    player.master = all;
+    player.master_count = 0x200;
+    *freed = (ps2_action_state_t){.methods = &base_methods, .kind = 0x84, .f0C = 6,
+                                  .owner = &objects[0], .children = &children,
+                                  .target = &objects[1], .target_id = 1, .secondary_id = -1,
+                                  .pool_flag = 1};
+    check_freed(ps2_func_35E7C0(freed, &relic), 1);
+
+    /* 35D1D0, state 6: and an ordinary one again when it leaves it. */
+    const ps2_action_k87_view_t leave = {.queue = &view, .world_step = &step,
+                                         .player_vtA4 = make_cart, .object_vtE4 = quiet_E4,
+                                         .func_26A700 = not_heard};
+    *freed = (ps2_action_state_t){.methods = &base_methods, .kind = 0x88, .f0C = 6,
+                                  .owner = &objects[0], .children = &children,
+                                  .target = &objects[1], .target_id = 1, .secondary_id = -1,
+                                  .pool_flag = 1};
+    check_freed(ps2_func_35D1D0(freed, &leave), 0);
+
+    /* 352DA0, state 7: the farmer goes to its new farm (vt+A8). */
+    const ps2_action_build_view_t farm = {.queue = &view, .game_world = &world,
+                                          .game_f9C4 = &work, .world_step = &step,
+                                          .owner_vtA8 = free_vtA8};
+    const float over = -1.0f;
+    objects[1].carried_resource = 0x10;
+    objects[1].carried_amount = 175.0f;
+    *freed = (ps2_action_state_t){.methods = &base_methods, .kind = 0x65, .f0C = 7,
+                                  .owner = &objects[0], .children = &children,
+                                  .target = &objects[1], .target_id = 1, .secondary_id = -1,
+                                  .pool_flag = 1};
+    memcpy(&freed->f2C, &over, sizeof over);
+    check_freed(ps2_func_352DA0(freed, &farm), 0);
+}
+
 int main(void) {
     work_state_queries();
     check_allocation();
@@ -1497,6 +1657,7 @@ int main(void) {
     check_k67_research_and_object_update();
     check_object_registry_tick();
     check_playable_milestone_a();
+    check_freed_while_running();
     puts("ps2_action_test: order reuse, movement/list execution, unified dispatch, core_a/core_b, k3..k87, object update, factory, references, cleanup and partial errors passed");
     return 0;
 }

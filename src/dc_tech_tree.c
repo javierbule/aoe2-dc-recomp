@@ -12,6 +12,7 @@ enum {
     CIV_X = 0xCC, CIV_Y = 0x16, CIV_H = 0x12, CIV_LIST_W = 0xCC,
     BUTTON_Y = 0x12, BUTTON_W = 0x62, BUTTON_H = 26,
     BORDER = 3, INSIDE = 8, NEED_STEP = 0x68, NEED_H = 0x4C,
+    NEED_ROW = (500 - (BORDER + 0x1E) * 2) / 0x4A,
     EDGE = 8, STILL_MS = 500, TEXT_MAX = 2048
 };
 #define WHITE 0xFFFFFFu
@@ -87,6 +88,8 @@ void dc_tech_tree_open(dc_tech_tree_t *t, ps2_tech_tree_t *tree, uint8_t *atlas,
     t->now_ms = now_ms;
     t->pointer_x = DC_TREE_W / 2;
     t->pointer_y = DC_TREE_H / 2;
+    t->press_x = t->pointer_x;
+    t->press_y = t->pointer_y;
     close_window(t);
     center = ps2_tech_tree_find(&t->tree, PS2_TREE_BUILDING, 0x6D);
     if(center >= 0)
@@ -124,6 +127,10 @@ int dc_tech_tree_update(dc_tech_tree_t *t, uint32_t now_ms, int x, int y, int mo
         t->row = row;
         return changed;
     }
+    if(t->window != DC_TREE_NO_WINDOW) { /* the help and the civilization stay until a press */
+        t->now_ms = now_ms;
+        return 0;
+    }
     if(passed >= 27) { /* 1F73000: 32 points each 27 ms, never more than 128 */
         const int step = passed > 108 ? 128 : (int)(passed * 32 / 27);
         const int old_x = t->scroll_x, old_y = t->scroll_y;
@@ -138,38 +145,40 @@ int dc_tech_tree_update(dc_tech_tree_t *t, uint32_t now_ms, int x, int y, int mo
             return 1;
         }
     }
-    if(t->window == DC_TREE_HELP && moved && node_under(t) != t->node) {
-        close_window(t);
+    /* 1F69900 and 1F69AA0: the way to a node is lit after half a second on it,
+     * without its help, and goes with the next movement. */
+    if(moved && t->node >= 0) {
+        t->node = -1;
         changed = 1;
     }
-    if(t->window == DC_TREE_NO_WINDOW && now_ms - t->still_ms >= STILL_MS) {
-        const int node = node_under(t);
-        if(node >= 0) {
-            t->window = DC_TREE_HELP;
-            t->node = node;
-            changed = 1;
-        }
+    if(t->node < 0 && now_ms - t->still_ms >= STILL_MS) {
+        t->node = node_under(t);
+        changed |= t->node >= 0;
     }
     return changed;
 }
 
 int dc_tech_tree_press(dc_tech_tree_t *t) {
     const dc_tree_window_t window = t->window;
-    const int row = list_row(t), node = node_under(t), old = t->node;
+    const int row = list_row(t), node = node_under(t);
     close_window(t);
     if(window == DC_TREE_LIST) {
         if(row >= 0 && row + 1 != t->tree.civ)
             t->want_civ = row + 1;
         return 1;
     }
+    if(window != DC_TREE_NO_WINDOW) /* 1F748A0 and 1F75640: any press closes them */
+        return 1;
+    t->press_x = t->pointer_x;
+    t->press_y = t->pointer_y;
     if(inside(t->pointer_x, t->pointer_y, button_x(), BUTTON_Y, BUTTON_W, BUTTON_H))
         t->closed = 1;
     else if(over_bar(t))
         t->window = DC_TREE_LIST;
-    else if(node >= 0 && !(window == DC_TREE_HELP && node == old)) {
+    else if(node >= 0) {
         t->window = DC_TREE_HELP;
         t->node = node;
-    } else if(node < 0 && window == DC_TREE_NO_WINDOW)
+    } else
         t->window = DC_TREE_CIV;
     return 1;
 }
@@ -352,7 +361,7 @@ static void help_window(view_t *v) {
     const char *source = ps2_ui_string((unsigned)n->name + 21000u), *cost;
     const int w = 0x204 + 2 * BORDER, text_w = w - 2 * (BORDER + INSIDE);
     const int needs = n->need_count > 0 ? NEED_H + 4 : 0;
-    int font = 2, x, y, h;
+    int font = 2, x, y, h, lines, step;
     if(raw == NULL || shown == NULL || n->name <= 0) {
         v->bad = raw == NULL || shown == NULL;
         goto done;
@@ -365,12 +374,24 @@ static void help_window(view_t *v) {
     ps2_tech_tree_text(n, raw, words, shown, TEXT_MAX);
     for(size_t i = strlen(shown); i > 0 && strchr(" \r\n", shown[i - 1]) != NULL; --i)
         shown[i - 1] = '\0';
+    if(n->need_count > 0) { /* "Requires:", above the pictures */
+        const char *requires = ps2_ui_string(27003);
+        const size_t used = strlen(shown);
+        snprintf(shown + used, TEXT_MAX - used, "\n%s", requires + strspn(requires, "\r\n"));
+    }
     for(;; font = font == 2 ? 3 : 4) {
-        h = ps2_ui_text_lines(font, text_w, shown) * ps2_ui_font_height(font) +
-            2 * (BORDER + INSIDE) + needs;
+        lines = ps2_ui_text_lines(font, text_w, shown);
+        h = lines * ps2_ui_font_height(font) + 2 * (BORDER + INSIDE) + needs;
         if(h <= DC_TREE_H - 0x30 || font == 4)
             break;
     }
+    /* 1F74CF0, with the font's height and one more (1F743E0); never less than
+     * the text takes. */
+    step = ps2_ui_font_height(font) + 1 + 2;
+    y = 2 * (BORDER + INSIDE) + step * lines;
+    if(n->need_count > 0)
+        y += step * 2 + (n->need_count + NEED_ROW - 1) / NEED_ROW * 0x26 - 8;
+    h = y > h ? y : h;
     h = clamp(h, 0x32, DC_TREE_H - 0x30);
     x = clamp(n->x + v->t->scroll_x - w - 2, 0x18, DC_TREE_W - 0x18 - w);
     y = clamp(n->y + v->t->scroll_y + CELL + 2, 0x18, DC_TREE_H - 0x18 - h);
@@ -393,20 +414,23 @@ done:
     free(shown);
 }
 
-/* 1F75420: the text about the civilization, in the middle. */
+/* 1F75420: the text about the civilization, to a side of the pointer or in the
+ * middle, and above it, below it or in the middle. */
 static void civ_window(view_t *v) {
     ps2_surface_t surface = v->d->surface;
     const char *s = ps2_ui_string(0x4EB5u + (unsigned)v->t->tree.civ);
-    int font = 2, h;
+    const int px = v->t->press_x, py = v->t->press_y;
+    int font = 2, x, y, h;
     for(;; font = font == 2 ? 3 : 4) {
         h = ps2_ui_text_lines(font, 0x1CB, s) * ps2_ui_font_height(font) + 0x10;
         if(h <= DC_TREE_H - 0x30 || font == 4)
             break;
     }
     h = clamp(h, 0x32, DC_TREE_H - 0x30);
-    box(v, SLP_WINDOW, window_bevel, (DC_TREE_W - 0x1DB) / 2, (DC_TREE_H - h) / 2, 0x1DB, h);
-    ps2_ui_draw_native_wrapped_text_box(&surface, font, (DC_TREE_W - 0x1DB) / 2 + 8,
-                                        (DC_TREE_H - h) / 2 + 8, 0x1CB, h - 0x10, s,
+    x = px + 0x1F8 <= DC_TREE_W ? px + 5 : px - 0x1E0 < 0x18 ? DC_TREE_W / 2 - 0xED : px - 0x1E0;
+    y = py - 0x25 - h >= 0 ? py - 5 - h : py + 0x25 + h > DC_TREE_H ? (DC_TREE_H - h) / 2 : py + 5;
+    box(v, SLP_WINDOW, window_bevel, x, y, 0x1DB, h);
+    ps2_ui_draw_native_wrapped_text_box(&surface, font, x + 8, y + 8, 0x1CB, h - 0x10, s,
                                         PS2_ALIGN_LEFT, WHITE);
 }
 

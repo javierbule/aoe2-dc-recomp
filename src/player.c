@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "aica_fw.h"
+#include "dc_video.h"
 #include "media.h"
 #include "movie_clock.h"
 #include "player.h"
@@ -52,6 +53,71 @@ static maple_device_t *first_maple_device(uint32_t function) {
     return NULL;
 }
 
+static volatile ps2_keyboard_packet_t keyboard_ring[16];
+static volatile unsigned keyboard_ring_count;
+static int keyboard_is_raw;
+
+static int keyboard_packet(maple_device_t *device, ps2_keyboard_packet_t *packet) {
+    const kbd_state_t *state = kbd_get_state(device);
+    unsigned i;
+    /* Under 4 are errors, like too many keys at once: nothing is known then. */
+    if(state == NULL || (state->cond.keys[0] > 0 && state->cond.keys[0] < KBD_KEY_A))
+        return 0;
+    packet->mods = state->cond.modifiers.raw;
+    packet->leds = state->cond.leds.raw;
+    for(i = 0; i < 6; ++i)
+        packet->keys[i] = (uint8_t)state->cond.keys[i];
+    return 1;
+}
+
+/* In the Maple IRQ, once for each key that goes down or up. */
+static void keyboard_changed(maple_device_t *device, kbd_key_t key, key_state_t state,
+                             kbd_mods_t mods, kbd_leds_t leds, void *user_data) {
+    ps2_keyboard_packet_t packet;
+    (void)key; (void)state; (void)mods; (void)leds; (void)user_data;
+    if(keyboard_ring_count < 16 && device == first_maple_device(MAPLE_FUNC_KEYBOARD) &&
+       keyboard_packet(device, &packet))
+        keyboard_ring[keyboard_ring_count++] = packet;
+}
+
+int keyboard_poll(ps2_keyboard_t *kb, uint32_t now_ms) {
+    maple_device_t *device = first_maple_device(MAPLE_FUNC_KEYBOARD);
+    ps2_keyboard_packet_t packets[17];
+    unsigned count, i;
+    int old;
+    kbd_event_handler_t handler;
+    void *user_data;
+    kbd_get_event_handler(&handler, &user_data);
+    if(handler != keyboard_changed)
+        kbd_set_event_handler(keyboard_changed, NULL);
+    old = irq_disable();
+    count = keyboard_ring_count;
+    for(i = 0; i < count; ++i)
+        packets[i] = keyboard_ring[i];
+    keyboard_ring_count = 0;
+    if(device != NULL && keyboard_packet(device, &packets[count]))
+        ++count;
+    irq_restore(old);
+    if(device == NULL) {
+        ps2_keyboard_gone(kb);
+        return 0;
+    }
+    for(i = 0; i < count; ++i)
+        ps2_keyboard_packet(kb, &packets[i], now_ms);
+    ps2_keyboard_repeat(kb, now_ms);
+    return 1;
+}
+
+int keyboard_letter(void) {
+    maple_device_t *device = first_maple_device(MAPLE_FUNC_KEYBOARD);
+    const int key = device != NULL ? kbd_queue_pop(device, true) : KBD_QUEUE_END;
+    return key == KBD_QUEUE_END ? -1 : key;
+}
+
+void keyboard_raw(int on) {
+    keyboard_is_raw = on;
+}
+
 static uint32_t keyboard_buttons(void) {
     static const struct { kbd_key_t key; uint32_t button; } map[] = {
         {KBD_KEY_ENTER, CONT_START}, {KBD_KEY_SPACE, CONT_A}, {KBD_KEY_Z, CONT_A},
@@ -62,7 +128,7 @@ static uint32_t keyboard_buttons(void) {
     };
     uint32_t buttons = 0;
     unsigned port, i;
-    for(port = 0; port < MAPLE_PORT_COUNT; ++port) {
+    for(port = 0; port < MAPLE_PORT_COUNT && !keyboard_is_raw; ++port) {
         maple_device_t *device = maple_enum_type((int)port, MAPLE_FUNC_KEYBOARD);
         kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
         if(state == NULL)
@@ -74,6 +140,18 @@ static uint32_t keyboard_buttons(void) {
     return buttons;
 }
 
+void keyboard_pages(int *page, int *end) {
+    *page = *end = 0;
+    for(unsigned port = 0; port < MAPLE_PORT_COUNT; ++port) {
+        maple_device_t *device = maple_enum_type((int)port, MAPLE_FUNC_KEYBOARD);
+        const kbd_state_t *state = device == NULL ? NULL : maple_dev_status(device);
+        if(state == NULL)
+            continue;
+        *page += !!state->key_states[KBD_KEY_PGDOWN].is_down - !!state->key_states[KBD_KEY_PGUP].is_down;
+        *end += !!state->key_states[KBD_KEY_END].is_down - !!state->key_states[KBD_KEY_HOME].is_down;
+    }
+}
+
 static uint32_t controller_buttons(void) {
     maple_device_t *controller = first_maple_device(MAPLE_FUNC_CONTROLLER);
     cont_state_t *state = controller == NULL ? NULL : maple_dev_status(controller);
@@ -82,6 +160,10 @@ static uint32_t controller_buttons(void) {
 
 uint32_t input_held(void) {
     return controller_buttons() | keyboard_buttons();
+}
+
+uint32_t input_controller_held(void) {
+    return controller_buttons();
 }
 
 int input_analog(int *jx, int *jy) {
@@ -157,7 +239,7 @@ typedef struct {
 } mouse_raw_cond_t;
 
 static int mouse_hooked;
-static int mouse_acc_dx, mouse_acc_dy;
+static int mouse_acc_dx, mouse_acc_dy, mouse_acc_dz;
 static uint32_t mouse_acc_buttons, mouse_acc_pressed, mouse_acc_released;
 
 static void mouse_acc_reply(maple_state_t *st, maple_frame_t *frm) {
@@ -179,6 +261,7 @@ static void mouse_acc_reply(maple_state_t *st, maple_frame_t *frm) {
     state->dz = raw->dz - MOUSE_RAW_CENTER;
     mouse_acc_dx += state->dx;
     mouse_acc_dy += state->dy;
+    mouse_acc_dz += (state->dz > 0) - (state->dz < 0);
     mouse_acc_pressed |= state->buttons & ~mouse_acc_buttons;
     mouse_acc_released |= mouse_acc_buttons & ~state->buttons;
     mouse_acc_buttons = state->buttons;
@@ -264,6 +347,28 @@ int mouse_read_edges(int *dx, int *dy, uint32_t *held, uint32_t *pressed,
     if(released != NULL)
         *released = up;
     return 1;
+}
+
+int mouse_wheel(void) {
+    irq_mask_t mask = irq_disable();
+    const int turns = mouse_acc_dz;
+    mouse_acc_dz = 0;
+    irq_restore(mask);
+    return turns;
+}
+
+void mouse_keys(ps2_keyboard_t *kb, const ps2_hotkeys_t *keys, uint32_t pressed, int scroll[2]) {
+    static uint64_t last;
+    const uint64_t now = timer_ms_gettime64();
+    const int turns = mouse_wheel();
+    ps2_keyboard_wheel(kb, keys, now - last > 500 ? 0 : turns, scroll);
+    last = now;
+    if(pressed & MOUSE_SIDEBUTTON)
+        ps2_keyboard_side(kb, 0);
+    /* The second side button of 245590: a mouse here tells of four buttons, and
+     * the middle one has nothing else to do. */
+    if(pressed & MOUSE_MIDDLEBUTTON)
+        ps2_keyboard_side(kb, 1);
 }
 
 int mouse_read(int *dx, int *dy, uint32_t *held, uint32_t *pressed) {
@@ -368,9 +473,10 @@ static int video_begin(void) {
     pvr_poly_cxt_t context;
     float u = (float)VIDEO_W / TEXTURE_W;
     float v = (float)VIDEO_H / TEXTURE_H;
+    const float lines = (float)dc_video_lines(dc_video_mode());
     unsigned i;
 
-    if(pvr_init_defaults() != 0) {
+    if(dc_video_pvr_init() != 0) {
         fprintf(stderr, "player: PVR init failed\n");
         return -1;
     }
@@ -395,8 +501,8 @@ static int video_begin(void) {
     }
     set_vertex(&quad[0], 0.0f, 0.0f, 0.0f, 0.0f, PVR_CMD_VERTEX);
     set_vertex(&quad[1], 640.0f, 0.0f, u, 0.0f, PVR_CMD_VERTEX);
-    set_vertex(&quad[2], 0.0f, 480.0f, 0.0f, v, PVR_CMD_VERTEX);
-    set_vertex(&quad[3], 640.0f, 480.0f, u, v, PVR_CMD_VERTEX_EOL);
+    set_vertex(&quad[2], 0.0f, lines, 0.0f, v, PVR_CMD_VERTEX);
+    set_vertex(&quad[3], 640.0f, lines, u, v, PVR_CMD_VERTEX_EOL);
     vblank_count = 0;
     vblank_handle = vblank_handler_add(vblank_hook, NULL);
     if(vblank_handle < 0)
@@ -412,8 +518,7 @@ static void video_end(void) {
     while(slot_count > 0)
         pvr_mem_free(textures[--slot_count]);
     pvr_shutdown();
-    vid_set_mode(DM_640x480, PM_RGB565);
-    vid_clear(0, 0, 0);
+    dc_video_start();
 }
 
 static void send_rows(uint32_t *target, const uint8_t *plane, unsigned stride, unsigned rows) {
@@ -474,6 +579,7 @@ static void show_black(void) {
     pvr_wait_ready();
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
+    dc_video_backdrop();
     pvr_list_finish();
     pvr_scene_finish();
 }
@@ -526,7 +632,7 @@ static void *audio_poll_worker(void *arg) {
     return NULL;
 }
 
-#define SKIP_BUTTONS (CONT_START | CONT_A | CONT_B | CONT_X)
+#define SKIP_BUTTONS (CONT_START | CONT_A | CONT_B)
 #define INPUT_POLL_MS 8
 /* A second tap this soon after a skip belongs to the same press. */
 #define SKIP_DEBOUNCE_US 150000u
@@ -552,11 +658,27 @@ static int skip_have_last;
 static kthread_t *input_handle;
 /* Used by the playback loop itself if the input thread cannot start. */
 static uint32_t inline_previous;
+static volatile int skip_all; /* START on the pad: straight to the title */
+
+/* The buttons that skip, with those of the keyboard above the ones of the pad
+ * (its Enter is not START here) and the left one of the mouse. */
+static uint32_t skip_held(void) {
+    maple_device_t *mouse = first_maple_device(MAPLE_FUNC_MOUSE);
+    const mouse_state_t *state = mouse == NULL ? NULL : maple_dev_status(mouse);
+    return (controller_buttons() & SKIP_BUTTONS) |
+           (keyboard_buttons() & SKIP_BUTTONS) << 16 |
+           (state != NULL && (state->buttons & MOUSE_LEFTBUTTON) ? 1u << 15 : 0u);
+}
 
 static void sample_input(uint32_t *previous) {
-    uint32_t held = input_held();
-    if((held & ~*previous) & SKIP_BUTTONS) {
+    uint32_t held = skip_held(), down = held & ~*previous;
+    movie_skip_t skip = movie_skip((down & CONT_START) != 0, (down & CONT_A) != 0,
+                                   (down & CONT_B) != 0, (down >> 16) != 0,
+                                   (down & 1u << 15) != 0);
+    if(skip != MOVIE_SKIP_NONE) {
         skip_stamp_us = (uint32_t)timer_us_gettime64();
+        if(skip == MOVIE_SKIP_ALL)
+            skip_all = 1;
         ++skip_seq;
     }
     *previous = held;
@@ -564,7 +686,7 @@ static void sample_input(uint32_t *previous) {
 
 static void *input_thread(void *arg) {
     /* A button still held from the boot must not skip the first movie. */
-    uint32_t previous = input_held();
+    uint32_t previous = skip_held();
     (void)arg;
     while(!input_quit) {
         sample_input(&previous);
@@ -573,8 +695,7 @@ static void *input_thread(void *arg) {
     return NULL;
 }
 
-/* Any confirm/cancel button skips only the current movie so the original
- * Microsoft -> Ensemble -> Age 2 order is preserved. */
+/* Ends the current movie; play_movies looks at skip_all for the rest. */
 static int skip_requested(uint32_t *latency_us) {
     uint32_t seq = skip_seq, stamp;
     if(seq == skip_handled_seq)
@@ -914,8 +1035,9 @@ int play_movies(const char *const *paths, unsigned count) {
     }
     skip_handled_seq = skip_seq;
     skip_have_last = 0;
+    skip_all = 0;
     input_quit = 0;
-    inline_previous = input_held();
+    inline_previous = skip_held();
     {
         kthread_attr_t attr;
         memset(&attr, 0, sizeof(attr));
@@ -926,7 +1048,7 @@ int play_movies(const char *const *paths, unsigned count) {
         if(input_handle == NULL)
             fprintf(stderr, "player: no input thread, polling from the playback loop\n");
     }
-    for(i = 0; i < count && result == 0; ++i) {
+    for(i = 0; i < count && result == 0 && !skip_all; ++i) {
         show_black();
         result = play_one(paths[i]);
     }
@@ -940,5 +1062,5 @@ int play_movies(const char *const *paths, unsigned count) {
     snd_stream_shutdown();
     aica_fw_shutdown();
     video_end();
-    return result;
+    return result == 0 && skip_all ? 1 : result;
 }

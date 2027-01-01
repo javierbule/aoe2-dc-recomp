@@ -18,7 +18,14 @@ enum {
     TRIG_TICK_INTERVAL_MS = 250
 };
 
+/* 303720: every trigger is looked at once a second, and counts whole seconds. */
+static int by_seconds(const ps2_live_world_t *w) {
+    return w->session->rules >= PS2_RULES_EVENTS;
+}
+
 static uint64_t trigger_elapsed_ms(const ps2_live_world_t *w, int32_t index) {
+    if(by_seconds(w))
+        return (uint64_t)w->trig_elapsed_s[index] * 1000u;
     uint32_t ms = w->trig_start_ms[index];
     if(w->trig_enabled[index] == PS2_TRIGGER_ACTIVE)
         ms = w->world_time_ms - ms;
@@ -102,8 +109,14 @@ static int unit_matches_filter(const ps2_object_t *o, int32_t master_id,
     return 1;
 }
 
-static int count_matching_list(const ps2_object_list_t *lst, int32_t master_id,
-                               int32_t unit_group, int32_t unit_type,
+/* 1EC7B0: the kind of unit is the one that its master says (+74). */
+static int of_type(const ps2_live_world_t *w, const ps2_object_t *o, int32_t unit_type) {
+    return w->session->rules >= PS2_RULES_EVENTS ? o->master->f74 == unit_type
+                                                 : unit_matches_filter(o, -1, -1, unit_type);
+}
+
+static int count_matching_list(const ps2_live_world_t *w, const ps2_object_list_t *lst,
+                               int32_t master_id, int32_t unit_group, int32_t unit_type,
                                int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     int count = 0;
     int16_t i;
@@ -115,7 +128,7 @@ static int count_matching_list(const ps2_object_list_t *lst, int32_t master_id,
            (master_id < 0 && unit_group >= 0 &&
             o->master->unit_class != unit_group) ||
            (master_id < 0 && unit_group < 0 && unit_type >= 0 &&
-            !unit_matches_filter(o, master_id, unit_group, unit_type)))
+            !of_type(w, o, unit_type)))
             continue;
         if(!in_count_area(o, x0, y0, x1, y1))
             continue;
@@ -131,9 +144,9 @@ static int count_matching_objects(ps2_live_world_t *w, int32_t player, int32_t m
     if(!valid_player(w, player))
         return 0;
     owner = &w->players[player];
-    return count_matching_list(&owner->objects, master_id, unit_group, unit_type,
+    return count_matching_list(w, &owner->objects, master_id, unit_group, unit_type,
                                x0, y0, x1, y1) +
-           count_matching_list(&owner->flag1_objects, master_id, unit_group, unit_type,
+           count_matching_list(w, &owner->flag1_objects, master_id, unit_group, unit_type,
                                x0, y0, x1, y1);
 }
 
@@ -146,6 +159,71 @@ static int object_is_selected(const ps2_live_world_t *w, const ps2_object_t *o) 
             return 1;
     }
     return 0;
+}
+
+/* 3037D0: what each condition and each effect cannot do without, a bit for each
+ * parameter. The rest may be missing. */
+static const uint32_t condition_needs[20] = {
+    [1] = 1u << 2 | 0xFu << 9, [2] = 3u << 2, [3] = 1u << 0 | 1u << 5, [4] = 1u << 0 | 1u << 5,
+    [5] = 1u << 0 | 1u << 5 | 0xFu << 9, [6] = 1u << 2, [7] = 1u << 2 | 1u << 5,
+    [8] = 3u << 0 | 1u << 5, [9] = 3u << 5, [10] = 1u << 7, [11] = 1u << 2, [12] = 1u << 15,
+    [13] = 1u << 5, [14] = 1u << 2, [15] = 1u << 2, [16] = 1u << 2, [17] = 3u << 5,
+    [18] = 1u << 0 | 1u << 2, [19] = 1u << 0};
+static const uint32_t effect_needs[24] = {
+    [1] = 1u << 3 | 3u << 7, [2] = 1u << 7 | 1u << 9, [3] = 1u << 7, [5] = 3u << 1 | 3u << 7,
+    [6] = 1u << 4, [7] = 1u << 4, [8] = 1u << 13, [9] = 1u << 13, [10] = 1u << 0 | 1u << 7,
+    [11] = 3u << 6 | 3u << 14, [13] = 1u << 7, [16] = 1u << 7 | 3u << 14, [17] = 3u << 14,
+    [18] = 1u << 8, [20] = 1u << 12};
+/* Those that take units, and those of them that can look for them in an area. */
+enum {
+    TAKES_UNITS = 1u << 6 | 1u << 7 | 1u << 12 | 1u << 14 | 1u << 15 | 1u << 17 | 1u << 18 |
+                  1u << 19 | 1u << 22,
+    TAKES_AREA = TAKES_UNITS & ~(1u << 6 | 1u << 7 | 1u << 19)
+};
+
+static int has_needed(uint32_t needs, const int32_t *p) {
+    for(int i = 0; needs != 0; ++i, needs >>= 1)
+        if((needs & 1u) != 0 && p[i] == -1)
+            return 0;
+    return 1;
+}
+
+/* 3014A0: a condition about something that is gone breaks its trigger for good,
+ * except the one that waits for that. */
+static int condition_broken(ps2_live_world_t *w, const ps2_scn_condition_t *c) {
+    const int32_t *p = c->param;
+    const int width = w->map_copy.width, height = w->map_copy.height;
+    uint32_t needs;
+    if(c->type <= 0 || c->type >= 20)
+        return 1;
+    needs = condition_needs[c->type];
+    if(!has_needed(needs, p) || ((needs & 1u << 5) != 0 && !valid_player(w, p[5])) ||
+       ((needs & 1u << 9) != 0 && (p[9] >= width || p[11] >= width ||
+                                   p[10] >= height || p[12] >= height)))
+        return 1;
+    return c->type != 6 &&
+           (((needs & 1u << 2) != 0 && ps2_live_world_find_scn_id(w, p[2]) == NULL) ||
+            ((needs & 1u << 3) != 0 && ps2_live_world_find_scn_id(w, p[3]) == NULL));
+}
+
+/* 302350: an effect whose place is gone does nothing, nor one whose last unit
+ * is: of those chosen one by one only the last is looked at. */
+static int effect_stopped(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
+    const int32_t *p = e->param;
+    uint32_t type;
+    if(e->type <= 0 || e->type >= 24)
+        return 1;
+    type = 1u << e->type;
+    if(!has_needed(effect_needs[e->type], p) ||
+       ((effect_needs[e->type] & 3u << 14) != 0 &&
+        (p[14] >= w->map_copy.width || p[15] >= w->map_copy.height)) ||
+       (e->type == 12 && p[5] != -1 && ps2_live_world_find_scn_id(w, p[5]) == NULL))
+        return 1;
+    if((type & TAKES_UNITS) == 0)
+        return 0;
+    if(p[4] > 0 && e->selected != NULL)
+        return ps2_live_world_find_scn_id(w, e->selected[p[4] - 1]) == NULL;
+    return (type & TAKES_AREA) == 0;
 }
 
 static int eval_condition(ps2_live_world_t *w, int trig_idx, const ps2_scn_condition_t *c) {
@@ -302,7 +380,7 @@ static int collect_effect_targets(ps2_live_world_t *w, const ps2_scn_effect_t *e
                 if((p[6] >= 0 && o->master->id != p[6]) ||
                    (p[6] < 0 && p[20] >= 0 && o->master->unit_class != p[20]) ||
                    (p[6] < 0 && p[20] < 0 && p[21] >= 0 &&
-                    !unit_matches_filter(o, p[6], p[20], p[21])))
+                    !of_type(w, o, p[21])))
                     continue;
                 if(!in_count_area(o, p[16], p[17], p[18], p[19]))
                     continue;
@@ -334,6 +412,63 @@ int ps2_triggers_objective_touched(const ps2_live_world_t *w) {
     return 0;
 }
 
+int ps2_triggers_objectives(const ps2_live_world_t *w, char *out, size_t size) {
+    const ps2_scn_triggers_t *trigs;
+    /* 3041B0 gives them from the lowest order up and 1D988E0 puts each one above the
+     * others (2166C0 with its last argument 1): the last is the first to read. */
+    int32_t order = INT32_MAX, next;
+    size_t used = 0;
+    int count = 0;
+    if(out == NULL || size == 0)
+        return 0;
+    out[0] = '\0';
+    if(w == NULL || w->session == NULL || w->session->world == NULL || w->trig_enabled == NULL)
+        return 0;
+    trigs = &w->session->world->triggers;
+    do {
+        next = -1;
+        for(int32_t i = trigs->count; i-- > 0;) {
+            const ps2_scn_trigger_t *t = &trigs->triggers[i];
+            const char *text;
+            if(t->f05 == 0 || (w->trig_enabled[i] != PS2_TRIGGER_ACTIVE &&
+                               w->trig_enabled[i] != PS2_TRIGGER_COMPLETED))
+                continue;
+            if(t->f08 < order && t->f08 > next)
+                next = t->f08;
+            if(t->f08 != order)
+                continue;
+            ++count;
+            if(w->trig_enabled[i] == PS2_TRIGGER_COMPLETED)
+                continue;
+            text = t->f10 > 0 ? ps2_ui_string((unsigned)t->f10) : "";
+            if(text[0] == '\0')
+                text = t->description;
+            sanitize_text(out + used, size - used, text);
+            used += strlen(out + used);
+            if(used + 3 <= size) {
+                memcpy(out + used, "\n\n", 3);
+                used += 2;
+            }
+        }
+        order = next;
+    } while(next != -1);
+    return count;
+}
+
+void ps2_triggers_message(const ps2_live_world_t *w, int which, char *out, size_t size) {
+    const ps2_scenario_t *s;
+    const char *text = "";
+    if(out == NULL || size == 0)
+        return;
+    out[0] = '\0';
+    if(w == NULL || w->session == NULL || w->session->world == NULL || which < 0 || which > 1)
+        return;
+    s = &w->session->world->scenario;
+    if(s->message_id[which] > 0)
+        text = ps2_ui_string((unsigned)s->message_id[which]);
+    sanitize_text(out, size, text[0] != '\0' ? text : s->message[which]);
+}
+
 /* 303240 and 302E00: an objective that changes is announced, once until the
  * player reads them. */
 static int objective_changes(ps2_live_world_t *w, int32_t tid) {
@@ -350,6 +485,8 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
     trig_targets_t tgt = {0};
     int i;
 
+    if(w->session->rules >= PS2_RULES_EVENTS && effect_stopped(w, e))
+        return 0;
     switch(e->type) {
     case 1: /* Change Diplomacy */
         if(valid_player(w, p[7]) && valid_player(w, p[8])) {
@@ -471,6 +608,8 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
             if(p[7] >= 1 && p[7] <= 8 &&
                ps2_func_204160(recipient, (int16_t)(0x9b + p[7]), amount, 1) < 0)
                 return -1;
+            if(ps2_live_world_tribute_notice(w, p[7], p[8], p[2], amount) < 0)
+                return -1;
         }
         break;
     case 8: /* Activate Trigger */
@@ -495,10 +634,24 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
         break;
     case 11: /* Create Object */
         if(valid_player(w, p[7]) && p[6] >= 0 && p[14] >= 0 && p[15] >= 0) {
+            float x = (float)p[14] + 0.5f, y = (float)p[15] + 0.5f;
+            if(w->session->rules >= PS2_RULES_TRIGGERS &&
+               (size_t)p[6] < w->players[p[7]].master_count) {
+                const ps2_object_master_t *m = w->players[p[7]].master[p[6]];
+                /* What takes two or four tiles has its middle on a corner. */
+                if(m != NULL && (m->size_x == 1.0f || m->size_x == 2.0f))
+                    x = (float)p[14];
+                if(m != NULL && (m->size_y == 1.0f || m->size_y == 2.0f))
+                    y = (float)p[15];
+                const int fits = p[6] > INT16_MAX ? 1 :
+                    ps2_live_world_create_fits(w, p[7], (int16_t)p[6], x, y);
+                if(fits < 0)
+                    return -1;
+                if(fits == 0)
+                    break;
+            }
             if(p[6] > INT16_MAX ||
-               ps2_live_world_spawn_unit(w, p[7], (int16_t)p[6],
-                                         (float)p[14] + 0.5f, (float)p[15] + 0.5f,
-                                         0.0f, 2) == NULL) {
+               ps2_live_world_spawn_unit(w, p[7], (int16_t)p[6], x, y, 0.0f, 2) == NULL) {
                 fprintf(stderr, "ps2 triggers: could not create scenario object %" PRId32
                                 " for player %" PRId32 "\n",
                         p[6], p[7]);
@@ -538,6 +691,10 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
                 if(u->fCC != NULL && u->master != NULL && u->master->speed > 0.0f) {
                     float gx = (float)p[14] + 0.5f + (float)((i % 3) - 1) * 0.6f;
                     float gy = (float)p[15] + 0.5f + (float)((i / 3) - 1) * 0.6f;
+                    if(w->session->rules >= PS2_RULES_TRIGGERS) { /* all to the same place */
+                        gx = (float)p[14];
+                        gy = (float)p[15];
+                    }
                     (void)ps2_func_13A280(u, NULL, -1, gx, gy, u->z, &w->action_queue_view);
                 }
             }
@@ -559,9 +716,9 @@ static int exec_effect(ps2_live_world_t *w, const ps2_scn_effect_t *e) {
         break;
     case 16: /* Change View */
         if(p[7] == w->active_player && p[14] >= 0 && p[15] >= 0) {
-            w->pending_cam_x = (float)p[14] + 0.5f;
-            w->pending_cam_y = (float)p[15] + 0.5f;
-            w->has_pending_cam = 1u;
+            w->pending_cam_x = (float)p[14];
+            w->pending_cam_y = (float)p[15];
+            w->has_pending_cam = PS2_LIVE_CAM_GLIDES;
         }
         break;
     case 18: /* Change Ownership */
@@ -625,7 +782,7 @@ int ps2_triggers_init(ps2_live_world_t *w) {
     }
     if(load_trigger_runtime(w, &w->session->world->triggers) < 0)
         return -1;
-    w->trigger_accum_ms = TRIG_TICK_INTERVAL_MS;
+    w->trigger_accum_ms = by_seconds(w) ? 0u : TRIG_TICK_INTERVAL_MS;
     return 0;
 }
 
@@ -786,40 +943,47 @@ void ps2_triggers_release(ps2_live_world_t *w) {
     w->trig_elapsed_s = NULL;
 }
 
-int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
-    const ps2_scn_triggers_t *trigs;
-    int32_t oi;
-    int fired = 0;
-
-    if(w == NULL || w->session == NULL || w->session->world == NULL)
-        return -1;
+void ps2_live_world_age_texts(ps2_live_world_t *w, uint32_t real_ms) {
     if(w->instruction_timer_ms > 0u) {
-        if(dt_ms >= w->instruction_timer_ms) {
+        if(real_ms >= w->instruction_timer_ms) {
             w->instruction_timer_ms = 0u;
             w->chat_text[0] = '\0';
         } else {
-            w->instruction_timer_ms -= dt_ms;
+            w->instruction_timer_ms -= real_ms;
         }
     }
     for(int i = 0; i < 3; ++i)
         if(w->instruction_left_ms[i] > 0) {
-            w->instruction_left_ms[i] -= (int32_t)dt_ms;
-            if(w->instruction_left_ms[i] <= 0)
-                w->instruction_left_ms[i] = -1;
+            w->instruction_left_ms[i] = (uint32_t)w->instruction_left_ms[i] > real_ms
+                ? w->instruction_left_ms[i] - (int32_t)real_ms : -1;
         }
     for(int i = 0; i < PS2_LIVE_CHAT_LINES; ++i)
-        w->chat_left_ms[i] -= w->chat_left_ms[i] < dt_ms ? w->chat_left_ms[i] : dt_ms;
+        w->chat_left_ms[i] -= w->chat_left_ms[i] < real_ms ? w->chat_left_ms[i] : real_ms;
+}
+
+int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
+    const ps2_scn_triggers_t *trigs;
+    int32_t oi;
+    int fired = 0, seconds = 0, exact;
+
+    if(w == NULL || w->session == NULL || w->session->world == NULL)
+        return -1;
     trigs = &w->session->world->triggers;
     if(trigs->count <= 0 || trigs->triggers == NULL || w->trig_enabled == NULL)
         return 0;
 
+    exact = by_seconds(w);
     w->trigger_accum_ms += dt_ms;
-    if(w->trigger_accum_ms < TRIG_TICK_INTERVAL_MS)
+    if(exact ? w->trigger_accum_ms <= 1000u : w->trigger_accum_ms < TRIG_TICK_INTERVAL_MS)
         return 0;
-    w->trigger_accum_ms = 0u;
+    if(exact)
+        seconds = (int)(w->trigger_accum_ms / 1000u);
+    w->trigger_accum_ms = exact ? w->trigger_accum_ms % 1000u : 0u;
 
     for(oi = 0; oi < trigs->count; ++oi) {
-        int32_t tid = (trigs->order != NULL) ? trigs->order[oi] : oi;
+        /* 302E00 follows the order in which they were made; the other lists, those
+         * of the editor, are only for showing them. */
+        int32_t tid = (trigs->order != NULL && !exact) ? trigs->order[oi] : oi;
         const ps2_scn_trigger_t *t;
         int all_ok = 1;
         int32_t ci, ei;
@@ -827,10 +991,18 @@ int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
         if(tid < 0 || tid >= trigs->count || w->trig_enabled[tid] != PS2_TRIGGER_ACTIVE)
             continue;
         t = &trigs->triggers[tid];
+        w->trig_elapsed_s[tid] += seconds;
         for(ci = 0; ci < t->condition_count; ++ci) {
-            int32_t cid = (t->condition_order != NULL) ? t->condition_order[ci] : ci;
+            int32_t cid = (t->condition_order != NULL && !exact) ? t->condition_order[ci] : ci;
             if(cid < 0 || cid >= t->condition_count)
                 continue;
+            if(exact && condition_broken(w, &t->conditions[cid])) {
+                if(objective_changes(w, tid) < 0)
+                    return -1;
+                w->trig_enabled[tid] = PS2_TRIGGER_ERROR;
+                all_ok = 0;
+                break;
+            }
             int result = eval_condition(w, tid, &t->conditions[cid]);
             if(result < 0)
                 return -1;
@@ -843,7 +1015,7 @@ int ps2_triggers_tick(ps2_live_world_t *w, uint32_t dt_ms) {
             continue;
 
         for(ei = 0; ei < t->effect_count; ++ei) {
-            int32_t eid = (t->effect_order != NULL) ? t->effect_order[ei] : ei;
+            int32_t eid = (t->effect_order != NULL && !exact) ? t->effect_order[ei] : ei;
             if(eid < 0 || eid >= t->effect_count)
                 continue;
             if(exec_effect(w, &t->effects[eid]) < 0)

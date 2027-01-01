@@ -3,6 +3,244 @@
 Main changes per release. The [development guide](docs/DEVELOPMENT.md)
 documents each ported routine, its original address and its current limits.
 
+## 1.0
+
+The first version with everything of the original in it. Checked with the tests of the project on a Mac and in Flycast: every
+mission and several random maps were started there, and one whole game was played with the pad
+and the pointer by a test program, from the Dark Age to the victory, with resources to spare.
+**It has not been tried on a real Dreamcast.**
+
+- **A notice at each start**, before the movies, in the five languages: who made the port, its
+  version, that the CDI is not to be shared, and that each person needs the original PlayStation 2
+  disc to make their own with the Builder. It goes away by itself after twelve seconds, or with any
+  button after the first one.
+- **The menus went through by hand, in the five languages and every screen mode**: more room
+  between the rows of Options, titles inside their plates, buttons without lines across them, and
+  words no longer joined in the smallest letters. More than a hundred misprints of the original
+  texts are corrected, and "Off" no longer reads "low" in French and "quiet" in German.
+- **Fixed: the names and the figures of the score were blots**, letters and outline in the same dark
+  colour. Now the names are white and the figures in the ink of each player, as in the original.
+- **Fixed: letters broke up in the Normal screen mode with 16:9**, in the menus and in the game.
+- **Fixed: a finished farm could not be chosen, nor a villager sent back to it.** The pointer
+  did not see it. Now all of its ground answers. All versions had it.
+- **Fixed: gold, stone, berries and trees being cut could not be chosen**, only given as the
+  target of an order.
+- **Fixed: a spent farm did not take the order to lay it again**, and what was left of it went
+  on under the new one.
+- **Fixed: villagers got stuck against a sheep**, mostly by the town center with a full load, and
+  never delivered it. This one comes from the original, which loses some of the ways out around
+  what a unit touches, and it is corrected here. Saved games keep the old way.
+- **Fixed: units stopped in front of a long wood or shore** instead of going round it. They
+  looked for the way less than a third as far as in the original.
+- **Fixed: a long game could end by itself**, for two reasons. With the memory split by an hour of
+  play a large drawing found no room in one piece, though there were megabytes free: now
+  drawings are kept in small parts and in memory of their own, apart from that of the game, and
+  give it back when the game needs it. If even so something does not fit, that part is left out
+  (a picture, a message, a new way to go) instead of ending the game. And a sound that did not
+  fit in the sound memory stopped the game: now older sounds make room, and at worst one is not
+  heard.
+- **Fixed: after a very long game there could be no room to save it**, for the same reason, nor
+  to load another one from the menu of a game on a large map.
+- **Fixed: Objectives or Options could end a long game** on a large map: their background did not
+  find room in one piece. Now it goes to the video memory.
+- **Fixed: the objectives were listed backwards**, the sentence that introduces them at the end.
+- **The button of the next age says what is missing**: how many buildings and which ones, in the
+  five languages, and pressing it says so too. Before, it was dark and gave only its price. As
+  in the original, it is not there while the town center trains somebody.
+- **The command panel is that of the original**: 15 places, each button always in its own,
+  and the buildings in two pages, economic and military, instead of one long list.
+- **The pad works as on the PlayStation 2** as far as its buttons reach: L opens the wide
+  panel, R changes what the cross is for, X held moves the view, Y held is Shift and the long
+  help. The Instructions pages show it, and three of them can be tried.
+- **Each campaign mission asks for its difficulty**, as in the original. The first time it
+  offers Easy; before, all were played at Moderate. Saved games keep theirs.
+- **Units go through several points**: Shift, or Y, with the right button for each one, and
+  the last order without it. Two consoles need the same version to play together.
+- New options during a game: garrison with the right button alone, and the triggers as mouse
+  buttons. The game asks whether to save the options that changed.
+- Set-up of a random game: it asks before leaving, or before losing what was changed, plays
+  the music of the chosen civilization at the start, and random civilizations never repeat.
+- **The set-up of a random game is that of the original**: the players with their civilization,
+  colour and team on one side and the settings with their icons on the other, also for two
+  consoles. Team Together, All Techs and Lock Teams can be chosen again.
+- Regicide is always won by conquest and offers neither victory nor resources; a death match
+  has no resources and its scores start at 8000. Saved games keep theirs.
+- The objectives of a random game say how it is played.
+- The technology tree lights the way to what is pointed at and opens its help only when asked;
+  the menu of the player has the help of its buttons.
+- The keyboard of the screen has the buttons of the original: X is a space, L capitals,
+  R accents and Y closes it.
+- Units answer when they are told to stop or to change their stance, and the frame of the
+  view on the minimap keeps its shape at the edges of the map.
+- A press near a unit is enough, as in the original: units come before buildings, and pressing
+  again in the same place chooses the one behind. Orders go to what the chosen units can use.
+- The selection box takes a unit with any part of it inside. With none of yours it chooses what
+  is near its middle, a building too. Shift or Ctrl add to the selection, and a click on
+  somebody selected takes them out.
+- On random maps with hills, trees, mines and buildings are drawn on the ground they stand on, and
+  not below it, where a press did not find them. Saved games are put right when they are loaded.
+- The wheel, the side button and the middle one (as the second side button) of the mouse can be
+  chosen as hotkeys, also to move the view.
+- The computers do not stop in front of a wall: a group that cannot reach its target takes
+  another at once, or breaks the first wall on its way. They go through all the targets they
+  know, not only four. Saved games keep how it was.
+- **The players take their turns one after another**, each with its groups and its units, as in
+  the original. Before, the units of all of them moved together. Saved games keep how it was.
+- A building under attack blinks on the map of its owner, and the computers know of it. Before,
+  only those that shoot did. In games started with this version.
+- The help window of the technology tree has the size of the original.
+- **Nothing of the public decompilation is used any more**: the program is built only from the
+  sources of this project, KallistiOS and pl_mpeg, and takes some 125 KB less memory.
+- The computers have the names of the leaders of their civilization, and the player that of
+  their profile.
+- The game says when the speed changes between two consoles and when the other disconnects.
+- The panel of a trebuchet shows how much of its folding or unfolding is done.
+- The Options of the main menu have the rows that were missing: Adjust Screen, the speed of
+  the game, the garrison with the right button alone, and the triggers as mouse buttons.
+- **The wide panel can be pressed**: a unit waiting in the queue leaves it, the research
+  stops and the foundation is given up. Each cell has its own help.
+- What another player has is no longer chosen once it goes out of sight.
+- **Two consoles can play together** a random map, as in the original, with or without
+  computers: Multiplayer in the main menu. They are joined by a broadband or LAN adapter in
+  the same home network, by a serial cable, or by the modem: one calls the telephone number
+  of the other, with nothing else in between. There is a chat, and a game can be saved and
+  gone on with. Both need the same disc. Nothing goes out to the Internet. Whole games were
+  tried only with the adapter of two copies of Flycast on one Mac, with an earlier build of
+  this version; the cable and the modem, only with simulated lines. **Nothing was tried on
+  real consoles**.
+- Two people who choose the same colour in a game of two lead **one people together**
+  against the computers, as in the original. It needs a computer at least.
+- **The settings of the game of two are saved** with the player, apart from those of one,
+  with the Save settings button; Reset puts the first ones back.
+  A version from before cannot read a card with them.
+- **The computers hear the numbers that are written** in the messages window (Enter, with a
+  keyboard), also in a game of one: an ally may give food, wood, gold or stone when asked
+  with 3, 4, 5 or 6, from the moderate level up. Only in games started with this version.
+- **The game goes at the speed of the PlayStation 2**: twice as fast as in the versions
+  before. Slow and fast change in the same proportion, saved games go on at the new speed,
+  and the options still have the three. The missions of William Wallace always use normal,
+  as in the original.
+- **Resolution** in the options, and in Adjust Screen during a match: 640x480 as always, the
+  full screen and, except with a VGA cable, sharp (without the flicker filter) or PAL,
+  640x512 at 50 Hz as in the PlayStation 2. Each says its lines and frequency. It goes back by itself after ten seconds if it is
+  not accepted. **If there is no picture, hold X and Y while the game starts.** They show the
+  same part of the map and the same detail. Not tried on a real television.
+- Messages and instructions stay on the screen for the time of the original at any speed.
+- **The keyboard works**, with the 113 hotkeys of the original, and the Hotkeys screen
+  changes them. They are saved with the player. It has not been tried on a real keyboard.
+- **Walls are drawn in a line and gates turn.** Hold the button from one end to the other;
+  each piece takes the shape its neighbours ask for, a gate replaces the wall under it, and
+  a building is seen before it is placed.
+- **Who is behind a building or a tree shows its outline** in the colour of its player. Its
+  pixels were drawn as dark dots around every unit.
+- **A building to place is red, pulsing, where it does not fit**, and only a farm has a
+  square. A gate is seen with its posts, and a selected unit with the number of its group.
+- Units in the fog, shadows on the ground and the colours of all sprites are those of the
+  original.
+- **The events of the missions follow the clock of the original**: they are looked at once a
+  second, and one that waits for somebody who is gone no longer happens. Nobody takes
+  refuge in buildings in the first three missions of William Wallace.
+- The limits of town centres, gates and buildings are also for the computers.
+- **Pointing takes what is meant**, not only what is under the exact pixel, and the small map
+  marks units and buildings as in the original; who is attacked blinks.
+- **Villagers go on by themselves** with the next building or the next bush, tree or mine.
+- **Repair has its button**, and the game says what is missing to build or to research and
+  when the limit of a building is reached.
+- **The map sizes of the original**: 120, 144 and 168 tiles. They were 96, 120 and 144 with
+  the same names. Saved games keep their map.
+- **Set-up of a random game**: save and restore the settings, a random choice of map, map
+  names in the language of the game and the first values of the original.
+- The game announces who is defeated or surrenders and who sends a tribute. The view glides
+  in the missions, and their triggers create and send units to the exact place.
+- **Soldiers help each other**: the idle ones nearby, and those of allies, go for whoever
+  hits a unit or a building. Who left a patrol to fight goes back to it even after another
+  order, as in the original. They choose their targets as in the original, do not chase what
+  they cannot reach, take the next one at once and leave wild animals alone. Saved games go
+  on with the old behaviour.
+- **Units turn to what they attack**, villagers take what they carry only to a place they can
+  walk to, farms leave bare ground behind and the time line at the end shows the battles.
+  Only in games begun with this version.
+- **Blows from high ground do more damage** and from low ground less; meat spoils, and
+  towers keep relics.
+- The volume of music and effects, and the side a sound comes from, are those of the original.
+- **The music of a match has its echo**, made by the sound chip as in the PlayStation 2. It
+  has not been heard on a real console.
+- A patrol can go through several points: Shift, or Y, with each click. With the pointer on
+  the panel, the cross goes from button to button.
+- The computers plan what they build and try again somewhere else, and warn each other.
+- **Wolves attack whoever comes near and deer run away**, as in the original.
+- **The computers look after their villagers better**: these take refuge in a building when
+  they are attacked, share out the work by the numbers of the scripts, move to the new mill
+  or camp and hunt boars together. Idle carts and boats keep away from enemies. Each computer
+  follows the part of the scripts written for its civilization. Games saved before go on
+  as they were.
+- **A computer no longer knows of buildings that it has not seen**: one that goes up on
+  ground that it explored long ago is unknown to it until somebody passes by.
+- **The attacks of a computer go around the towers and castles that have killed its people**,
+  when there is another way, and its transports land away from the defences that it knows.
+- **The units of a player who loses stay on the map**, standing still, as in the original.
+- **Fixed: some orders ended the game with an error**, such as a saved guard or follow order,
+  or a building told to attack something that was gone.
+- **Fixed: a unit told to go less than one tile away did not move.**
+- **Random maps have cliffs**, where the original puts them. Games saved before keep their map.
+- **The cliffs and trees of the missions show the pictures their author chose.** Many
+  cliffs had pieces that did not meet. All versions had it. A mission saved before keeps
+  the pictures it had until it is started again.
+- **The slopes have light and shade**, as in the original: hills can be told apart from
+  level ground.
+- **The minimap has the colours of the original** for each terrain and for the slopes,
+  and what you have explored stays bright under the fog.
+- **The game runs faster**, more so in the missions with many units: the bars around the
+  view and the ground of the minimap are no longer worked out in every frame, and texts,
+  units, buildings and the ground are painted with less work. Routes, and what is in the
+  way of a unit, are found with less work too. In Flycast, a match of two consoles and two
+  computers on a large map goes from 16-19 to 22-26 frames per second.
+- **Crowded towns no longer crawl.** With more than 48 different graphics in view the game
+  read them from the disc again in every frame: in Flycast, the fifth and sixth missions
+  of Saladin started at about 6 frames per second in 0.1.3, and now at 17 or 18.
+- **Soldiers change to a better target during a fight**, and units with a minimum range
+  keep it.
+- **One unit can be taken out of a building or a ship**, and yours out of an ally's building.
+- **A click on a spent farm or fish trap lays it again.** Fishing ships build fish traps.
+- **The target of an order blinks** for a second and a half, and so does a unit or a
+  sheep that becomes yours. Moving the gather point of a building with the order button
+  marks the place and makes its sound.
+- **Castles, towers and town centers attack what you point at**, and the game says when a
+  target is too close for a unit or too far away for a building.
+- **The population lights up** while training waits for houses or for the limit. What you
+  convert over the limit is lost, and now a message says so.
+- New buttons: send the villagers back to work, and research Treason when kings are in play.
+- **Nobody builds on slopes that are too steep, or where nothing has been explored**, as in
+  the original. Games saved before keep their rule.
+- **The computers look after their town.** They repair their castles, let their villagers
+  out when the danger is over, attack what others build there, choose where to build as
+  in the original, give up a building site when attacked, and send monks for relics.
+- **Computers have a character** in random games from the moderate level on, as in the
+  original: three in ten are bullies, builders or tribute payers.
+- The music of a victory or a defeat no longer starts again before the screen closes.
+- **The VMU is looked at when the console starts**, as in the original: the game says if
+  there is none, if it is full or if it does not answer, and lets you go on or change it.
+- **START skips all the intros** and goes to the title; A or B skip one.
+- The pointer moves with the three speeds of the original. On a controller without a stick
+  the cross moves it, and Y with the cross moves the view. Not tried on a real controller.
+- The voices of the music and of the effects, the pause between two songs and the volume of
+  the menu music are those of the original, and so are its vibrato, tremolo and slides.
+- **Cliffs keep away from the towns** in new random maps, as in the original. Saved games
+  keep their map.
+- The statistics show the number of each team, and the help of each page with Y held.
+- More warnings and sounds of the original.
+- **Credits of the port** in the main menu: its version, what changed in each one, and
+  why the disc is not to be shared.
+- **Accents**: "ò" and "ó" had each other's accent in the large letters of the disc, and "Ü" a
+  tilde in the small ones. They are now right in every text.
+- In a random game, a computer that the script orders to delete a building or a unit only does
+  so when it has a finished one, as in the original. Saved games keep their rule.
+- In long games with large armies the console no longer writes thousands of lines to the serial
+  port when no more paths fit.
+- **The Builder no longer carries FFmpeg**, so its downloads are smaller. For the intro movies
+  it uses the one installed on the computer or the one you choose; if there is none, it says how
+  to get it from its official page. Without it, the disc can be built without the movies.
+
 ## 0.1.3 (beta)
 
 Experimental pre-release of 2026-12-30. Only fixes on top of 0.1.2. Checked with the

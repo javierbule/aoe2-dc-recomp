@@ -66,6 +66,7 @@ int ps2_func_1BB260(ps2_group_t *self, const ps2_group_view_t *view, float x, fl
 int ps2_func_1BB540(ps2_group_t *self, const ps2_group_view_t *view, float x, float y,
                     float range, ps2_object_t *target, int patrol);
 int ps2_func_1BB940(ps2_group_t *self, const ps2_group_view_t *view, float x, float y);
+int ps2_group_add_waypoint(ps2_group_t *self, const float point[3]);
 int ps2_func_1BBA70(ps2_group_t *self, const ps2_group_view_t *view);
 int ps2_func_1BBAD0(ps2_group_t *self, const ps2_group_view_t *view, float x, float y,
                     ps2_object_t *target);

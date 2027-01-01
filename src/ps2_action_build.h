@@ -24,6 +24,9 @@ typedef struct ps2_action_build_view {
      * original v0, of which only nonzero matters. */
     int (*owner_vt2E4)(ps2_object_t *self, ps2_object_t *target, float a, float b,
                        int32_t *result);
+    /* The part of 26EAB0 for flag 0x800 (26E9C0, 271220), target and annexes:
+     * the first blow puts the foundation on the map. NULL when none has it. */
+    int (*start)(ps2_object_t *target);
 } ps2_action_build_view_t;
 
 /* Complete original kind0x65 virtuals of the unified action class.

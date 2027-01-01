@@ -35,6 +35,9 @@ int ps2_ai_units_zone_at(struct ps2_live_world *w, const struct ps2_object *o, i
 int ps2_ai_units_beside(struct ps2_live_world *w, const struct ps2_object *unit,
                         const struct ps2_object *o, int zone);
 int ps2_ai_units_in_group(const ps2_ai_units_t *u, int32_t id); /* 2BE490 */
+int ps2_ai_units_explored(const struct ps2_live_world *w, int player); /* 137A20, percent */
+int ps2_ai_units_send(struct ps2_live_world *w, ps2_ai_group_t *g,
+                      struct ps2_object *target); /* 2AC370: the group attacks it */
 
 #ifdef __cplusplus
 }

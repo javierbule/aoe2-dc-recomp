@@ -35,6 +35,7 @@ struct ps2_action_attack_view {
     /* Original kind9 helper3499D0(action, &word); the word starts at -1. */
     int (*func_3499D0)(ps2_action_state_t *, int32_t *word,
                        const ps2_action_attack_view_t *, int32_t *result);
+    int32_t start_by_result; /* 348398 as in the original; 0 for the older rules */
 };
 
 /* Complete kind9 (attack) pooled-action bodies. 348930 is vt+30 (update):

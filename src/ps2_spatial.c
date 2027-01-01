@@ -163,6 +163,7 @@ int ps2_func_1D00C0(ps2_terrain_map_view_t *self, int32_t x, int32_t y) {
 }
 
 uint32_t ps2_navigation_source_version = 1;
+uint32_t ps2_navigation_part_version[PS2_NAVIGATION_PARTS][PS2_NAVIGATION_PARTS];
 
 static int obstruction_rectangle(const ps2_obstruction_grid_t *self,
                                   int32_t x0, int32_t y0, int32_t x1, int32_t y1,
@@ -184,7 +185,7 @@ static int obstruction_rectangle(const ps2_obstruction_grid_t *self,
                 uint32_t *tile = &self->tiles[(size_t)y * (size_t)self->width + (size_t)x];
                 const uint32_t word = (*tile & UINT32_C(0xFF)) | bits;
                 if(((*tile ^ word) & UINT32_C(0x4000)) != 0)
-                    ++ps2_navigation_source_version;
+                    ++ps2_navigation_part_version[y >> 4][x >> 4];
                 *tile = word;
             }
         }
@@ -515,6 +516,15 @@ int ps2_func_1F1190(ps2_obstruction_view_t *self, ps2_obstruction_record_t *reco
     return obstruction_segment_rectangle(self, record, 4, 0, 1);
 }
 
+/* DC: behind the records of a cell, the tiles that each one is on: x0, y0, x1
+ * and y1 in the bytes from the lowest. Most are left out of a query without
+ * going to their record. OBSTRUCTION_ANYWHERE leaves nothing out. */
+#define OBSTRUCTION_ANYWHERE UINT32_C(0xFFFF0000)
+
+static uint32_t *obstruction_tiles(const ps2_obstruction_cell_t *cell) {
+    return (uint32_t *)(void *)(cell->records + cell->capacity);
+}
+
 static int obstruction_query_cell(ps2_obstruction_view_t *self, int32_t index,
                                     int32_t *count, ps2_obstruction_record_t **records,
                                     int32_t capacity, size_t slots,
@@ -531,6 +541,17 @@ static int obstruction_query_cell(ps2_obstruction_view_t *self, int32_t index,
     if(self->cells == NULL || index < 0 || index >= self->cell_count)
         return spatial_error("original query cell outside native backing");
     cell = &self->cells[index];
+    /* Further than a sixteenth of a tile: what the exact comparison below
+     * would leave out too, whichever way it rounds. */
+    const float reach = radius + 0.0625f;
+    const int sorted = bounds[0] <= bounds[2] && bounds[1] <= bounds[3];
+    const int32_t near_x = sorted ? ps2_func_123350(bounds[0] - reach) : 0;
+    const int32_t near_y = sorted ? ps2_func_123350(bounds[1] - reach) : 0;
+    const int32_t far_x = sorted ? ps2_func_123350(bounds[2] + reach) : 255;
+    const int32_t far_y = sorted ? ps2_func_123350(bounds[3] + reach) : 255;
+    /* Only the lists made by obstruction_cell_append have them. */
+    const uint32_t *tiles = self->storage != NULL && cell->records == self->storage[index] &&
+        cell->records != NULL ? obstruction_tiles(cell) : NULL;
     for(int32_t i = 0; i < cell->count; ++i) {
         ps2_obstruction_record_t *record;
         unsigned direction;
@@ -538,6 +559,10 @@ static int obstruction_query_cell(ps2_obstruction_view_t *self, int32_t index,
         int32_t j;
         if(cell->records == NULL || i >= cell->capacity)
             return spatial_error("original cell query outside record backing");
+        const uint32_t on = tiles != NULL ? tiles[i] : OBSTRUCTION_ANYWHERE;
+        if((int32_t)(on & 255u) > far_x || (int32_t)(on >> 8 & 255u) > far_y ||
+           (int32_t)(on >> 16 & 255u) < near_x || (int32_t)(on >> 24) < near_y)
+            continue;
         record = cell->records[i];
         if(record == NULL)
             return spatial_error("missing original dense obstruction record");
@@ -1012,6 +1037,7 @@ static int obstruction_detach(ps2_obstruction_view_t *self,
         if(!obstruction_record_belongs(self->pool, last))
             return spatial_error("invalid original obstruction swapped record");
         cell->records[slot] = last;
+        obstruction_tiles(cell)[slot] = obstruction_tiles(cell)[cell->count - 1];
         last->slot = slot;
     }
     --cell->count;
@@ -1029,17 +1055,21 @@ static int obstruction_cell_append(ps2_obstruction_view_t *self,
     if(cell->count >= cell->capacity) {
         int32_t capacity = cell->capacity > 0 ? cell->capacity * 2 : PS2_OBSTRUCTION_CELL_CHUNK;
         ps2_obstruction_record_t **records =
-            ps2_memory_calloc((size_t)capacity, sizeof(*records));
+            ps2_memory_calloc((size_t)capacity, sizeof(*records) + sizeof(uint32_t));
         if(records == NULL)
             return spatial_error("obstruction cell list allocation failed");
-        if(cell->count > 0)
+        if(cell->count > 0) {
             memcpy(records, cell->records, (size_t)cell->count * sizeof(*records));
+            memcpy(records + capacity, obstruction_tiles(cell),
+                   (size_t)cell->count * sizeof(uint32_t));
+        }
         free(self->storage[index]);
         self->storage[index] = cell->records = records;
         cell->capacity = capacity;
     }
     *slot = cell->count++;
     cell->records[*slot] = record;
+    obstruction_tiles(cell)[*slot] = OBSTRUCTION_ANYWHERE;
     return 1;
 }
 
@@ -1254,6 +1284,11 @@ int ps2_func_1EDA80(ps2_obstruction_view_t *self, ps2_object_t *object) {
     record->kind = (uint8_t)kind;
     record->cell = index;
     record->slot = slot;
+    obstruction_tiles(&self->cells[index])[slot] =
+        ((kind == 2 || kind == 3) && record->directions[0] == 0) ||
+        (kind == 5 && record->directions[0] == 4)
+            ? (uint32_t)x0 | (uint32_t)y0 << 8 | (uint32_t)x1 << 16 | (uint32_t)y1 << 24
+            : OBSTRUCTION_ANYWHERE;
     if(kind == 2 || kind == 3) {
         record->shape = kind == 2 ? 3 : 2;
         record->geometry[0] = left;

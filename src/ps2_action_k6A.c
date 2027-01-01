@@ -773,18 +773,18 @@ int ps2_func_351530(ps2_action_state_t *self, const ps2_action_k6B_view_t *view)
         ps2_object_player_t *gaia;
         if(owner == NULL || view->owner_vtB8 == NULL)
             return k6_error("missing owner vt+B8");
-        if(view->owner_vtB8(owner) < 0)
-            return -1;
-        owner = self->owner;
-        if(owner == NULL || owner->owner == NULL || owner->owner->registry == NULL)
+        if(owner->owner == NULL || owner->owner->registry == NULL)
             return k6_error("missing owner world for vt+58");
         if(k6B_player(owner->owner->registry, 0, &gaia) < 0)
             return -1;
         if(view->owner_vt58 == NULL)
             return k6_error("missing owner vt+58");
-        if(view->owner_vt58(owner, gaia) < 0)
+        /* The original sets the state last, but vt+B8 empties the list of the
+         * owner and with it this action. Nothing in between looks at it. */
+        if(k6_state(self, 6, view->queue) < 0 || view->owner_vtB8(owner) < 0 ||
+           view->owner_vt58(owner, gaia) < 0)
             return -1;
-        return k6_state(self, 6, view->queue) < 0 ? -1 : 0;
+        return 0;
     }
     case 0x06: {
         ps2_object_player_t *player;

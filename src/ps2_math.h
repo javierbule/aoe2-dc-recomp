@@ -10,7 +10,12 @@ extern "C" {
 /* Original SDK float-to-word conversions through decoder 122A50.
  * Truncate finite values, saturate overflow/infinity, and return zero for
  * NaN; unsigned also maps negative inputs to zero. Not EE cvt.w.s. */
-int32_t ps2_func_123350(float value);
+int32_t ps2_func_123350_rest(float value);
+/* Nearly every value: a cut toward zero, one instruction on the SH-4. */
+static inline int32_t ps2_func_123350(float value) {
+    return value > -2147483648.0f && value < 2147483648.0f ? (int32_t)value
+                                                           : ps2_func_123350_rest(value);
+}
 uint32_t ps2_func_1233E0(float value);
 
 /* Original4096-phase lookups, borrowing the2048 floats at4D3320.

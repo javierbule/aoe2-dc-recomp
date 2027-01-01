@@ -7,6 +7,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __clang__
@@ -98,6 +99,16 @@ int ps2_math_tables_load(ps2_math_tables_t *out, const char *elf_path) {
     }
     for(i = 0; i < PS2_HALF_SINE_LEN; ++i)
         out->half_sine[i] = bits_to_float(read_u32_le(raw + (size_t)i * 4u));
+
+    for(i = 0; i < PS2_CLIFF_ARC_COUNT; ++i) { /* two arcs, then what 277180 ignores */
+        if(read_elf_vaddr(fp, phoff, phentsize, phnum,
+                          PS2_ELF_CLIFF_ARCS_VADDR + (uint32_t)i * 32u, raw, 16u) != 0) {
+            fclose(fp);
+            return combat_error("failed to read cliff_arcs from ELF");
+        }
+        for(int k = 0; k < 4; ++k)
+            out->cliff_arcs[i][k] = bits_to_float(read_u32_le(raw + (size_t)k * 4u));
+    }
 
     fclose(fp);
 
@@ -329,21 +340,114 @@ int ps2_func_1DCC50(ps2_object_t *self, ps2_object_t *target, float x, float y,
     }
 }
 
-int ps2_func_274C90(const ps2_object_t *self, const ps2_object_t *target,
-                    int (*is_elevated)(const ps2_object_t *, const ps2_object_t *),
-                    float *out) {
-    float mult = 1.0f;
-    if(self == NULL || target == NULL || out == NULL)
-        return combat_error("invalid func_274C90 args");
-    if(is_elevated != NULL && is_elevated(self, target) != 0) {
-        mult *= 1.25f;
-    } else if(target->z < self->z) {
-        /* 274CD8..274CFC: if s1->z < s0->z (self->z < target->z), *= 0.75f */
+/* vt+364 277190: a cliff on the tile counts for or against whoever looks along
+ * `angle`, worked out once. Returns 1 if there was one. */
+static int cliff_277190(const ps2_object_t *self, const ps2_object_t *target, int32_t x,
+                        int32_t y, const ps2_scn_map_t *map,
+                        const ps2_combat_damage_view_t *view, float *angle, int32_t *count) {
+    size_t tile;
+    if(x < 0 || y < 0 || x >= map->width || y >= map->height)
+        return 0;
+    tile = (size_t)y * (size_t)map->width + (size_t)x;
+    for(int i = 0; i < map->tiles[tile].f0D; ++i) {
+        const ps2_object_t *cliff = view->map_objects->items[tile][i];
+        const float *arc;
+        if(cliff == NULL || cliff->master == NULL)
+            return combat_error("invalid func_277190 tile object");
+        if(cliff->master->unit_class != 0x22)
+            continue;
+        if(*angle == -1.0f) {
+            if(ps2_func_33D590(target->y - self->y, target->x - self->x,
+                               view->math->atan_table, angle) < 0)
+                return -1;
+            if(*angle < 0.0f)
+                *angle += bits_to_float(0x40C90FDBu); /* 4E28D4 */
+        }
+        if(cliff->heading >= PS2_CLIFF_ARC_COUNT)
+            return combat_error("func_277190 cliff picture outside 486C70");
+        arc = view->math->cliff_arcs[cliff->heading];
+        *count += (arc[0] <= *angle && *angle <= arc[1]) ||
+                  (arc[2] <= *angle && *angle <= arc[3]) ? 1 : -1;
+        return 1;
     }
-    /* Match 274CD8: lwc1 f1,76(s1)[self->z]; lwc1 f0,76(s0)[target->z]; c.olt.s f1,f0 */
-    if(!(is_elevated != NULL && is_elevated(self, target) != 0) && self->z < target->z)
-        mult *= 0.75f;
-    *out = mult;
+    return 0;
+}
+
+/* vt+368 277450: whether self hits target from above, on a slope or over a cliff. */
+int ps2_func_277450(const ps2_object_t *self, const ps2_object_t *target,
+                    const ps2_combat_damage_view_t *view) {
+    const ps2_scn_map_t *map;
+    float dx, dy, x, y, angle = -1.0f;
+    int32_t steps, count = 0, last_x = -999, last_y = -999, side_x, side_y;
+    if(self == NULL || target == NULL || view == NULL)
+        return combat_error("invalid func_277450 args");
+    if(target->z < self->z)
+        return 1;
+    dx = target->x - self->x;
+    dy = target->y - self->y;
+    if(dx == 0.0f && dy == 0.0f)
+        return 0;
+    if(self->owner == NULL || self->owner->registry == NULL ||
+       (map = self->owner->registry->map) == NULL || map->tiles == NULL ||
+       view->map_objects == NULL || view->math == NULL)
+        return combat_error("missing func_277450 world");
+    steps = abs(ps2_func_123350(fabsf(dx) < fabsf(dy) ? dy : dx)) * 2;
+    if(steps == 0)
+        return 0;
+    dx /= (float)steps;
+    dy /= (float)steps;
+    side_x = fabsf(dy) < fabsf(dx) ? 0 : 1;
+    side_y = 1 - side_x;
+    x = self->x;
+    y = self->y;
+    for(int32_t i = 0; i < steps; ++i) {
+        int32_t tx, ty;
+        x += dx;
+        y += dy;
+        tx = ps2_func_123350(x);
+        ty = ps2_func_123350(y);
+        if(tx == last_x && ty == last_y)
+            continue;
+        for(int k = 0; k < 3; ++k) {
+            const int32_t side = k == 0 ? 0 : k == 1 ? -1 : 1;
+            const int found = cliff_277190(self, target, tx + side * side_x,
+                                           ty + side * side_y, map, view, &angle, &count);
+            if(found < 0)
+                return -1;
+            if(found != 0)
+                break;
+        }
+        last_x = tx;
+        last_y = ty;
+    }
+    return count > 0;
+}
+
+/* vt+154 276CA0: only a villager leaves meat on an animal it kills. */
+int ps2_func_276CA0(const ps2_object_t *self, int16_t attacker_class) {
+    const int16_t c = self->master->unit_class;
+    return !(c == 9 || c == 10 || c == 0x3A) || attacker_class == 4 ||
+           self->master->type == 0x3C;
+}
+
+/* vt+108 368B60: 274C90 for units, 2709B0 for buildings. */
+int ps2_func_368B60(const ps2_object_t *self, const ps2_object_t *target,
+                    const ps2_combat_damage_view_t *view, float *out) {
+    const int heights = view != NULL && view->heights;
+    int above = 0;
+    if(self == NULL || target == NULL || out == NULL || self->master == NULL ||
+       target->master == NULL)
+        return combat_error("invalid func_368B60 args");
+    if(heights && (above = ps2_func_277450(self, target, view)) < 0)
+        return -1;
+    *out = above ? 1.25f : self->z < target->z ? 0.75f : 1.0f;
+    if(heights && self->master->type == GENIE_UNIT_BUILDING) { /* the relics inside */
+        const float relics = bits_to_float(0x3F8CCCCDu); /* 4E2828, 1.1 */
+        if(self->f16C > 0)
+            *out *= relics;
+        if(target->master->type == GENIE_UNIT_BUILDING && target->f16C > 0)
+            *out /= relics;
+    }
     return 1;
 }
 
@@ -550,8 +654,8 @@ int ps2_func_274320(ps2_object_t *self, float factor, int32_t n_atk,
     if(ps2_func_195F40(self, factor, n_atk, attacks, attacker_player, attacker, view) < 0)
         return -1;
     if(self->hitpoints < 1.0f && attacker != NULL && attacker->master != NULL &&
-       view != NULL && view->object_154_gate != NULL &&
-       view->object_154_gate(self, attacker->master->unit_class) == 0) {
+       view != NULL && view->heights &&
+       ps2_func_276CA0(self, attacker->master->unit_class) == 0) {
         (void)ps2_func_268F50(self, 0, 1, 0.0f);
     }
     if((old_hp - self->hitpoints) < 1.0f)
@@ -678,7 +782,7 @@ int ps2_func_2777A0(ps2_object_t *self, ps2_object_t *source, const ps2_object_t
                 d2 = dy * dy + dx * dx;
                 if(!(d2 < blast * blast) || combat_misses(self))
                     continue;
-                if(ps2_func_274C90(self, hit, view->is_elevated, &factor) < 0)
+                if(ps2_func_368B60(self, hit, view, &factor) < 0)
                     return -1;
                 if(master->f104 >= 0 || (falloff && hit != target)) {
                     float left = hit == target && hit->master->type == GENIE_UNIT_BUILDING ?
@@ -722,7 +826,7 @@ int ps2_func_195DD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
     }
     if(combat_misses(self) && self->master->f104 < 0)
         return 1;
-    if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
+    if(ps2_func_368B60(self, target, view, &mult) < 0)
         return -1;
     return combat_hit(self, target, source, mult * factor, view);
 }
@@ -754,7 +858,7 @@ int ps2_func_275700(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
                                          512, 600, (int32_t)target->id, 0);
     if(combat_misses(self))
         return 1;
-    if(ps2_func_274C90(self, target, view != NULL ? view->is_elevated : NULL, &mult) < 0)
+    if(ps2_func_368B60(self, target, view, &mult) < 0)
         return -1;
     return combat_hit(self, target, source, mult * factor, view);
 }
@@ -810,6 +914,15 @@ static int combat_direct(ps2_object_t *self, ps2_object_t *target, ps2_object_t 
     return ps2_func_275700(self, target, source, self->x, self->y, self->z, 1.0f, view);
 }
 
+/* Event 0x20F: a unit of a computer player hears of the missile that has left. */
+static void combat_warn(const ps2_object_t *self, ps2_object_t *target) {
+    if(self->master->fF8 > 1.0f && target->owner != NULL && target->owner->resource_f00 == 1 &&
+       target->master != NULL && target->vtable != NULL && target->vtable->notify_event != NULL)
+        (void)target->vtable->notify_event(target, (int32_t)self->id, (int32_t)target->id, 0x20F,
+                                           (int32_t)self->id, ps2_func_123350(target->hitpoints),
+                                           target->master->hitpoints);
+}
+
 int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *source,
                     const ps2_combat_damage_view_t *view) {
     const ps2_object_master_t *master;
@@ -859,9 +972,11 @@ int ps2_func_195660(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
             sqrtf(master->size_x * master->size_x + master->size_y * master->size_y);
     if(ps2_func_1D8650(proj, source, target, range, self->fF8, view->queue) < 0)
         return -1;
-    if(master->fF8 <= 1.0f && view->cheat_instant_kill && target->owner != NULL) {
-        /* 195830: notification on zero-range stealth shot omitted when unneeded */
-    }
+    if(master->id != 73 && master->id != 559 &&
+       self->vtable != NULL && self->vtable->notify_event != NULL)
+        (void)self->vtable->notify_event(self, (int32_t)self->id, (int32_t)self->id,
+                                         0x200, 600, (int32_t)target->id, 0);
+    combat_warn(self, target);
     return 1;
 }
 
@@ -950,13 +1065,14 @@ static int32_t combat_volley(ps2_object_t *self, int *first) {
 }
 
 /* Original 1958C0: the main missile at a point of the ground. It also tells the
- * units there (event 0x20F), which this port does not send yet. */
+ * units there (event 0x20F). */
 static int combat_shoot_point_1958C0(ps2_object_t *self, ps2_object_t *source,
                                      float x, float y, float z,
                                      const ps2_combat_damage_view_t *view) {
     const ps2_object_master_t *master = self->master;
     const ps2_scn_map_t *map = self->owner != NULL && self->owner->registry != NULL ?
                                self->owner->registry->map : NULL;
+    const ps2_map_objects_t *lists;
     float s = 0.0f, c = 0.0f, range;
     ps2_object_t *missile = NULL;
     int32_t phase;
@@ -979,8 +1095,27 @@ static int combat_shoot_point_1958C0(ps2_object_t *self, ps2_object_t *source,
                               (size_t)ps2_func_123350(x)].elevation;
     range = master->fF8 +
             sqrtf(master->size_x * master->size_x + master->size_y * master->size_y) + 6.0f;
-    return ps2_func_1D8710(missile, source, NULL, x, y, z, range, self->fF8,
-                           view->queue) < 0 ? -1 : 1;
+    if(ps2_func_1D8710(missile, source, NULL, x, y, z, range, self->fF8, view->queue) < 0)
+        return -1;
+    if(map != NULL && map->tiles != NULL && master->fF8 > 1.0f && master->fFC > 0.0f &&
+       (lists = view->map_objects) != NULL && lists->items != NULL) {
+        const int x0 = ps2_func_123350(x - master->fFC) - 2, y0 = ps2_func_123350(y - master->fFC) - 2;
+        const int x1 = ps2_func_123350(x + master->fFC) + 2, y1 = ps2_func_123350(y + master->fFC) + 2;
+        for(int ty = y0 < 0 ? 0 : y0; ty < y1 && ty < map->height; ++ty)
+            for(int tx = x0 < 0 ? 0 : x0; tx < x1 && tx < map->width; ++tx) {
+                const size_t tile = (size_t)ty * (size_t)map->width + (size_t)tx;
+                for(int i = 0; i < map->tiles[tile].f0D; ++i) {
+                    ps2_object_t *near = lists->items[tile][i];
+                    if(near != NULL && near != self && near->master != NULL &&
+                       (ps2_func_367560(near) & 0xFF) >= (int)master->fE9)
+                        combat_warn(self, near);
+                }
+            }
+    }
+    if(self->vtable != NULL && self->vtable->notify_event != NULL)
+        (void)self->vtable->notify_event(self, (int32_t)self->id, (int32_t)self->id,
+                                         0x200, 600, -1, 0);
+    return 1;
 }
 
 /* Original TRIBE vt+334 274D20: the attack at a point instead of a unit. */
@@ -1055,6 +1190,28 @@ int ps2_func_274FD0(ps2_object_t *self, ps2_object_t *target, ps2_object_t *sour
     return 1;
 }
 
+/* Whether the unit may go after its target (vt+114 and behavior vt+D0). */
+static int combat_may_walk(const ps2_action_state_t *self, const ps2_action_attack_view_t *view) {
+    ps2_object_t *owner = self->owner;
+    ps2_behavior_slot_t *slot = NULL;
+    float speed = 0.0f;
+    int32_t known = 1;
+    if(owner->vtable == NULL || owner->vtable->speed == NULL)
+        return 1;
+    if(owner->vtable->speed(owner, &speed) < 0)
+        return -1;
+    if(speed == 0.0f)
+        return 0;
+    if(view->behavior_D0 != NULL && owner->vtable->get_behavior != NULL) {
+        if(owner->vtable->get_behavior(owner, &slot) < 0)
+            return -1;
+        if(slot != NULL && slot->state != NULL &&
+           view->behavior_D0(slot->state, self->target_id, &known) < 0)
+            return -1;
+    }
+    return known != 0;
+}
+
 int ps2_func_3499D0(ps2_action_state_t *self, int32_t *word,
                     const ps2_action_attack_view_t *view) {
     ps2_object_t *owner, *target;
@@ -1088,12 +1245,6 @@ int ps2_func_3499D0(ps2_action_state_t *self, int32_t *word,
             return 0;
         }
         (void)ps2_func_269190(owner, px, py, self->z, &pd);
-        if(pd < self->f70) {
-            *word = 0;
-            if(self->methods && self->methods->set_state)
-                (void)self->methods->set_state(self, 13, view->queue);
-            return 0;
-        }
         dist = pd;
     } else if(target->state > 2) {
         *word = 0;
@@ -1108,6 +1259,25 @@ int ps2_func_3499D0(ps2_action_state_t *self, int32_t *word,
                                   target->master == NULL || !target->master->f75)) {
             if(self->methods && self->methods->set_state)
                 (void)self->methods->set_state(self, 5, view->queue);
+            return 0;
+        }
+    }
+
+    if(target == NULL || fabsf(target->x - self->x) > 0.5f ||
+       fabsf(target->y - self->y) > 0.5f || fabsf(target->z - self->z) > 0.5f) {
+        float near = dist;
+        if(target != NULL && ps2_func_2690D0(owner, target, &near) < 0)
+            return -1;
+        if(near < self->f70) { /* too close to fire at it */
+            int walks;
+            *word = 0;
+            if(self->f3C == 0 && owner->vtable != NULL && owner->vtable->notify_event != NULL)
+                (void)owner->vtable->notify_event(owner, (int32_t)owner->id, (int32_t)owner->id,
+                                                  0x1FE, -1, -1, -1);
+            if((walks = combat_may_walk(self, view)) != 0)
+                return walks < 0 ? -1 : 0;
+            if(self->methods && self->methods->set_state)
+                (void)self->methods->set_state(self, 13, view->queue);
             return 0;
         }
     }
@@ -1135,16 +1305,13 @@ int ps2_func_3499D0(ps2_action_state_t *self, int32_t *word,
     if(owner->vtable != NULL && owner->vtable->notify_event != NULL)
         (void)owner->vtable->notify_event(owner, (int32_t)owner->id, (int32_t)owner->id,
                                           509, 0, 0, 0);
-    if(owner->vtable != NULL && owner->vtable->speed != NULL) {
-        float spd = 0.0f;
-        if(owner->vtable->speed(owner, &spd) >= 0 && spd == 0.0f) {
-            if(self->methods && self->methods->set_state)
-                (void)self->methods->set_state(self, 13, view->queue);
-            return 0;
-        }
+    {
+        const int walks = combat_may_walk(self, view);
+        if(walks < 0)
+            return -1;
+        if(self->methods && self->methods->set_state)
+            (void)self->methods->set_state(self, walks ? 4 : 13, view->queue);
     }
-    if(self->methods && self->methods->set_state)
-        (void)self->methods->set_state(self, 4, view->queue);
     return 0;
 }
 

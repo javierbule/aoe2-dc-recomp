@@ -5,6 +5,7 @@
 #include "ps2_campaign_progress.h"
 #include "ps2_live_save.h"
 #include "ps2_live_world.h"
+#include "ps2_net_match.h"
 #include "ps2_random.h"
 #include "ps2_rms.h"
 #include "ps2_ui.h"
@@ -54,6 +55,9 @@ static ps2_live_world_t *start(const place_t *place, ps2_campaign_session_t **se
     if(w == NULL)
         fprintf(stderr, "world: %s\n", ps2_live_world_last_error());
     assert(w != NULL);
+    /* Loading a game of older rules puts its heights right: compare with that. */
+    if(loading == NULL && (*session)->rules < PS2_RULES_GROUND)
+        assert(ps2_live_world_restore_heights(w) == 1);
     return w;
 }
 
@@ -358,7 +362,9 @@ static void settle(dc_saves_t *s) {
         dc_saves_step_t before = s->step;
         assert(dc_saves_draw(s, &draw) == 0);
         /* The working message must have been shown before the work starts. */
+        const int works = dc_saves_works(s);
         int changed = dc_saves_update(s, now_ms += 100);
+        assert(works || s->step == before); /* only what is said to be long does anything */
         if(!changed && s->step == before && before != DC_SAVES_DONE &&
            !(before >= DC_SAVES_CHECKING && before <= DC_SAVES_DELETING))
             return;
@@ -382,6 +388,16 @@ static void check_card(const uint8_t *data, size_t size) {
     card_t *card = card_new();
     dc_saves_io_t io = io_of(card);
     int valid, count, operations;
+
+    { /* 331CA0, world+14: beside the date and the match; a save of before has 0 */
+        ps2_live_save_info_t info = {0};
+        dc_saves_set_view(&info, 12.5f, 34.0f);
+        dc_saves_set_net(&info, 7, 8, 9, 2);
+        assert(dc_saves_played_ms(&info) == 0);
+        dc_saves_set_played(&info, 359999999u);
+        assert(dc_saves_played_ms(&info) == 359999000u && dc_saves_view(&info).camera_x == 12.5f &&
+               dc_saves_net(&info).id == 7 && dc_saves_net(&info).player == 2);
+    }
 
     /* A new file: "New", then OK. */
     open_save(&s, &io, data, size);
@@ -629,6 +645,187 @@ static void check_patrol(const place_t *place) {
     stop(w, session);
 }
 
+/* 331270: a game saved when a frame of 50 ms was 50 of the world goes on at
+ * 100, always the same way, and can be saved and loaded again. */
+static void check_speed(const place_t *place) {
+    enum { FRAMES = 1200 };
+    ps2_campaign_session_t *session;
+    ps2_live_world_t *w = start(place, &session, NULL);
+    ps2_live_save_info_t info;
+    uint8_t *data, *end[2];
+    size_t size, ends[2];
+    for(int i = 0; i < 4 * 60 * 20; ++i)
+        assert(ps2_live_world_tick(w, 50) >= 0);
+    save(w, place, &data, &size);
+    stop(w, session);
+    assert(ps2_live_save_check(data, size, &info) == 0 && info.world_time_ms == 240000u);
+    for(int k = 0; k < 2; ++k) {
+        w = start(place, &session, &info);
+        assert(ps2_live_save_load(w, data, size) == 0);
+        ticks(w, FRAMES);
+        assert(w->world_time_ms == 240000u + FRAMES * 100u && w->outcome == 0);
+        save(w, place, &end[k], &ends[k]);
+        stop(w, session);
+    }
+    assert(ends[0] == ends[1] && memcmp(end[0], end[1], ends[0]) == 0);
+    assert(ps2_live_save_check(end[0], ends[0], &info) == 0);
+    w = start(place, &session, &info);
+    assert(ps2_live_save_load(w, end[0], ends[0]) == 0);
+    ticks(w, FRAMES);
+    assert(w->world_time_ms == info.world_time_ms + FRAMES * 100u);
+    stop(w, session);
+    printf("save: from 50 to 100 ms a frame, %lu and %lu bytes\n", (unsigned long)size,
+           (unsigned long)ends[0]);
+    free(end[0]);
+    free(end[1]);
+    free(data);
+}
+
+/* 1EBE80 writes what is in the air too: loaded at any moment of a volley, the
+ * world is the one that was saved, and two that load it go on alike. */
+static int flying(const ps2_live_world_t *w) {
+    int n = 0;
+    for(int32_t i = 0; i < w->registry.capacity; ++i)
+        n += w->registry.objects[i] != NULL && w->registry.objects[i]->pool_type == 0x3C;
+    return n;
+}
+
+static void check_arrows(const place_t *place, int minutes) {
+    enum { AFTER = 40 };
+    ps2_campaign_session_t *session, *other;
+    ps2_live_world_t *w = start(place, &session, NULL);
+    int saves = 0, most = 0, taken = 0, made = 0;
+    ticks(w, minutes * 600);
+    for(int32_t i = 0; i < w->registry.capacity && made == 0; ++i) { /* two bands that shoot */
+        static const int16_t masters[] = {4, 4, 280, 4, 4, 279}; /* archers, mangonel, scorpion */
+        const ps2_object_t *o = w->registry.objects[i];
+        if(o == NULL || o->owner != &w->players[1] || o->state != 2 || o->master->id != 109)
+            continue;
+        for(int k = 0; k < 24; ++k)
+            made += ps2_live_world_spawn_unit(w, 1 + (k & 1), masters[k / 2 % 6],
+                                              o->x - 9.0f + (float)(k / 4) * 3.0f,
+                                              o->y + 6.0f + (float)(k & 1) * 4.0f, 0.0f, 2) != NULL;
+    }
+    assert(made > 12);
+    for(int t = 0; t < 6000 && saves < 12 && w->outcome == 0; ++t) {
+        const int n = flying(w);
+        ps2_live_save_info_t info;
+        ps2_live_world_t *l;
+        uint32_t sums[AFTER], random;
+        uint8_t *data, *again;
+        size_t size, again_size;
+        ticks(w, 1);
+        if(flying(w) == 0 || (n == flying(w) && t % 7 != 0) || w->outcome != 0)
+            continue;
+        most = flying(w) > most ? flying(w) : most;
+        save(w, place, &data, &size);
+        random = ps2_random_get_state();
+        assert(ps2_live_save_check(data, size, &info) == 0);
+        l = start(place, &other, &info);
+        if(ps2_live_save_load(l, data, size) < 0) {
+            fprintf(stderr, "load: %s\n", ps2_live_save_last_error());
+            assert(0);
+        }
+        assert(flying(l) == flying(w) && ps2_net_world_sum(l) == ps2_net_world_sum(w));
+        for(int32_t i = 0; i < w->registry.capacity; ++i) {
+            const ps2_object_t *a = w->registry.objects[i], *b = l->registry.objects[i];
+            const ps2_action_state_t *x, *y;
+            if(a == NULL || a->pool_type != 0x3C)
+                continue;
+            assert(b != NULL && b->pool_type == 0x3C && a->player_index == b->player_index &&
+                   a->f70 == b->f70 && a->f74 == b->f74 && a->f78 == b->f78 &&
+                   a->missile_f100 == b->missile_f100 && a->missile_f106 == b->missile_f106 &&
+                   a->missile_f107 == b->missile_f107 && a->state == b->state &&
+                   (a->fCC->head == NULL) == (b->fCC->head == NULL));
+            if(a->fCC->head == NULL)
+                continue; /* it has landed */
+            x = a->fCC->head->action;
+            y = b->fCC->head->action;
+            assert(x->kind == y->kind && x->missile_f64 == y->missile_f64 &&
+                   x->missile_f68 == y->missile_f68 && x->missile_f6C == y->missile_f6C &&
+                   x->missile_f70 == y->missile_f70 && x->missile_f74 == y->missile_f74 &&
+                   x->missile_f78 == y->missile_f78 && y->missile_f80 == b->master->f12D &&
+                   y->missile_hits == NULL &&
+                   (x->target == NULL) == (y->target == NULL) &&
+                   (x->target == NULL || x->target->id == y->target->id));
+        }
+        save(l, place, &again, &again_size);
+        assert(again_size == size && memcmp(again, data, size) == 0);
+        free(again);
+        /* Until they have landed. */
+        for(int i = 0; i < AFTER; ++i) {
+            ticks(l, 1);
+            sums[i] = ps2_net_world_sum(l);
+        }
+        stop(l, other);
+        l = start(place, &other, &info); /* the other console does the same */
+        assert(ps2_live_save_load(l, data, size) == 0);
+        for(int i = 0; i < AFTER; ++i) {
+            ticks(l, 1);
+            assert(sums[i] == ps2_net_world_sum(l));
+        }
+        stop(l, other);
+        /* Spoilt bytes with the right sums: an error or a world, never a crash. */
+        for(int i = 0; i < 40; ++i) {
+            const size_t header = data[6] | (size_t)data[7] << 8, rest = size - header;
+            uint8_t *bad = copy_of(data, size);
+            bad[size - 1 - rest * (size_t)i / 80u] ^= (uint8_t)(1u << (i & 7));
+            put32(bad + header - 8, ps2_save_crc32(bad + header, rest));
+            put32(bad + header - 4, ps2_save_crc32(bad, header - 4));
+            if(ps2_live_save_check(bad, size, &info) == 0) {
+                ++taken;
+                l = start(place, &other, &info);
+                (void)ps2_live_save_load(l, bad, size);
+                stop(l, other);
+            }
+            free(bad);
+        }
+        ps2_func_119858(random);
+        free(data);
+        ++saves;
+    }
+    assert(saves >= 4);
+    printf("save: %d times with up to %d in the air, %d of %d spoilt still decode\n", saves, most,
+           taken, saves * 40);
+    stop(w, session);
+}
+
+/* A saved game says only what changed since its start, so the games of 0.1.3, of rules
+ * 25, must start as they did there: these are the marks of theirs. */
+static void check_starts_of_0_1_3(void) {
+    static const struct {
+        place_t place;
+        uint32_t check;
+    } old[] = {
+        {{.campaign = 0, .scenario = 0}, 0x6C9C24CAu}, {{.campaign = 3, .scenario = 4}, 0x6F95FC01u},
+        {{.campaign = 4, .scenario = 5}, 0x845C1222u},
+        {{.campaign = -1, .rms = {.map_size = 96, .player_count = 4, .player_civ = 1, .ai_civ = 13,
+          .ai_civ_extra = {2, 3}, .difficulty = 1, .population = 75, .seed = 77}}, 0x009CB36Cu},
+        {{.campaign = -1, .rms = {.map_index = 4, .map_size = 64, .player_count = 2,
+          .player_civ = 5, .ai_civ = 6, .difficulty = 2, .population = 75, .game_mode = 1,
+          .seed = 5}}, 0xA50EBE70u}};
+    static const uint32_t random[] = {1, 0x3DCB557Fu, 0x79D6DF3Au, 0xC1D0A767u, 0xE6123B52u};
+    for(size_t i = 0; i < sizeof old / sizeof *old; ++i) {
+        ps2_live_save_info_t info = {.start_random = random[i]};
+        ps2_campaign_session_t *session;
+        ps2_live_world_t *w;
+        place_t place = old[i].place;
+        uint8_t *data;
+        size_t size;
+        info.rms = place.rms;
+        info.rms.rules = 25;
+        place.rms.rules = 25;
+        w = start(&place, &session, &info);
+        ticks(w, 1);
+        save(w, &place, &data, &size);
+        assert(ps2_live_save_peek(data, size, &info) == 0);
+        printf("save: start of 0.1.3 %zu: %08lx\n", i, (unsigned long)info.start_check);
+        assert(info.start_check == old[i].check);
+        free(data);
+        stop(w, session);
+    }
+}
+
 int main(int argc, char **argv) {
     static genie_entry_t table[GENIE_ENTRY_COUNT];
     static ps2_resource_t resources[GENIE_ENTRY_COUNT];
@@ -679,7 +876,11 @@ int main(int argc, char **argv) {
             check_card(data, size);
         free(data);
     }
+    check_starts_of_0_1_3();
     check_patrol(&places[3]);
+    check_arrows(&places[3], 1);
+    check_speed(&places[2]);
+    check_speed(&places[3]);
     free(canvas);
     ps2_los_tables_release(los_tables);
     fclose(archive);

@@ -5,17 +5,17 @@
 
 #include "ps2_math.h"
 
-void ps2_score_history_second(ps2_score_history_t *h, ps2_event_t *head,
-                              float civilian, float military) {
+int ps2_score_history_second(ps2_score_history_t *h, ps2_event_t *head,
+                             float civilian, float military) {
     int i;
     if(h == NULL || h->count < 0 || h->count > PS2_SCORE_HISTORY_SAMPLES) {
         fprintf(stderr, "ps2_score: invalid history recorder\n");
-        return;
+        return 0;
     }
     if(h->interval == 0)
         h->interval = 30;
     if(++h->seconds < h->interval)
-        return;
+        return 0;
     h->seconds -= h->interval;
     if(h->count == PS2_SCORE_HISTORY_SAMPLES) {
         for(i = 0; i < PS2_SCORE_HISTORY_SAMPLES / 2; ++i)
@@ -31,6 +31,49 @@ void ps2_score_history_second(ps2_score_history_t *h, ps2_event_t *head,
     h->samples[h->count].civilian = (int16_t)ps2_func_123350(civilian);
     h->samples[h->count].military = (int16_t)ps2_func_123350(military);
     ++h->count;
+    return 1;
+}
+
+int ps2_score_battle_sample(ps2_score_battle_t *b, const float *r, const ps2_event_view_t *events) {
+    static const uint8_t ids[PS2_SCORE_BATTLE_LOSSES] = {170, 172, 152, 153};
+    int32_t now[PS2_SCORE_BATTLE_LOSSES], all = 0, taken = 0;
+    float strong = 0.0f, size = 0.0f, most = 0.0f;
+    int foe = 0, result = 1;
+    for(int i = 0; i < PS2_SCORE_BATTLE_LOSSES; ++i) {
+        now[i] = ps2_func_123350(r[ids[i]]);
+        all += now[i] - b->value[i];
+        if(i < 2)
+            taken += now[i] - b->value[i];
+        b->value[i] = now[i];
+    }
+    if(b->worth >= 1) {
+        strong = (float)taken / (float)b->worth;
+        size = (float)all / (float)b->worth;
+    }
+    if((double)strong >= 0.12) { /* 4E27E8 */
+        b->fighting = 1;
+        b->size += size;
+    } else if(b->fighting) {
+        if((double)b->size >= 0.15) { /* 4E27F0 */
+            for(int i = 0; i < PS2_SCORE_BATTLE_FOES; ++i) {
+                const int32_t from = ps2_func_123350(r[110 + i]) + ps2_func_123350(r[126 + i]);
+                const float part = b->worth >= 1 ? (float)(from - b->foe[i]) / (float)b->worth
+                                                 : 0.0f;
+                if(most < part) {
+                    most = part;
+                    foe = i + 1;
+                }
+            }
+            result = ps2_func_27B700(events, 11, (float)foe, b->size, 0);
+        }
+        b->fighting = 0;
+        b->size = 0.0f;
+    }
+    b->worth = ps2_func_123350(r[164]) + ps2_func_123350(r[165]);
+    if(!b->fighting)
+        for(int i = 0; i < PS2_SCORE_BATTLE_FOES; ++i)
+            b->foe[i] = ps2_func_123350(r[110 + i]) + ps2_func_123350(r[126 + i]);
+    return result < 0 ? -1 : 1;
 }
 
 void ps2_score_timeline_heights(const ps2_score_summary_t *sm, int sample,
@@ -289,7 +332,7 @@ int ps2_score_team_best(const ps2_score_summary_t *summary, int player) {
         return 0;
     for(q = 1; q < summary->player_count && q < PS2_SCORE_MAX_PLAYERS; ++q)
         if(q != player && summary->present[q] && summary->team[q] == summary->team[player] &&
-           ps2_score_military(&summary->score[q]) > mine)
+           ps2_score_military(&summary->score[q]) >= mine + (q > player))
             return 0;
     return 1;
 }

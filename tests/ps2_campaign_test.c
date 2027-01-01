@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int file_reader(void *ctx, uint32_t lba, uint32_t count, void *dst) {
     FILE *f = ctx;
@@ -963,14 +964,17 @@ static void check_path_cache_skips(void) {
                     assert(ps2_func_1D7BF0(ps2_path_cache_view(cache[c]), banks[bank], 3,
                                            &grids[c][bank]) == 1);
         /* Terrain may change some time before the grids hear of it. */
-        if(path_cache_random(&seed, 40) == 0)
+        if(path_cache_random(&seed, 40) == 0) {
             tiles[path_cache_random(&seed, WIDTH * HEIGHT)].terrain = (uint8_t)path_cache_random(&seed, 3);
+            ++ps2_navigation_source_version;
+        }
         for(int32_t y = y0; y <= y1; ++y)
             for(int32_t x = x0; x <= x1; ++x) {
                 uint32_t *word = &words[y * WIDTH + x];
-                if(what < 2)
+                if(what < 2) {
                     *word ^= UINT32_C(0x4000);
-                else if(what < 4) /* another owner on the same tiles */
+                    ++ps2_navigation_part_version[y >> 4][x >> 4];
+                } else if(what < 4) /* another owner on the same tiles */
                     *word = (*word & UINT32_C(0x4000)) | ((uint32_t)what << 16);
             }
         assert(ps2_path_cache_changed(cache[0], x0, y0, x1, y1) == 1);
@@ -1353,7 +1357,7 @@ static void check_terrain_overlay_priority(void) {
     void *items[9] = {0};
     ps2_terrain_overlay_node_t nodes[4] = {0};
     ps2_terrain_definition_t definitions[5] = {
-        {-1, 10, 0, 0}, {-1, 5, 0, 0}, {-1, 20, 0, 0}, {0, -100, 0, 0}, {1, 100, 0, 0}
+        {-1, 10, 0, 0, {0}}, {-1, 5, 0, 0, {0}}, {-1, 20, 0, 0, {0}}, {0, -100, 0, 0, {0}}, {1, 100, 0, 0, {0}}
     };
     ps2_terrain_map_view_t view = {
         .map = &map, .definitions = definitions, .definition_count = 5,
@@ -3269,11 +3273,11 @@ static void check_object_pools(void) {
         assert(ps2_func_367230(pool, 60) == &pool->type60[i]);
     assert(ps2_func_367230(pool, 60) == NULL);
     for(i = 0; i < PS2_POOL_TYPE25_COUNT; ++i)
-        assert(ps2_func_367230(pool, 25) == &pool->type25[i]);
+        assert(ps2_func_367230(pool, 25) == ps2_object_pool_type25_slot(pool, i));
     assert(ps2_func_367230(pool, 25) == NULL);
     assert(pool->next == 1 && pool->remaining == 3800 && pool->recycled == 1);
     a = &pool->type60[42];
-    b = &pool->type25[17];
+    b = ps2_object_pool_type25_slot(pool, 17);
     a->vtable = b->vtable = &pool_vtable;
     assert(ps2_func_367470(pool, a) == 0 && ps2_func_367230(pool, 60) == a);
     assert(ps2_func_367470(pool, b) == 0 && ps2_func_367230(pool, 25) == b);
@@ -3438,6 +3442,26 @@ static void check_dead_unit_reservation(void) {
     player.number = 0;
     assert(ps2_func_266780(&object, NULL, &out) == 1 && out != NULL);
     assert(player.f1B2E == 51 && dead_unit_creates == 2);
+}
+
+static void check_class_statistics(void) {
+    /* 272A90 for every class there is, and for some there are not. */
+    static const int8_t to_40[] = {0, 6, 12, 13, 22, 23, 24, 26, 28, 35, 36, 44, 45, 46, 47,
+                                   50, 51, 53, 54, 55, 56, 57};
+    static const int8_t to_37[] = {2, 4, 19, 20, 21};
+    for(int n = -1; n < 70; ++n) {
+        float resources[41] = {0};
+        ps2_object_player_t player = {.resources = resources, .resource_count = 41};
+        ps2_object_master_t master = {.unit_class = (int16_t)n};
+        ps2_object_t object = {.owner = &player, .master = &master};
+        int in_40 = 0, in_37 = 0;
+        for(size_t i = 0; i < sizeof to_40; ++i)
+            in_40 |= to_40[i] == n;
+        for(size_t i = 0; i < sizeof to_37; ++i)
+            in_37 |= to_37[i] == n;
+        assert(ps2_func_272A90(&object, 2) == 1);
+        assert(resources[40] == 2 * in_40 && resources[37] == 2 * in_37);
+    }
 }
 
 static void check_object_resources(void) {
@@ -4939,6 +4963,19 @@ static void check_behavior_state(void) {
         assert(ps2_func_145D00(points, -1) == &points->points[799]);
         assert(ps2_func_145DE0(points) == 1);
     }
+    {
+        /* A full pool answers NULL and writes nothing. */
+        FILE *said = tmpfile();
+        int kept = dup(STDERR_FILENO);
+        assert(said != NULL && kept >= 0 && fflush(stderr) == 0 &&
+               dup2(fileno(said), STDERR_FILENO) >= 0);
+        for(int i = 0; i < PS2_PATH_CHAIN_COUNT; ++i)
+            assert(ps2_func_1FC4F0(paths) == &paths->chains[i]);
+        assert(ps2_func_1FC4F0(paths) == NULL && ps2_func_1FC4F0(paths) == NULL);
+        assert(fflush(stderr) == 0 && dup2(kept, STDERR_FILENO) >= 0 && close(kept) == 0);
+        assert(fseek(said, 0, SEEK_END) == 0 && ftell(said) == 0 && fclose(said) == 0);
+        assert(ps2_func_1FCB60(paths) == 1);
+    }
     memset(&state, 0xA5, sizeof(state));
     assert(ps2_func_1460C0(&state) == 1 && state.fA4 == state.f90 && state.fB0 == 10);
     ps2_func_119858(1234);
@@ -5601,7 +5638,7 @@ static void check_ghost_lifecycle(void) {
     assert(ps2_func_183150(nodes) == 1);
     ps2_func_366F90(pool);
     for(unsigned i = 0; i < PS2_POOL_TYPE25_COUNT; ++i)
-        pool->type25[i].vtable = &methods;
+        ps2_object_pool_type25_slot(pool, i)->vtable = &methods;
     for(unsigned i = 0; i < 3; ++i) {
         players[i] = (ps2_object_player_t){
             .master = masters, .master_count = 244, .pool = pool, .registry = world,
@@ -5621,8 +5658,8 @@ static void check_ghost_lifecycle(void) {
     assert(ps2_func_268470(&source, &sprites, 37) == 1);
     words[9] = UINT32_C(0x00060000);
     assert(ps2_func_267EB0(&source) == 1);
-    first = &pool->type25[0];
-    second = &pool->type25[1];
+    first = ps2_object_pool_type25_slot(pool, 0);
+    second = ps2_object_pool_type25_slot(pool, 1);
     assert(first->ghost_source == &source && second->ghost_source == &source);
     assert(first->ghost_id == 700 && first->ghost_master == &source_master && first->ghost_owner == 0);
     assert(first->ghost_cell == &words[9] && first->ghost_f80 == 0 &&
@@ -5649,7 +5686,7 @@ static void check_ghost_lifecycle(void) {
     standing.sound_id = 0;
     sprites.sounds = &sounds;
     assert(ps2_func_1C48C0(&ghost_master, &players[1], &source, 1.5f, 1.5f, 0, &created) == 1);
-    assert(created == &pool->type25[2] && created->graphic == &standing &&
+    assert(created == ps2_object_pool_type25_slot(pool, 2) && created->graphic == &standing &&
            created->sprites->head->next == NULL && created->ghost_f89 == 9);
     assert(created->sprites->head->sprite->frame == 37 &&
            created->sprites->head->sprite->f04 == 0);
@@ -5671,10 +5708,10 @@ static void check_ghost_lifecycle(void) {
         assert(ps2_func_1C48C0(NULL, &players[1], NULL, NAN, NAN, NAN, &created) == 1 &&
                created == NULL);
         players[1].flag4_objects.count = saved_count;
-        pool->type25[5].vtable = NULL;
+        ps2_object_pool_type25_slot(pool, 5)->vtable = NULL;
         assert(ps2_func_1C48C0(&ghost_master, &players[1], &source, 1, 1, 0, &created) == -1 &&
-               created == NULL && pool->type25[5].pool_type == 0);
-        pool->type25[5].vtable = &methods;
+               created == NULL && ps2_object_pool_type25_slot(pool, 5)->pool_type == 0);
+        ps2_object_pool_type25_slot(pool, 5)->vtable = &methods;
     }
     first->f64 = 42;
     first->f62 = 1;
@@ -5690,7 +5727,7 @@ static void check_ghost_lifecycle(void) {
     group.buckets.sentinel.next = group.buckets.sentinel.prev = &group.buckets.sentinel;
     assert(first->f58 != NULL);
     for(unsigned i = 0; i < PS2_POOL_TYPE25_COUNT; ++i) {
-        ps2_object_t *object = &pool->type25[i];
+        ps2_object_t *object = ps2_object_pool_type25_slot(pool, i);
         if(object->pool_type != 0) {
             assert(ps2_func_2637C0(object, &destruction) == 1);
             assert(object->sprites == NULL && object->owner == NULL && object->tile == NULL);
@@ -7178,6 +7215,7 @@ int main(int argc, char **argv) {
     check_trigger_save_codec();
     FILE *elf, *alldata;
     check_record_rules();
+    check_class_statistics();
     check_numeric_conversions();
     check_rectangle_clipping();
     check_map_dirty();

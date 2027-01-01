@@ -763,8 +763,49 @@ int ps2_func_367CD0(ps2_object_t *self, const ps2_object_update_view_t *view) {
     case 0x1E: return ps2_func_1DD700(self, view);
     case 0x14: return ps2_func_151C80(self, view);
     case 0x0A: return ps2_func_2660C0(self, view);
+    case 0x19: return view->ghost_reach != NULL ? ps2_func_1AA560(self, view) : 0;
     default: return 0;
     }
+}
+
+/* Most of a map is trees and rocks that 2660C0 with 266430 leaves as they are. */
+static inline int scenery_at_rest(const ps2_object_t *o) {
+    return o->pool_type == 0x0A && o->state == 2 && (o->flags & 2u) == 0 && o->f1C == NULL &&
+           o->master != NULL && o->master->damage_count == 0 && o->hitpoints >= 1.0f &&
+           o->vtable != NULL && o->vtable->update_damage == ps2_func_266430;
+}
+
+/* 1 when it is gone. */
+static int update_one(ps2_object_t *object, const ps2_object_update_view_t *view) {
+    /* The live registry also contains projectiles, absent from 367CD0.
+     * Their own vtable binds 196610 at +30. */
+    const int status = object->pool_type == 0x3C ? ps2_func_196610(object, view) :
+                                                   ps2_func_367CD0(object, view);
+    if(status < 0)
+        return -1;
+    /* 1EBFD0 hands every object whose update returns nonzero to 367470;
+     * the live binding retires finished (state 8) objects of any pool. */
+    if(status != 1 || object->state != 8)
+        return 0;
+    if(view->retire_object == NULL)
+        return update_error("missing object retirement binding");
+    return view->retire_object(object) < 0 ? -1 : 1;
+}
+
+int ps2_func_1EBFD0(ps2_object_list_t *list, const ps2_object_update_view_t *view) {
+    if(list == NULL || view == NULL)
+        return update_error("invalid func_1EBFD0 list");
+    for(int i = 0; i < list->count;) {
+        ps2_object_t *object = list->items[i];
+        if(object == NULL)
+            return update_error("missing func_1EBFD0 object");
+        if(!scenery_at_rest(object) && update_one(object, view) < 0)
+            return -1;
+        /* The last one takes the place of who leaves the list (1EBB10). */
+        if(i < list->count && list->items[i] == object)
+            ++i;
+    }
+    return 1;
 }
 
 int ps2_object_update_registry_tick(ps2_object_registry_t *registry,
@@ -774,24 +815,14 @@ int ps2_object_update_registry_tick(ps2_object_registry_t *registry,
         return update_error("invalid object registry tick");
     if(registry->capacity < 0 || registry->capacity > PS2_OBJECT_REGISTRY_CAPACITY)
         return update_error("invalid object registry tick capacity");
-    for(i = 0; i < registry->capacity; ++i) {
+    for(i = 0; (i = ps2_object_registry_next(registry, i)) < registry->capacity; ++i) {
         ps2_object_t *object = registry->objects[i];
         if(object == NULL)
             continue;
-        /* The live registry also contains projectiles, absent from 367CD0.
-         * Their own vtable binds 196610 at +30. */
-        int status = object->pool_type == 0x3C ? ps2_func_196610(object, view) :
-                                                 ps2_func_367CD0(object, view);
-        if(status < 0)
+        if(scenery_at_rest(object))
+            continue;
+        if(update_one(object, view) < 0)
             return -1;
-        /* 1EBFD0 hands every object whose update returns nonzero to 367470;
-         * the live binding retires finished (state 8) objects of any pool. */
-        if(status == 1 && object->state == 8) {
-            if(view->retire_object == NULL)
-                return update_error("missing object retirement binding");
-            if(view->retire_object(object) < 0)
-                return -1;
-        }
     }
     return 1;
 }
@@ -871,6 +902,74 @@ int ps2_func_1DD700(ps2_object_t *self, const ps2_object_update_view_t *view) {
         self->f68 = 0;
     }
     return ps2_func_151C80(self, view);
+}
+
+static int forget_ghost(ps2_object_t *self) {
+    if(self->vtable == NULL || self->vtable->state7 == NULL)
+        return update_error("missing func_1AA560 object vt+7C");
+    return self->vtable->state7(self);
+}
+
+/* A memory goes when its player sees the place again, and hides from the
+ * allies who see it through another one. */
+int ps2_func_1AA560(ps2_object_t *self, const ps2_object_update_view_t *view) {
+    const uint32_t *reach;
+    uint32_t mask, center, all;
+    int result, x, y;
+    if(self == NULL || view == NULL || view->ghost_reach == NULL)
+        return update_error("invalid func_1AA560 object");
+    result = ps2_func_151C80(self, view);
+    if(result < 0)
+        return -1;
+    if(self->ghost_f8B != 0 && self->state <= 2)
+        return forget_ghost(self) < 0 ? -1 : result;
+    if(self->owner == NULL || self->owner->registry == NULL)
+        return update_error("missing func_1AA560 owner/world");
+    if(self->ghost_source == NULL)
+        self->ghost_id = -1;
+    else if(self->ghost_source->state > 6 ||
+            ps2_func_332E60(self->owner->registry, self->ghost_id) != self->ghost_source) {
+        self->ghost_source = NULL;
+        self->ghost_id = -1;
+    }
+    x = ps2_func_123350(self->x);
+    y = ps2_func_123350(self->y);
+    if(combat_read_visibility(self->owner->registry, x, y, &center) < 0)
+        return -1;
+    all = center;
+    if(self->ghost_f8A != 0) {
+        const ps2_scn_region_table_t *table = self->owner->registry->region_table;
+        const ps2_scn_region_points_t *points;
+        uint32_t cell;
+        if(table == NULL || self->ghost_f8A > table->count ||
+           table->points[self->ghost_f8A - 1] == NULL)
+            return update_error("invalid func_1AA560 region table entry");
+        points = table->points[self->ghost_f8A - 1];
+        for(int16_t i = 0; i < points->count; ++i) {
+            if(combat_read_visibility(self->owner->registry, x + points->points[i].x,
+                                      y + points->points[i].y, &cell) < 0)
+                return -1;
+            all |= cell;
+        }
+    }
+    if(all == self->ghost_f80)
+        return result;
+    mask = self->owner->fog_visible_mask;
+    if((all & mask) != 0 && self->state <= 2) {
+        if(self->ghost_f8A != 0 && self->ghost_source != NULL &&
+           (self->ghost_source->fF4 & mask) == 0 && (center & mask) == 0)
+            self->ghost_f8B = 1;
+        if(self->ghost_f8B == 0 && forget_ghost(self) < 0)
+            return -1;
+    }
+    if(view->ghost_reach(self->owner, &mask, &reach) < 0)
+        return -1;
+    mask &= all;
+    for(unsigned i = 0; mask != 0; ++i, mask >>= 1)
+        if((mask & 1u) != 0)
+            self->ghost_f84 |= reach[i];
+    self->ghost_f80 = all;
+    return result;
 }
 
 int ps2_func_1DD780(ps2_object_t *self, const ps2_object_update_view_t *view) {

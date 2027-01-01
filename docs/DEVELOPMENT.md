@@ -11,10 +11,9 @@ Makefile             Dreamcast build and main command entry point
 build.sh             Verify/extract a local ISO, compile, run the Python Builder
 config/ip.txt        Dreamcast IP.BIN metadata
 mk/
-  decomp_units.mk    Generated, versioned external engine source selection
   tests.mk           C/C++ host test rules
 src/                 Port sources and headers; no compiler products
-tests/               Host regressions and manifest tool tests
+tests/               Host regressions
 tools/               Build-time converters and source/data inspection tools
 scripts/             Local disc preparation and packaging entry points
 builder/             Self-contained Python Builder and packaging spec
@@ -31,8 +30,7 @@ Local-only directories are intentionally separate:
 | `assets/` | Optional local boot credit image; never tracked |
 | `build/disc/` | Verified/extracted game files and converted media |
 | `build/obj/` | Dreamcast port object files and dependency files |
-| `build/generated/` | Generated ELF global-storage C file and AICA firmware header |
-| `build/decomp_obj/`, `build/decomp_inc/` | External engine objects and staged C headers |
+| `build/generated/` | Generated AICA firmware header |
 | `build/host/`, `build/host_san/` | HAL host objects, normal and sanitized |
 | `build/engine/`, `build/engine_san/` | Shared host simulation-test objects |
 | `build/tests/`, `build/tools/` | Host test executables and the PSS audio extraction helper |
@@ -42,8 +40,7 @@ Local-only directories are intentionally separate:
 | `.local/` | Local research, obsolete prototypes and reversible archives |
 
 Do not move a Python virtual environment: its launchers can contain absolute
-paths. Keep disc images, the external source checkout and the optional credit
-image in the locations above so the existing default commands keep working.
+paths. Keep disc images and the optional credit image in the locations above so the existing default commands keep working.
 
 ## Prerequisites
 
@@ -59,19 +56,11 @@ image in the locations above so the existing default commands keep working.
 - For the Python Builder: its own requirements and a Tk-enabled Python;
   see the [Builder guide](../builder/README.md).
 
-The external engine checkout must be present at
-`third_party/age-of-empires-2-decomp`, at revision
-`505de76dfcb1f3a2eab081a4370d517cb16025ee`. Its source is recorded in
-[the provenance file](../third_party/age-of-empires-2-decomp-SOURCE.txt).
-That checkout is ignored, not vendored, and is not included in this project's
-license grant. Do not copy its bundled executables or proprietary tools
-into the tracked tree.
-
-The executables published with 0.1.2 and 0.1.3 were built with small local changes to three
-files of that checkout (`include/game_window.h`, `src/app/screen_manager.cpp` and
-`src/app/tribe_app.cpp`) that are not included here. A clean checkout builds and
-starts, but gives a different executable, and `test-runtime` and `test-hal`
-(also with `-sanitize`) do not compile with it.
+No external engine source is needed. Up to 0.1.3 the executables also carried part of
+[age-of-empires-2-decomp](https://github.com/samuelcaldas/age-of-empires-2-decomp), at
+revision `505de76dfcb1f3a2eab081a4370d517cb16025ee` with small local changes to three files;
+those versions still need that checkout to be built from their tags. Since 1.0 nothing of it
+is compiled, read or included. It states no licence: do not copy anything from it.
 
 ## First local disc build
 
@@ -170,13 +159,20 @@ The selector reads labels from the user's `LANG/BOOT.ELF` (bootstrap
 `148C50`/`148D60`), uses original bitmap font entry 5 and the stone/frame
 artwork from `ALL_DATA.BIN` resources 102/106. Focus/confirm use cues
 `0x40FE`/`0x4015`; menu music does not start until after the intros.
+After the aspect the card is looked at (BOOT `142020`, `142580`, `142A90`, `142EE0`),
+as `src/dc_boot_card.c` explains. A question appears only without a VMU, or when there is
+no room for what is still missing: the players (both copies of `AOE2DCPROF`) or a saved
+game (70 blocks, the largest measured; the original counts 85 KB and 585 KB). "Yes" goes
+on, "No" asks for a VMU and looks again. A VMU put in or taken out is noticed at once.
+START ends all the intros (`140DF0`, mask 0x800); A, B, a key or a click end one
+(`140CE0`, mask 0x860): `movie_skip`.
 The temporary artwork and menu instance are released before movie playback.
 The movie sequence is now MSLOGO, ESLOGO, the original static Konami screen,
 then AGE2. Bootstrap `140910`/`144030`/`144370` supplies this ordering and the
 Konami image (raw resource 197, shared CLUT 193, UV y=16..464). The logo fades
 from/to black in 32 steps of 4/128 and holds for 181 ticks, matching the
 original counter's `> 0xB4` condition; PAL ticks are scheduled at 20 ms.
-Confirmation/Cancel skips through the fade-out. No cursor, text or menu BGM
+A or B skip it through the fade-out, and START also skips the AGE2 movie. No cursor, text or menu BGM
 is added. Its menu instance is released before the AGE2 movie.
 After the intros, normal builds now stop at the original bootstrap title
 (`1439A0`/`143D00`) instead of jumping directly to `main1`. Its Age II logo and
@@ -243,6 +239,17 @@ parts are adapted for Dreamcast:
   (Latin-1 like the original string tables), following the controls in
   `dc_live_play.c`.
 The mouse page covers the DualShock of 56268 with the same area of 56271.
+
+The Command, System and Drag pages are tried, not only read, as in the original
+(`1DA7A10`, `1DA7670`, `1DA71E0`, `1DA7DB0`): the button of the pad or a press on the icon
+that blinks opens the panel or the menu for five seconds, and units are chosen by dragging
+over a piece of map. `dc_instructions_demo_update` has their steps and `test-campaign`
+checks them. Their texts are strings 55032 to 55037, with the buttons renamed as they are drawn.
+
+`1A6B20` asks for the difficulty before each mission of a campaign, not before those of
+William Wallace: `hal_compose_level`. It starts at what was chosen last,
+there or in Game Settings (`386350`), and the first time at Easy (application+105C). Until
+1.0 every mission was Moderate. A saved game keeps its own.
 The menu blob cache now holds 80 entries (about 6.5 MB resident in the
 host verification) so the new pages also stay resident.
 
@@ -477,6 +484,9 @@ path budget and target choice.
 The tile search `1FF060` reads three terrain overrides that `1FEE40` sets to -1
 (+CE83C). They were 0 in the port, so every blocked tile that anchors no object
 counted as free whenever the search fell back to tiles.
+A search by `1FF060` for a person looks at up to `4E2DC0` / 100 tiles for each one
+of distance. `2FC510` sets it to 7500 with the finding of paths (+1060) that
+`184340` leaves at 2; the port had 2000. For a computer it is always 2500.
 Research by a computer (`363680`) needs the difficulty selector `332DA0`; it was
 bound for construction only, and with `player+0` set the first AI research to
 finish ended the game after about 14 minutes. The RMS suite now plays 20 minutes.
@@ -497,8 +507,8 @@ forth, 4 direction). The route waits in behaviour +164/+168 while the unit fight
 vt+2F4 directly instead of through the points of the object (+88), and any new
 order clears it; the original leaves the old route in the behaviour. Trigger
 effect 19 uses the same function. Attack ground is `2CE7A0` and `196E50`. The town
-bell is `2E4640`/`2E4A90` with `279B80` and `279C80`; `2E4E30` (send only the
-villagers back to work) is not ported. A saved game holds patrols after its last
+bell is `2E4640`/`2E4A90` with `279B80` and `279C80`; `2E4E30` sends only the
+villagers back to work. A saved game holds patrols after its last
 section, marked 0xA6 instead of 0xA5.
 Effect 23 shows the order buttons that `252D20` hides from a new player; the port
 always shows them, so it does nothing.
@@ -527,8 +537,8 @@ units that fight on their own (`f44[0]` = -1) within 5 tiles (stance 1) or 0.5
 (stance 2) of their place `f154/f158`, or of their patrol (`1FD910`). `1471F0`
 moves that place along with any explicit order and `2C93E0` sends idle units
 back (`14C880`). In the original, following ends when the unit catches up
-(`151120` drops state 0x262 and with it the target), and so it does here. The
-change to a better target inside `14F7D0` is not ported.
+(`151120` drops state 0x262 and with it the target), and so it does here. A unit
+that fights on its own changes to a better target within 8 tiles (`14F7D0`).
 
 Groups of units (`ps2_group_order.c`, `ps2_group_move.c`, `ps2_formation.c`): an
 order to several units (`19AD30`) splits them with `1A0660` into groups of up to
@@ -564,8 +574,8 @@ Its orders go out with OK: allied victory (`205900`), stance (`2CE430`, `205930`
 totals in 53, 175, 102-109, 171 and 156-163), with the messages of `2F9F30`
 cases 7 and 8. `3330A0` also runs at the start of games with `PS2_RULES_MARKET`,
 as `2FC950` does, so allies do not share their sight before Cartography.
-Trigger effect 1 uses the same function. `314A10`, which numbers the teams, and
-the notices to computer players (0x20A) are not ported.
+Trigger effect 1 uses the same function. `314A10` numbers the teams of the
+statistics. The notices to computer players (0x20A) are not ported.
 
 Known gaps in this area: starting-resource doubling at hardest (`310960`),
 garrison count in the panel, formations, packing
@@ -706,10 +716,9 @@ tactical loop `2B0230` that moves units: explorers (`2BEA80`, `295440`,
 (`284C30`, `296540`). As in the original one ship always explores, so the first
 one does not fish until there is another. Its strategic numbers are in
 `ai->sn[64..83]`. In older games a soldier with an order counts as grouped, and
-all walk to the first enemy object. Not ported: groups `0x6C`, the
-automatic groups of `sn-number-attack-groups` (always 0 in the shipped scripts),
-and the extra worth of kings, wonders and castles as
-targets. A dock needs a beach (terrain 2) beside it. The random maps
+all walk to the first enemy object. Kings, wonders and castles are worth more
+as targets (`2A17D0`). Not ported: groups `0x6C` and the automatic groups of
+`sn-number-attack-groups` (always 0 in the shipped scripts). A dock needs a beach (terrain 2) beside it. The random maps
 from before `PS2_RULES_BEACHES` have none: on those every shore will do.
 From `PS2_RULES_TRANSPORTS` on, `src/ps2_ai_transport.c` ports the groups that cross
 the water. Each transport is a group `0x68` (`2BCA20`). With one free, an attack
@@ -717,8 +726,10 @@ group may choose a target across (`2A2360`, `2B4580`); if so it takes the ship a
 boards (state `0xB`, `2B3180`), waits for the last ones (`0xD`, `2B33C0`; those that
 do not fit make another group, `2AC0A0`), and lands and attacks (`0xE`, `2B3750`)
 while the ship goes home. `sn-number-forward-builders` does the same with villagers
-(group `0x6B`, `2B25D0`). They land on a beach near the target (`29E360`), without
-the enemies remembered there, which the original reads out of bounds. "Across" is
+(group `0x6B`, `2B25D0`). They land on a beach near the target (`29E360`), and since
+`PS2_RULES_MINDS` away from the enemies remembered there and from the last fights
+(`29E8C0`, `29EA50`; the original reads both maps out of bounds, here they are around
+the target). "Across" is
 a union of the zones of the unit joined by water instead of the path of `1DE0C0`.
 Exploring groups never sail, in the original either. Boarding meets the ship at a
 beach (`34B350`), so on the random maps of the port, which have none, nobody boards.
@@ -736,7 +747,8 @@ buildings and resigning. In older games those facts stay false or zero and the
 actions do nothing, because a save checks the compiled script. Not ported, and
 used by no shipped script: `enable-rule`, `disable-rule`, `chat-to-all`,
 `set-author-*`, `trace-fact` and the wall and gate facts without escrow.
-`set-difficulty-parameter` is stored but nothing reads it yet.
+`set-difficulty-parameter` says how often units keep their distance from who
+cannot shoot and step out of the way of missiles (event 0x20F).
 `src/ps2_ai_walls.c` finds two perimeters for each computer when a game starts
 (`28FE30`, `1D4E70`): four paths of least cost around the town centre, over water
 and cliffs where it can, cut into straight pieces. A piece must have been seen
@@ -758,9 +770,77 @@ are too many for the resource that lacks the most. `ai_find_resource` is the
 cost of `295A40` without zones, waiting times or the limits per kind from the
 script. `ai_task_builders` ports the choice of `2B8E30`. Known differences:
 under rules before `PS2_RULES_AI_UNITS` the computers do not explore, so they
-know every resource from the start; there is no hunting by group or minimum time on a task (`+AA8`/`+AAC`); a mill or
-camp goes to the first free site around the closest resource, not through the
-original's placement search, which is not ported.
+know every resource from the start; there is no hunting by group or minimum time on a task (`+AA8`/`+AAC`).
+From `PS2_RULES_MINDS` on (`make test-live-minds`):
+
+- Wolves go for the villager they see, or for anyone very close (`2C43E0`, `2C4290`);
+  deer run from people and wander near their place (`2C3B90`). Gaia starts as an enemy of
+  everybody (`201FC0`), and as the port keeps no map of what it sees, its animals go by
+  their radius only.
+- The idle carts, cogs and fishing boats of a computer keep away from enemies (`2C79B0`,
+  `2C8460`), its king hides, and its villagers run into a town centre, castle or tower
+  (`2C5D40`, without the mark `+118`).
+- `2B9140`, `2B9B30` and `2BAA20` have the second share-out, the limits per resource
+  (`9C`-`9F`) and the cap `05`. The port makes at most eight searches in a turn for each
+  computer. `ps2_ai_new_store` is `2C16F0`: a new mill or camp calls those that work for
+  it, but not those that fight, build or repair (`2C17D0`). It runs from inside the action
+  of the builder, which an order would free: that stopped a game with "invalid
+  func_138D10 action list". Boars are hunted by as many as number `CC` says (`2BF550`).
+- Resources are compared by zones, and one without a free side is left out instead of
+  being marked (`29F9F0`).
+- In the scripts `civ-selected` (`289370`) compares the civilization, the random number is
+  one for all (`28B330`), what can be trained or researched needs a building that is free
+  (`296490`, `2964E0`) and the warships that attack do not defend (`2898E0`).
+- A computer remembers what it saw of the others (`297000`: 500 things, the oldest goes
+  first): a building on a tile that it explored but does not see is unknown until somebody
+  sees it, for the sites, the targets, the trade and `players-building-type-count`. What
+  falls out of sight goes on counting until the next count, every five minutes, and what
+  nobody has seen for twenty stops counting (`2A07D0`). Each unit of the original tells
+  what it sees every four or five seconds (`14BF10`, message `0x20D`); here
+  `ps2_ai_units_watch` looks for all of them once a turn. Twelve bytes each, saved.
+- `2BE6A0`, room for the meeting places of the groups, never runs: `29B680` calls it for
+  the kind of building 0 and `29D8D0` only gives from 1 to 12. The computer does nothing
+  with the messages `0x210` and `0x211` either (`2E2510`).
+
+- What a computer notes is only of the classes of `297930`, and it starts a war only
+  against somebody whose things it has seen (`2A0A20`). When less than five per cent of
+  the map is left to explore, every two minutes what is not in sight is to be explored
+  again (`294150`, `295320`).
+- It also remembers for a quarter of an hour the buildings that killed something of its own
+  (`2A37A0`, called from `195F40` by the player's `vt+11C`), one entry for each building. An
+  attack looks for a way around squares as wide as their range (`2A2360`, `1D2DE0`) and
+  the group gets it as points on the way (`19CE60`, order `0x1F`); with no such way it
+  goes straight, as there (`1DDE40`). The navigation grid closes whole pieces, of up to
+  eight tiles (`1D3440`), so what is near the square may be closed too.
+- Where to land counts what the owner of the target has around (`29E8C0`) and the last
+  fights (`29EA50`). The original puts the corner of those maps on the target and reads
+  outside them for the places to one side; the port puts them around it.
+- A group of ships that lost one takes the nearest free one (`2BD3E0`), and anything of a
+  computer that is hit hurries its first attack, not only the villagers (`2B66B0`).
+- The units of a player who loses stay on the map without orders in a game with other
+  people or after the first minute (`202830`).
+- Whether a unit can walk to a place starts from its edge (`1FE340`, `269190`). Villagers
+  and carts that were told to stand do not go back to their place (`2C5F80`, `2C7210`).
+- The numbers that no script sets depend on the level and on the kind of map (`2A9950`,
+  `2A6FD0`, `2B6220`), `can-sell-commodity` and `can-buy-commodity` leave out what is set
+  aside (`2E5980`, `2E59E0`) and the scripts know when more people play (`28BD80`).
+
+From `PS2_RULES_SITES` on, `src/ps2_ai_site.c` chooses where computers build, as
+`298900` and `29B680` do: each tile around has points from the ground, the resources
+known, the buildings, the last fights and the walls, a place is worth the sum under the
+building, and the best one that a villager can reach wins. The original spreads this over
+several turns and asks of every place whether the building fits; the port does it at once
+and asks only of the best, then of the next. The number of attempts of each item of the
+plan (`283A10`, `2848C0`) is not ported: the script asks again. Under the same rules
+nobody, the player included, builds on ground too steep for the building or where no tile
+of it has been explored (`1C7860`).
+`src/ps2_ai_town.c` is what `2B0230` does around the town centre: loads (`2B5A40`), who
+is inside (`2C2590`), repairs (`144FE0`), what others build in the town (`2C0BF0`,
+`2C19A0`) and where idle soldiers wait (`2C0850`). A villager that runs gives up the
+foundation it was at, and for a minute nobody gathers within six tiles (`2A0420`).
+Where a unit is in the way the original moves it aside (`284410`, `2B0AF0`); the port
+chooses another place.
+A save has section 0xAF with the places, the fights and those warnings.
 This binds script ownership only; application setup, player references
 inside AI rules and trigger routing still require verification before
 non-identity gameplay can be enabled.
@@ -1031,6 +1111,9 @@ unlocks Feudal admission, which remains pending at129.8s and reaches the native
 130s threshold within one100ms tick of floating-point accumulation,
 unlocking Tower/Archer only for its owner. Farm painting checks native
 construction terrains29/30/31 and the master's actual completed terrain7.
+
+The frame of the view on the minimap (`1A4C00`, `lp_minimap_view`) is a rectangle of the
+tiles that fit on the screen by the mean scale of the rows, cut row by row by the diamond.
 
 The public progress wrapper uses
 original `3638E0`, including state1's100 result even before a cancelled head
@@ -1358,7 +1441,8 @@ and preserve the viewport overlay. The terrain colour table, full mode filters,
 and complete original viewport-box logic still remain to be ported.
 An out-of-map sample from the native rectangular-map algorithm is diagnosed
 instead of allowing an unsafe subsequent map access.
-Handlers 15..17 are under "Help, statistics and old messages". The actual game-screen hotkey dispatcher is not fully ported. The 2E2050 codes
+Handlers 15..17 are under "Help, statistics and old messages". The game-screen hotkey dispatcher
+(`2460D0`) is under "Keyboard". The 2E2050 codes
 `0x206/0x207/0x20C` and its AI forwarding are not ported either.
 `2E7650` is a command button state/hover handler, not a cost-hover renderer.
 The `2091A0` call on the panel toggle changes the `0xAD` button from atlas
@@ -1706,6 +1790,32 @@ release afterwards; a restart loads the scenario again.
 - The renderer keeps raw SLPs, decoded frames and terrain in one
   least-recently-used cache. It evicts before large loads and before each tick
   if less than 384 KB is free. `ps2_memory_calloc` also evicts and retries.
+- A decoded sprite does not need its SLP: `graphic_frame` looks for the sprite
+  first, so raw files are the first to be evicted. The table of files has 48
+  places, fewer than the graphics of a crowded town, and looking for the file
+  first read them all again in every frame.
+- When a file of 64 KB or more does not fit beside the rest,
+  `drs_read_frame` reads only the frame that is drawn, and if that does not fit
+  either (a wonder takes 110 KB), `drs_read_frame_part` reads 32 rows at a time,
+  17 KB at most. `make test-drs` compares every frame of the disc read the
+  three ways.
+- After an hour of play the heap may have 2.5 MB free and no block of 180 KB. A
+  sprite is therefore decoded and kept in blocks of 32 rows (`LP_STRIP_ROWS`,
+  `drs_decode_sprite_rows`, `lp_row`): whole, the largest take up to 400 KB. What
+  still finds no block is not drawn that time (`lp_no_room`) and does not end the
+  game. In the same way, a sound that finds no block in the sound memory takes
+  the place of older ones, and is not heard if that is not enough.
+- `lp_make_room` keeps what the last frame drew while 384 KB stay free. If the
+  view itself does not fit, the tiles mixed with their neighbours or lit go
+  first, as they are worked out again without the disc and are only kept when
+  there is room to spare (`lp_make_spare_room`). Then goes the last sprite
+  used: a view is drawn in the same order every time, so the least recently
+  used one is the next to be drawn.
+- KallistiOS writes a line to the serial port when `sbrk` fails, about 7 ms
+  with or without a cable, so `lp_block_fits` turns the debug output off while
+  it asks.
+- The tables of the light on the slopes are kept folded (`lp_fold`): their
+  repeated blocks are stored once, 350 KB instead of 616.
 - `lp_block_fits` tests for a free block with a `volatile` pointer. Without it
   GCC removes the `malloc`/`free` pair and assumes that it succeeded.
 - `live_index_explored` also empties the allied batch of explored tiles, which
@@ -1715,7 +1825,9 @@ release afterwards; a restart loads the scenario again.
 
 Per-player master tables hold only the present entries (574 instead of 750 of
 576 bytes for most civilizations): `ps2_object_master_table_entry` finds one by
-unit id. Decoded sprites and terrain tiles take `w * h` pixels, and the live
+unit id. Terrain tiles take `w * h` pixels, mixed tiles are kept without their
+empty corners (`lp_mix_pack`) and sprites take less, with one cell for
+each run of transparent pixels (`lp_encode_sprite`), and the live
 frame is 640 pixels wide; `lp_upload_frame` copies it row by row into the
 1024-wide texture.
 
@@ -1729,7 +1841,7 @@ scenario) or the random map settings and seed, and the format version.
 
 - `ps2_live_save_write` does not change the world. `ps2_live_save_load` needs a
   world just created from the same source, and leaves it unusable on failure:
-  the menu loop in `dc_decomp_play_scenario` keeps a save of the game in play
+  the menu loop in `dc_menu_play_scenario` keeps a save of the game in play
   and returns to it.
 - `ps2_live_save_check` verifies version, lengths, two CRCs and every decoded
   value before anything is created. A new field in the world needs a new
@@ -1769,6 +1881,13 @@ repair 0x6A (`3602D0`, `360320`), in `ps2_action_core_b.c`.
 - Not ported: game message 0x88, the search among attackers of `148050` and the
   queue of later orders. Lists of visible units come from the whole registry.
 
+`make test-live-farm` plays all this by pressing on the screen: a farm chosen, worked at again
+after a walk and by another villager, spent and laid again; gold, stone, berries and a tree
+chosen before and during the work; and the button of the next age, off without its two
+buildings (`250A20`), with its text in the five languages, and lit once they stand. The text of a
+button that waits is ours: the first line and the last sentence of the long help of the
+original (`ps2_live_help_age_waits`), and pressing it gives the original warning 3062.
+
 `make test-live-monk` checks who converts, heals and mends, what it costs and the
 saves in the middle of it; `test-live-monk-sanitize` adds the sanitizers.
 
@@ -1792,6 +1911,68 @@ The trebuchet (331) is a master of type 80, a building that is trained. `2D6290`
 hands its place to `2D7F90`, so training, gathering at a point and the population
 count take types from 70 up and not only 70.
 
+## Whom a soldier attacks
+
+Since `PS2_RULES_MINDS`; a game saved before goes on with the search it had.
+
+- `148050` picks the target: by classes, with the distance from the post or the patrol and
+  not from the soldier, the nearest one when there are more than five, and only if there is
+  a way to it (`1DDBE0`). What cannot be reached is left alone for a while (`150770`).
+- It looks as far as its search radius (master +D0) or one tile more than its sight, up to
+  15 (`147D80`); who guards looks around what it guards. Earlier rules took the size of the
+  unit for its sight and looked one tile less.
+- Each one looks on its own clock (`1471F0`): a soldier every 1.1 to 1.9 seconds, a siege
+  engine every 0.75 to 1.25, one on patrol every 2.
+- Who is hit (`14D2A0`) turns on the attacker even if it is not seen, and calls the idle
+  ones of its side and its allies within three tiles (`14C480`). Stances still hold.
+- A building that is hit calls for help too (`2CAC20`) and tells the owners of those inside.
+  In the original each building has a behaviour of its own; here the world keeps a table of
+  the last 64 pairs of building and attacker, and one of 32 targets out of reach. Both are
+  in the saved game, because two consoles have to agree.
+- After a kill that was an order the next target comes at once.
+- The soldiers of a person leave wild animals alone. An idle computer soldier steps away
+  from the others (`2C93E0`) only in games between people, as in the original.
+
+No order ends a patrol that a unit left to fight: only `34FDC0` and `2C93E0` call `151450`,
+so it goes back there once it has nothing to do (`2C93E0`: soldiers of a person in no group
+and not passive) or, in the defensive and stand ground stances, as soon as it is over 5 or
+half a tile away (`14F7D0`), dropping the order it had. A patrol that is under way ends with
+any order. One thing is not as in the original: a new patrol replaces the kept one. There
+`1DF530` would take the point of the old one and leave the last new point out, and with one
+point only the route is empty and leads to the corner of the map (read, not seen running).
+
+Of the best three targets the one with a clear straight line goes first (`1DDCC0`). It only
+tries that line, with no way around, and leaves out of the obstacles the target and, because
+its second place is never written, object 0 instead of the unit itself, as in the original.
+
+Under the same rules:
+
+- Telling one of a group to guard or follow undoes the whole group (`19D410`, `19D560`,
+  `333C80`), not only for that unit.
+- The odds of a computer (`1A2880`, `ps2_func_1A2880`) count the slopes, and a monk with all
+  its faith for a tenth of the life of whom it can convert.
+- A trebuchet that folds or unfolds does not start an attack of its own, and that of a
+  computer folds or unfolds first (`279D60`). Read and ported, without a test of its own.
+- One of a group goes after nobody while the group has something to do (`14C9A0`), and the
+  width of a loose group is measured as in the original, quirk included (`19AD30`).
+- Before each blow or shot the unit turns to its target (`3499D0`), and does not begin if the
+  target is under the fog. What the check answers decides how the action starts (`348300`):
+  who cannot attack from where it stands and cannot walk ends, instead of trying for ever.
+- Archers and siege engines of the computer that have the target too close step back
+  (`2790F0`).
+- Who carries something goes to the nearest drop-off that is finished, of its own region and
+  with a way to it (`1EC080`, `34C180`), not to one on the next island.
+- The free tile to step to is chosen by the distance from the edge of the footprint
+  (`1E3900`, `269190`).
+- The task of a unit is found by its kind, from the last to the first (`13C0D0`).
+- What a farm or a bridge leaves behind is bare ground or water (`26B710`, `26C600`).
+- The score counts the worth of what is born, lost and razed (`272E80`, `273970`, `26C600`),
+  the relic of a dead monk is left on the ground, and the time line at the end has its battles
+  (`27AC90`), castles and wonders.
+
+`make test-live-minds` checks help, stances, buildings and saves;
+`test-live-minds-sanitize` adds the sanitizers.
+
 ## How a mission starts
 
 `305CB0` runs for every player of a mission, after its civilization (`1AEE80`) and
@@ -1809,6 +1990,12 @@ own player: an ally's is not in the table of the building's owner.
 
 ## Command buttons, relics and minimap
 
+- The 15 places of `24E270`, five in a row, are `ps2_live_world_command_grid`: each button
+  has its own, and some stay empty. Buildings are in two panels, economic (`250290`) and
+  military (`250540`), and docks and markets have a second one (`250A20`). The pages open
+  and close with buttons of the same grid; Cancel is alone while an order waits for its
+  target (`2526F0`), and after a building the first panel comes back (`248120`).
+- A button is not dimmed for lack of resources: it says what is missing when pressed.
 - `24FC30` keeps lit the button of the formation in use.
 - Set gather point (0x33, icon 0x2D) waits for a place, on the view or the minimap,
   and the same button takes the point away. Heal, Convert, Drop Relic and the signal
@@ -1836,8 +2023,10 @@ screen, and `dc_kcet_hal.c` opens it.
   and their effects, and 172 + civilization its units. A node is red, green or blue
   by its kind and dark when the civilization does not have it.
 - The analog stick or the mouse move the pointer, and the edges and the directional
-  buttons scroll. The help of a node appears after half a second on it, or with A.
-  A on nothing tells about the civilization, and on its name opens the list.
+  buttons scroll. Half a second on a node lights the way to it, until the pointer
+  moves (`1F69AA0`, `1F69900`). A opens its help, with what it requires, or the text of
+  the civilization beside the pointer when there is no node (`1F75420`); they stay, and
+  nothing scrolls, until any press. A on the name of the civilization opens the list.
 - The place for the civilization is 8 wider than the original's second one, the
   windows of help grow to hold the pictures of what is needed, and the lines of a name
   are 12 apart.
@@ -1871,28 +2060,189 @@ menu leave. `make test-history` reads every line of the five languages, the keys
 bars and a damaged file; `test-history-sanitize` adds the sanitizers, and `test-hal`
 opens each row as the menu does.
 
+## Credits of the port
+
+The last row of the main menu, below the six of the original and in the place that a
+seventh would have, opens `src/dc_credits.c`: who made the port, its version, the notice
+not to share the CDI and what changed in each version. It is not the original's credits
+(`23F410`, after the last campaign), which stay as they are. The parchment, the scroll
+bar and the fonts are those of the original disc; nothing is stored for it. The state is
+allocated when the screen opens and freed when it closes.
+
+The disc has the pictures of `ò` and `ó` exchanged in the fonts 0 and 2, and `Ü` with a
+tilde in the small ones. `ps2_ui_load`, the only place that reads the fonts, puts both
+right in memory with pictures of the disc (`fix_accents`), so every text shows them well.
+
+The texts of the five languages and the version history are in
+`tools/gen_dc_credits_text.py`, which writes `src/dc_credits_text.h`. Add an entry there
+for each release, and put the date of the one that was published.
+`src/dc_credits_qr.h` is written by `tools/make_credits_qr.swift` (macOS).
+
+The version is written once, in `builder/aoe2dc_builder/__init__.py`.
+`tools/gen_version.py` makes `build/generated/dc_version.h` from it for the game.
+`make test-version` fails if the Builder, that header or the first entry of the history
+differ, and `make builder-payload` refuses a program built with another version.
+`make test-credits` checks each text and each height of the scroll; `test-credits-sanitize`
+adds the sanitizers, and `test-hal` opens and closes the screen.
+
+### The notice of each start
+
+`hal_notice_open`, when the aspect and the card are settled: in the language just chosen, over the
+same parchment and with the pieces of the credits (`dc_notice_open`, `dc_notice_draw`). It takes
+one picture more of the menu that is already open, and all is freed before the movies. It stays
+`DC_NOTICE_MS`; after `DC_NOTICE_BUTTONS_MS` it says so and any button ends it. If it cannot be
+loaded the game goes on without it. Both tests above check it.
+
 ## Instructions during a game
 
 Row 0 of the options (`1DA1350`) opens the same pages as the main menu (`1DA4F40`).
 `src/dc_instructions.c` draws them for both. The game reads each background to video
 memory (560 KB, given back at the end) and needs up to 128 KB of its cache.
 
-Hotkeys (row 1, `25A9E0`) stays grey. The original only opens it with a USB keyboard
-(`136230`) and shows string 3110 without one, and this port has no table of keys to
-change.
+## Keyboard
+
+`src/ps2_hotkeys.c` has the 113 hotkeys of `27BC50` in 14 groups, their conflicts
+(`27E110`), and the USB keyboard layer of the PS2 (`36E010`..`36E510`), which here gets
+the packets of the Maple one. A key is its place on the keyboard (its HID usage, as in
+`36E010`), whatever the country of the keyboard. KallistiOS starts with Num Lock off, so
+the digits of the keypad move until it is pressed. Without a keyboard every key is up,
+as in `36E5E0`, and nothing changes for the pad and the mouse.
+
+The wheel of the mouse is two keys more, `FF` up and `FE` down (`2456A0`), and its side button
+`FC` (`245590`), pressed and let go at once (`mouse_keys`). None is a default key: the Hotkeys
+screen takes them. As a scroll key each notch moves the view one tile, two up or down (`30E4C0`).
+The Dreamcast reports one side button, so `FB`, the second of the original, never comes.
+
+`src/dc_hotkeys.c` is the Hotkeys screen (`25A9E0`), row 1 of the options of the main
+menu and of a game. Without a keyboard it only shows string 3110 (`1DA1350`). The keys
+that are not the default ones are saved with the player: version 4 is version
+3 with four bytes for each of them after all the players, and is only used when a key
+has changed. Versions 1, 2 and 3 load with the default keys.
+Reset puts the default key back with the Ctrl, Alt and Shift it had, as `25B8B0`.
+
+`src/dc_live_keys.c` is `2460D0`: the keys of the buttons on the screen first, then those
+of the game. It does what only needs the world and returns the rest (`dc_live_key_t`) to
+`lp_play_keys`. B and V open the two panels of buildings, and only then the letters are
+buildings, until Escape or another selection. With Ctrl and Shift over a
+unit inside a building, `ps2_live_world_unload_like` has modes 4, 5 and 6 of `2CFC20`;
+over a selected one, `ps2_live_world_select_filter` (`2EEA30`). Shift does what Y does on
+the pad, and F1 held shows the whole help. Plus and minus
+change the Game Speed option, once a second, but not while it is locked (`188510`).
+
+With Shift (or Y) each click of a patrol is one point more, nine at most, marked with
+graphic 0xB92, and the click without it is the last one and gives the order (`30A310`,
+`30A370`, `19D6C0`): `dc_live_play_patrol` and `ps2_live_world_patrol_points`. A single
+unit gets the points as the patrol that it already keeps to come back to after a fight.
+
+A press finds what is within 15 pixels (`322910`, `30DDB0`; farms `30DA90`, `30D990`): see "What the pointer means".
+The same place pressed again gives the next one below (`32AAD0`). Shift with the right
+button on the minimap keeps a point (`328D50`), and the gather point of a building set
+there sounds 4073 (`309B40`).
+
+With Shift and the right button units go through points (`207140`, `19CAA0`, `1BB940`):
+nobody moves until the next order without Shift, and then the way passes by all of them.
+A group keeps its own and a unit alone has them in +88 (`1DEB80`), 100 at most here. They
+are in saved games, also those still ahead of a unit on its way (mark `0xA4`), and between
+two consoles they are order `PS2_NET_WAYPOINT`, so the protocol is number 4.
+
+The cells of the wide panel are buttons (`2EEDE0`, `2EEA30`, kept in `panel_cell`): one of the
+queue takes that unit out (`2701D0`, order `PS2_NET_UNQUEUE`), the research stops (`270EF0`,
+value -1) and the foundation is destroyed (`24C170`). The help over each is 42100 to 42135.
+Every frame `ps2_live_world_let_go_unseen` lets go what another player has when it cannot be
+seen any more (`2EDA60`); docks and markets stay, to trade with them.
+
+`src/dc_live_pad.c` is the pad (`21F8F0`, `21F280`, `244F20`). The DualShock has more
+buttons, so X held does what two of them did:
+
+| PlayStation 2 | Here |
+| --- | --- |
+| Cross, circle | A, B: left and right button |
+| R1 (Shift), triangle (long help) | Y held; pressed alone, the next button |
+| Square with the cross or the stick, L1 (Ctrl) | X held: the view moves, and Ctrl; pressed alone, the button of the panel |
+| L2: wide or narrow panel | L |
+| R2: what the cross is for, the pointer or the buttons | R |
+| START, SELECT | START; X and START is the pause |
+| L3, R3 (option of string 9530) | L and R are the buttons of the mouse; then X and L is the panel, X and R the cross |
+
+With the cross on the buttons it jumps from one to the next (`252D80`, `2532E0`, `252FC0`),
+again every 300 ms while it is held: `dc_live_play_jump`. The list of `2EF860` is not a
+target. Two presses are a double one within 250 ms.
+
+The stick moves the pointer at 100, 300 or 600 pixels a second (`21EAF0`: 2, 6 or 12 each
+time that the pad is read, 50 a second; table `392BE0`, dead zone 0x25). On a controller
+without a stick the cross is the pointer at 300 (`21F090`), and Y with the cross moves the
+view, which the square did. Neither has been tried with a real controller.
+
+`make test-hotkeys` checks the table, the screen and the profiles, and `make
+test-live-keys` presses every hotkey in a running game.
 
 ## Speed and place of the screen
 
-Game Speed is slow, normal or fast: 1.5, 2 and 3 times the real time in the original
-(`331270`, preference `+BCC`). This port has always run its normal at 1, so
-`dc_live_play_step_ms` keeps only the proportion between the three.
-`DC_LIVE_SPEED_NORMAL` is the place to change that. Keys 0x14 and 0x15 (`24C5A0`)
-need a keyboard, and the lock of the speed (`188510`) is not ported.
+Game Speed is slow, normal or fast: 1.5, 2 and 3 times the real time (`331270`,
+preference `+BCC`, 2 by default in `344120`), the same in the campaigns, the random
+games and the scenarios. Until 0.1.3 this port ran them at 0.75, 1 and 1.5.
+`dc_live_play_step_ms` works it out, and keeps what does not make a whole ms.
+
+- A frame is one step of the world, never several. A frame of more than 100 real ms
+  counts as 100, so the world slows down with the picture instead of falling behind.
+- There is no step before 50 real ms (`dc_live_play_due_ms`), so never more than 20 in a
+  second, as in the original. Most of the world goes by time, but not all: the units of
+  one player think in each step (world+9D04) and `1471F0` drops one attacker in each.
+- Units that cannot reach their target look for a way again and again, and that was most
+  of the time of a step. `1FF060` keeps how such a search ended with all it read from the
+  map, and answers with that while none of it changes (`ps2_path_tile_memo_create`).
+- Its clock counts 16 lines of the picture as a ms (`2261C0`, `RCNT1_MODE` 0x283): 976
+  in a second at 50 Hz and 983 at 60. The port uses real ms, 2 % faster.
+- Years, relics, wonders, triggers, the computers, the work and the animations follow
+  the world. The messages (`253F20`, 10 s) and the instructions of a mission
+  (`212770`) follow the real clock: `ps2_live_world_age_texts`.
+- The campaign of William Wallace always goes at normal speed (`2FC950`) and its list
+  is grey in the options (`1DA0870`, lock `188510`).
+- A saved game does not keep the speed. The ones of before go on at the new one.
+
+Keys 0x14 and 0x15 (`24C5A0`) need a keyboard.
 
 Adjust Screen (`1D9EEC0`) moves the picture up to 32 points each way with the video
-chip (`223FD0`); `hal_screen_position` writes `PVR_BITMAP_X` and `PVR_BITMAP_Y`.
+chip (`223FD0`); `dc_video_position` writes `PVR_BITMAP_X` and `PVR_BITMAP_Y`, and does it
+again each time the output is set.
 It has not been seen on a console. Both options go with the player: their file is
 now version 2, and version 1 loads with normal speed and the picture in its place.
+
+The Options of the main menu have the rows of `1DA0230` in its order, then the port's own
+(taunts and resolution), and open the same window, without a game behind it: `hal_place_*`
+in `src/dc_kcet_hal.c` (`1D9EEC0`, `1D9FA80`), with the arrows of SLP 53009.
+
+### Resolution
+
+`src/dc_video.c` is the only place that sets the output. The original has one, 640x512
+interlaced at 50 Hz (`221110`, `221630`), with a picture of 448 lines stretched by 8/7, and
+no option for it. The port always composes 640x448 and the PVR shows it as one textured
+quad, so a mode changes neither what is seen of the map, nor the work of the SH-4, nor
+anything of the world or the net: two consoles can use different ones.
+
+| Mode | Output | Picture | Cables |
+|---|---|---|---|
+| Normal | 640x480, 60 Hz (p in VGA, i in the others) | 640x448, black above and below | all |
+| Full screen | 640x480, 60 Hz | 640x480 | all |
+| Sharp | 640x480i, 60 Hz | 640x448, without the filter against flicker | not VGA |
+| PAL | 640x512i, 50 Hz | 640x512 | not VGA |
+
+- `dc_video_pvr_init` makes the frames of a television with 512 lines, about 100 KB of
+  video memory, so a change neither allocates nor frees. Main memory does not change.
+- `dc_video_smooth`: a scaled picture is bilinear, but never in the normal mode, which is point by
+  point what it was before, also in 16:9. `dc_display_viewport`
+  has the rectangle of each mode, and the pointer goes by it.
+- The row says the name, the lines and the frequency for the cable: `dc_video_size`.
+- `dc_video_backdrop` paints the 512 lines black first: in Flycast the lines from 480 on
+  kept the picture before in 16:9.
+- The change is asked again for ten seconds (`dc_video_ask_t`): No, B or the time put back
+  the one before. In the menu it is a row of Options, in a match of Adjust Screen.
+- It belongs to the memory card and not to a player, because it is needed before one is
+  chosen: a last record `{255, 0, mode, 0}` in the file of players, which is then version
+  5. With the normal mode the file stays as it was. Earlier versions of the port do not
+  read version 5.
+- `dc_display_boot` reads it. A mode that the cable has not is the normal one, and X and Y
+  held while the game starts leave the normal one too.
 
 ### Random maps
 
@@ -1907,7 +2257,17 @@ of `BOAR`, which the scripts of the disc never define, go to the deer.
 A saved game draws its map again from its seed, so older rules keep the generator of
 `ps2_rms.c` untouched, random numbers included. The work space (some 300 KB at 144) is
 freed before the graphics are loaded; there is a tree on every forest tile, up to about
-2000 objects in all. The cliffs (`228AD0`) are not ported.
+2000 objects in all. With `rules >= PS2_RULES_CLIFFS` the scripts that ask for cliffs get
+them (`228AD0`): `228B60` lists the level blocks of 3x3 tiles away from water and starts,
+`228F20` walks from one to the next, and `2D9B10` with the table of `2D9200` picks for each
+block the piece (objects 264 to 273) that goes on from its neighbours. A cliff stands before
+any tree. `check_cliffs` in the test checks that the pieces meet. `22F950` gives this stage
+15 tiles around the start of every land, whatever the size of its base, which are 7 blocks
+to each side; before `PS2_RULES_CLEARINGS` the port used the base, which left 3.
+
+`2DCC30` gives an object of type below `0x1F` (trees, rocks, cliffs) the picture that comes in
+place of its angle. Until 0.1.3 the port read it as an angle, and the woods and cliffs of the
+missions showed other pictures than those the author chose.
 `ps2_live_world_on_shore` is the terrain part of `2D7F90`: the middle of a dock on
 terrain +48 or +4A and a beach at one of its four sides. `make test-rms-map` checks all
 types and sizes, that nothing stands where it cannot, docks of people and computers, and
@@ -1925,6 +2285,10 @@ Obstruction records come in blocks: 4096 at first and 512 more when a path needs
 to the 20000 of the original. `live_done_notice` and `live_warn` in `ps2_live_world.c` are
 the cases of `2F9F30`; `2F5F60` decides the sheet of each picture. Nothing is said while a
 world is being made. `make test-live-count` checks all of it.
+
+The options of a game (`1DA1350`) also have the button that garrisons (the right one alone
+or with Alt) and the L3 and R3 of the table above. When something has changed, leaving them
+asks whether to save it with the player (`1DA1AE0`); No keeps it for this game only.
 
 ## Texts on the screen
 
@@ -1959,6 +2323,79 @@ game in the five languages, and `make test-hal` every menu. Both fail if a text
 leaves the screen or its place, is cut, splits a word or touches another. They
 listen to `ps2_ui_text_probe`, which only exists on the host. With
 `AOE2DC_TEXT_SHOTS=folder` they also leave pictures there.
+
+`24C290`: whoever is out of the game cannot open the messages (3070). When nothing more comes
+from the other console "%s disconnected." (3012) is written before the window that ends the
+match; whoever leaves resigns, and says so (`18C610`).
+
+The set-up of a random game follows `3752D0`, `37D3F0`, `37BAE0`, `37ECC0` and `37C970`: two panes
+that open their dialogs, with the focus frame of `208690`, and the settings beside their icons
+(56015). For two (`37D3F0`, too) the first row is the kind of game; the row of the speed, which
+this port changes during the game, has the difficulty. `384F60` and `384960` are the three
+boxes of the dialog and its order. `385390` hides rows: a regicide has no resources, victory,
+time or score, a death match no resources (`386350` sets them to standard, and the score to 8000 at
+least, `ps2_rms_fix_mode`). From `PS2_RULES_REGICIDE` (30) on a regicide is played with
+conquest (`310960`); games saved before keep the victory they had. `hal_describe_game` writes the text that
+`310960` gives to the window of the objectives (`23AB50`): "Fixed Positions" is Team Together
+and "Reveal Map" says yes for both kinds; it takes under 1 KB in each game.
+
+From `PS2_RULES_GROUND` (33) on, everything that a game starts with stands on the ground
+(`266D20`). A saved game holds only what differs from its start, so a game of older rules must
+start exactly as it did, and `ps2_live_world_restore_heights` puts the heights right once it is
+loaded. `make test-live-save` keeps the marks of five starts of 0.1.3: if one changes, the saves
+of that version no longer load, and what changed the start needs a rule of its own. Saving takes
+its memory in parts of 34 KB at most, because after a long game no larger piece may be free.
+Of a picture of the interface only its frame is read, and the background of a dialog, up to
+280 KB, goes to video memory when no piece of the main one is large enough (`lp_img_load`).
+To check a game before loading it only the beginning of `ps2_live_world_t` is allocated, up to
+`object_pool` (87 KB instead of 1.1 MB): what a saved game holds must stay above that field.
+
+From `PS2_RULES_DELETES` (31) on, delete-building and delete-unit of the computer (`282530`,
+`282650`) need a finished object of the kind asked for, and then take the first of its list,
+which may be a foundation. From `PS2_RULES_REACHES` (32) on, a group of the computer looks for the
+way before it leaves, and a target that it cannot reach (`1FE830`, `1DDE40`) is left at once for the
+next one, walls first; before, it was after three tries. Before
+`PS2_RULES_WAYS` (34) it was four of them at most, and with no way to any the group walked to
+the first. From then on a group goes through all it knows, as in the original, with four searches
+each turn and one group after another (`another_target`; what it has discarded is not
+saved), and with no way to any it has no target. A target behind the walls of its owner alone counts as reached (`1DDE40`), and the
+group attacks the first wall on the way. The original asks for the list of those walls, but
+gives it no room (`200FF0`), and its group stays in front of them.
+
+`PS2_RULES_EXITS` (35) corrects the original. `1EA7E0` looks for the ways out of the square that
+a unit stands in, such as that of a sheep that it touches. It keeps each one in the slot of its
+direction, but counts a slot only when its direction equals the count: without a way out to
+the first side it says that there is none, and a slot that is counted late adds the new way
+to the earlier one, so that the route crosses walls. Of the places at the edge of a sheep, 28 %
+had no way out (`check_exit` in `tests/ps2_live_group_test.c`), and a villager with a full load stood
+by the town center for ever. From these rules on, all the ways that were kept are looked at, and
+each slot starts empty.
+
+Also from `PS2_RULES_WAYS` on, the players take their turns one after another (`331270`): the
+groups of one, then the objects of that one in the order of its list (`1EBFD0`), and the next;
+the memories of all (+8C) go last. Before, all objects moved together by their ids. And a
+building without a behaviour here (those that do not shoot, for memory) is marked as under
+attack (flag 0x10, `2CAC20`) until nobody aims at it (`1471F0`); the blink on the map, letting
+people out (`2C2590`), repairs (`144FE0`) and the state of the town read that mark. The 960 path chains (`A860E0`)
+fill in a long game with 200 units for each of four players: as in the original, `1DF530` then
+answers 0 and the unit stays.
+
+Leaving the set-up of a random game asks first (3109, `377850`), and so do Game Settings and
+Civilization Setting when something has changed (3111, `386EE0` and `383D60`). Start plays the
+music of the chosen civilization, 300F if it is left to chance, and the match waits until it
+ends (`377340`, `25D330`); the civilizations left to chance are all different. None of this
+applies to the room of two consoles.
+
+A computer of a random game goes by the name of someone of its civilization (`2FFAE0`:
+strings 4400 + 20 for each civilization, the first one says how many), never two by the same.
+`ps2_live_world_player_name` works it out from the seed of the map, without the random numbers
+of the game, so old saves have them too. The person goes by the name of the profile (`2FC950`).
+
+The keyboard of the screen (`339C90`, names and messages of two consoles) has the buttons of
+the original: A types, B deletes or leaves the signs, X is Square (space), L and R are L1 and
+R1 (capitals and accents) and Y is L2 (close). Start, which accepts, is of the port. The keys
+of accents and capitals are dark while they are off (`33BAA0`) and a pressed key lights up
+(`33AE40`; five frames, taken as 1/30 s each).
 
 ## Help, statistics and old messages
 
@@ -2010,12 +2447,59 @@ Measured in Flycast, whose timing is not that of a console.
   nothing reads them.
 - **Tile routes** (`1FF060`) check their backing once per search and keep the
   original order of expansion. The heap has 8192 records on Dreamcast.
-- **Sprites** are kept as RGB565 screen pixels. Greens 1 and 3 cannot come from
-  either source format, so they mark transparent runs (with their length) and
-  shadows. The cache holds 256 frames, found by hash and replaced by last use.
+- **Sprites** are kept as RGB565 screen pixels, five bits per channel as in the
+  CLUTs of the original. Greens 1 and 3 are never written for a colour, so they
+  mark transparent runs (with a bit when they are of the outline) and shadows
+  with their length, and how many plain pixels follow, which are copied whole.
+  The cache holds 256 frames, found by hash and replaced by last use.
+- **Light of the sprites** (`31E110`): in the fog 58/80 from layer 6 up, and half
+  below it, where the original paints a black chequer. Command `0B` leaves two
+  fifths of the ground in layers 0 to 5 and is black above. What lies on level
+  ground in layers 0 to 5 is cut by the tiles in sight, in the fog or unknown;
+  on a slope the whole sprite takes the light of its own tile.
+- **Outline of who is hidden** (`264450`, `31E110`): index `FE` of a frame with
+  flag 8, in the colour of the player (`489BCC`), for masters with bit 0 of `+81`
+  (or bit 2 while they are built), behind those with bit 1: buildings and trees.
+  The PlayStation 2 does it with the depth buffer and the alpha of the screen.
+  Here `lp_draw_outlines` goes over the list once the sprites are drawn: a pixel
+  is painted when something later in the list hides it and nothing earlier
+  covers it. A grid of 32 pixels says at once who has nothing in front.
+- **Building to place** (`31B8E0`, `30C260`): at 58/80 when it fits; red, pulsing
+  every 32 steps, when `vt+3C` refuses the site. The square is only for masters
+  with bit 0 of `+92` (farms). A gate is drawn with its posts.
+- **Number of the group** (`264AD0`): SLP 4686 beside each selected unit.
 - **Minimap:** only the 99 tile diagonals that the original draws are visited.
   Their tiles and colours are kept in a table (up to 20 KB), and the objects to
   mark are noted while the visible ones are collected.
+  An object is a square of 3 by 3 (`+76` of its master is 1) or a cross (2), in
+  the colour of its player; who is attacked blinks (`307640`, `307B80`, `1A4960`).
+- **What the pointer means** (`322910`, `30DDB0`; farms `30DA90`, `30D990`): everything drawn at 15 pixels or
+  less, with points for its kind of object and for its level (`25E120`): on the
+  drawing, in a hole or the outline of it, on its shadow or box, or beside it.
+  `30DDB0` is of the view of the game (`4DE8B0`); `31CCB0`, of its parent class, is not
+  used there. A farm is drawn on the ground, below the layers that are looked at, so
+  `30DA90` finds it by the tile: ground 7, 8 or 29 to 31, and a farm (50) or a spent one
+  (357) on it. That is why a spent farm lays ground 8 (`+174` of its master). It goes when
+  work starts on the farm over it, which was not found in the original. `lp_pick_unit` is for the left button
+  (`32D400`): the most points, whatever is below state 7 if there is something to take from
+  it (`ps2_live_world_selectable`; gold, stone and berries are always in 3), and of the fog only docks and markets (`30DD40`).
+  `lp_pick_order` is for the right one and for the pointer (`32DA90`): the points
+  are added for each of the selection that has something to do with it. The box of
+  the fish (`+2C` of a graphic, the same for the 14 that have one) counts too.
+  With nobody to act on anything there the order goes to the ground, but for 300 ms and
+  20 pixels after leaving a target it is still that one (`32CBA0`, `31EEC0`,
+  `dc_live_play_keep_target`). A button that waits for a target takes only what the
+  selection has its task for (`30A7F0`, `lp_pick_mode`); to follow, anything. A gather
+  point looks for what the unit of that building would do there: a villager for the
+  town centre, a militia for the barracks; an enemy that moves gives only its place.
+- **Selection box** (`31C8D0`, `lp_select_box`): from 10 pixels on. It takes the
+  player's units that are moved by hand (kind 4) with any part of the picture in it,
+  up to 40, in the order in which they are drawn, layer by layer from the top. With
+  nobody, one object near its middle: at most as far as its smaller side, and never
+  more than 50 pixels; the player's own go first, but buildings and what is of others
+  count. Without Shift or Ctrl the selection is gone as soon as the box begins
+  (`323860`). With them it adds, and so does a click (`32AAD0`), which also takes out
+  whom was selected; units and buildings, or what is of another, never mix.
 - **Terrain tiles** are kept in screen format with the opaque run of each row,
   which is copied whole. The 61x31 frames share two outlines. For a sloped tile
   the texel of every pixel is worked out once per shape (heights of the corners,
@@ -2031,12 +2515,23 @@ Measured in Flycast, whose timing is not that of a console.
   tests and their order stay. Nothing may move, appear or change hands during
   the scan.
 - **Buildings report their tiles in every update.** `ps2_path.c` remembers which
-  rectangles were current (8 KB) until `ps2_navigation_source_version` changes.
-  **Code that writes the terrain of a map tile or bit 4000 of the obstruction
-  grid must raise that number**, or routes will use old grids.
+  rectangles were current (8 KB) until `ps2_navigation_source_version` or the
+  number of their part of the map, 16x16 tiles, changes. **Code that writes the
+  terrain of a map tile or bit 4000 of the obstruction grid must raise one of
+  them**, or routes will use old grids.
+- **Slots of the registry.** `used` has a bit for each one with an object, and
+  `ps2_object_registry_next` walks them. Only `332F60` and `333000` fill and
+  empty slots; **a test that writes `objects` itself must set the bit too.**
+- **What is on a place.** Each cell of the obstruction hierarchy keeps the tiles
+  of its records beside their pointers (4 bytes each). A query goes only to the
+  records that can be near; the original comparison decides.
+- **Ground, letters and drawing order.** Short rows are copied by a loop in
+  assembly and long ones by whole cache lines (`lp_copy_px`); tiles outside the
+  screen are not visited; the draw list is ordered by one word for each item.
 
-`test-live-speed` compares the last two and the float conversion `123350` with
-the long way round.
+`test-live-speed` compares the target lists, the grids, the routes, the slots,
+the places and the float conversion `123350` with the long way round, and
+`test-live-draw-fast` the drawing order, the sprites and the minimap marks.
 
 The optimised frames and simulation states were compared with the previous code
 on several missions with units being trained and ordered; both were identical.
@@ -2048,7 +2543,7 @@ Host-only targets and `make help` do not require a KallistiOS environment.
 Small checks without game data:
 
 ```sh
-make test-event test-campaign-progress test-movie-clock test-tools
+make test-event test-campaign-progress test-movie-clock
 ```
 
 Builder checks, using its own interpreter:
@@ -2060,8 +2555,8 @@ make test-builder PYTHON="$PWD/builder/.venv/bin/python"
 Integration checks using the local `build/disc/` data:
 
 ```sh
-make -j4 test-runtime test-hal test-campaign test-live-world test-live-save
-make -j4 test-runtime-sanitize test-hal-sanitize \
+make -j4 test-hal test-campaign test-live-world test-live-save
+make -j4 test-hal-sanitize \
     test-campaign-sanitize test-live-world-sanitize test-live-save-sanitize
 ```
 
@@ -2185,6 +2680,23 @@ These fixes pass `make test-live-world test-live-world-sanitize` and
 `make test-campaign`; `make all builder-payload disc` regenerates the
 Dreamcast executable, payload and CDI successfully. Hardware/emulator
 interaction has not been verified.
+
+`PS2_RULES_EVENTS` (26) changes these rules in new games; games saved before go on
+with theirs:
+
+- Triggers (`303720`, `302E00`): looked at once a second, when more than 1000 ms have
+  gone by, counting whole seconds, and in the order in which they were made. They were
+  looked at four times a second, in the order of the editor.
+- A condition that lacks a parameter, or whose unit is gone, breaks its trigger for good,
+  except the one that waits for that (`3014A0`, `3037D0`). An effect whose place or last
+  unit is gone does nothing (`302350`).
+- The five town centres, ten gates and 200 buildings (`207DF0`, `207E50`, `207DB0`) are
+  also for the computers and for orders that come by the network (`2CD150`). A stretch
+  that joins walls stops at 199 (`2CE130`).
+- In the first three missions of William Wallace nobody goes into a town centre, a tower
+  or a castle (`489AD0`).
+- `2D7F90` asks `1C7860` only about the ground (`2D8000` passes 0 for the objects) and
+  tells docks by their class.
 
 End of game and Achievements. `ps2_score.c` ports the per-player score object
 (`310960` builds the 56 original entries, `315F40` refreshes them, `318280`,
@@ -2342,7 +2854,7 @@ manual spawner, which does not initialize all original projection fields.
 Ground Y supplies queue depth; low layers remain on the ground even when
 an elevated primary anchor leaves the playfield. Full-word sums are retained
 for direct graphic drawing; sprite lists perform their own original
-signed16 narrowing. Drag uses the primary projection; same-type selection
+signed16 narrowing. Same-type selection
 shares the renderer's sprite-or-ground anchor culling and camera radius, so
 an elevated unit with its ground layers in view is not lost. Diagnosed
 callback errors propagate, including non-finite object/camera coordinates before
@@ -2423,23 +2935,14 @@ a build directly into `tail` without preserving its exit status.
 Use a virtual environment for package installation; no global installation
 is needed for the standard-library-only tools.
 
-## Generated manifests and tools
+## Tools
 
 | Tool | Role |
 | --- | --- |
-| [extract_elf_globals.py](../tools/extract_elf_globals.py) | Generates `build/generated/elf_globals.c` from the local executable layout; run automatically by Make |
-| [decomp_cc.py](../tools/decomp_cc.py) | Header adaptation and compilation support used by the build and manifest tools |
-| [decomp_manifest.py](../tools/decomp_manifest.py) | Expensive maintainer source-selection/link-closure investigation; writes `mk/decomp_units.mk`, `src/decomp_manifest_info.h` and local reports |
-| [decomp_audit.py](../tools/decomp_audit.py) | Source compilation investigation; not part of an ordinary build |
 | [export_menu.py](../tools/export_menu.py), [drs_list.py](../tools/drs_list.py), [render_ui.py](../tools/render_ui.py) | UI extraction helpers also imported by the Builder; retain their module names and paths |
 | [alldata_catalog.py](../tools/alldata_catalog.py), [slp42k.py](../tools/slp42k.py) | Original resource catalog and sprite-format inspection |
 | [pss-audio.c](../tools/pss-audio.c) | PSS audio demuxer compiled by the shell movie preparation step |
 | [make_boot_logo.swift](../tools/make_boot_logo.swift) | Optional macOS-only boot credit image generator |
-
-Do not regenerate the engine source manifest as part of routine cleanup.
-It changes the selected/link-closed source subset and needs a separate review.
-The count header in `src/` is deliberately versioned with the source manifest;
-it is not a disposable compiler output.
 
 ## Builder payload and application packaging
 
@@ -2450,8 +2953,8 @@ make builder-payload
 
 This writes `builder/payload/` and `build/aoe2dc-payload.zip`. The payload
 contains the compiled Dreamcast runtime and its accompanying dependency
-notices; it does not contain the extracted game resources. It still includes
-recompiled engine code and must not be treated as exempt from licensing review.
+notices; it does not contain the extracted game resources. The engine in it follows that of
+the PS2 game, whose rights belong to its owners.
 See the [Builder guide](../builder/README.md) for PyInstaller commands and the
 [release workflow](../.github/workflows/build-release.yml) for automation.
 No release or upload happens during a local `make` invocation.
@@ -2482,6 +2985,28 @@ git diff --cached --name-status
 Review the staged paths explicitly. Do not force-add game data, archives,
 virtual environments, payload binaries or generated disc images.
 
+## Voices, streams and vibration
+
+The music has 24 voices and the effects 20 (SOUNDCD `9D88`, called with 0x2C; every
+instrument sample of the eight songs goes to the core with the echo and no effect does). A note without a free
+voice takes the first one that is fading out, then the one with the same note, or is not
+heard (`3F2C`); an effect without a free voice is not heard (`BCA0`). The port had 40
+voices for the music and took the oldest. Between two songs there are 551 vblanks of
+silence, 11.0 s at 50 Hz; the port counted them at 60.
+
+Each voice has its own vibrato (controllers 14 to 17, `27C0`) and tremolo (19 to 1C, `2518`),
+and controller 5 makes the pitch of a channel slide from the note before (`3344`, `5FEC`).
+Four of the eight songs ask for vibrato and the first also for the other two. A note tied to
+one before that has another sample keeps the old sample in the original; here it starts
+again (4 of 68 ties, all in song 5002).
+
+The long streams (menu music, victory, defeat, campaign speech) have a fixed attenuation
+of 27 of 127 (`220E90`) that the sliders never change. Here the music slider still turns
+them down when it is under its first position, and off at zero: that part is of the port.
+
+The original never vibrates: its routine (`126750`; `128800` in BOOT) has no callers. It
+shows nothing either when a controller is taken out during a game.
+
 ## Edges between terrains and of the fog
 
 Added after 0.1.2, in `src/dc_live_play.c`. All the data is read from the
@@ -2499,6 +3024,59 @@ player's own disc when a game starts.
   explored, and not as fog. The first list of each slope is the shape of the whole
   tile, which the sloped tiles of the port now follow.
 - This is only drawing: neither what the player sees nor what the computer players
-  know changes. The minimap is as it was.
-- Not ported: the light on the slopes (`319DD0`, resources 92 and 94 to 96) and the help
-  of the statistics page, whose notice (picture `0xDBB1`) is not drawn.
+  know changes.
+- `319DD0` draws the slopes. Resource 94 has, for each of the 17 shapes, the texels
+  that each pixel mixes and its place in a light of 64x64; `324980` to `326640` choose
+  the masks of resource 96 by the slopes of the eight neighbours, which darken or lighten
+  a shade from 0 to 17; resource 95 turns the shade into one of nine levels, and resource
+  92 gives the colour of each level. The lit pixels of a tile are kept in the table of
+  mixed tiles. The screen keeps 5 bits of each colour where the original mixes 8, so a
+  mixed pixel can be one step apart. The tables take about 570 KB.
+- `308C20` gives the ground of the minimap: each terrain has three colours in resource
+  168 (`map+BC`), for level ground and two kinds of slopes. `1A3640` keeps that picture
+  and paints on it what is explored, which the fog does not darken. The port paints a
+  quarter of its rows in each frame.
+- The statistics page has the help of its tabs and of its button (`23ADC0`), with Y held
+  as in a game. Its notice, picture `0xDBB1`, shows a triangle and is not drawn.
+
+## The modem, and two people of one colour
+
+- `dc_net_modem.c` is the third way to join two consoles. The original only had a modem to
+  call an Internet provider, for servers that no longer exist; here one console calls the
+  other. `ps2_net_modem.c` has all that does not need the hardware: the call step by step
+  (dial tone, digits, engaged by its rhythm, no answer, no carrier) and the line, which is
+  the framing of the serial cable (`ps2_net_wire.c`) with at most 250 ms waiting to go out.
+  Another thread drives the modem of KOS, since it blocks for seconds. The bytes go straight
+  to the chip: the ring of KOS waits for ever in the interrupt when the line is gone.
+  While it is used it takes about 11 KB, and KOS 2 KB and a stack of 32 KB more.
+- `make test-net-modem` tries the calls and the line with a pretended exchange;
+  `make test-net-modem-play` plays whole games over lines of 33,600 to 2,400 bits, with
+  noise, cuts and changes of speed. `mk/net_disc.sh OUT '-DNET_TEST_MODEM="12"'` makes a
+  small disc that only calls (or waits, with `""`).
+- `2FC350` gives the people of one colour the same player of the world, and the computers
+  come after them. `ps2_rms_shared` says when, and `ps2_rms_generate_session` builds that
+  world. The host gives the civilization and the team to both (`3825F0`), two peoples are
+  needed to start (`379440`), and the shared one gives up only when both have (`19C880`).
+  `ps2_net_match_t.sender` tells who gave each order.
+- A slow line refuses what does not fit, so what cannot be lost is tried until it is taken:
+  the start of the game, and that this console is ready, which goes before any turn. That
+  greeting says whether the other is known to be ready; otherwise the two would answer each
+  other for ever. `make test-net-slow` plays hundreds of games over slow lines without a
+  world, in seconds.
+- `343F90` and `343FE0`: the player's record has settings for the game of two apart from
+  those of one. The host's are kept when it leaves or starts, and go to the card with Save
+  settings (`377F70`) or with anything else that saves the player. `3768F0` brings them back
+  with two people and with nobody's civilization, colour or team. In the card they are eight
+  entries after the hotkeys, in a file of version 5, only for who has them. Without any the
+  map is 144 wide: `342DF0` starts them with the second size, and those of one with the first.
+- `37EA10`: the host's Reset asks 3112 and then puts the first settings back; how many play
+  and their civilization, colour and team stay. The original resets the speed too, which
+  is not a setting of this lobby.
+- `18E070` and `2902A0`: the computers hear the number that a message begins with, 1 to 256
+  (`ps2_net_order_heard`), in the same turn on both consoles, and alone too: the messages
+  window can be written in. Their scripts answer some: an ally gives food, wood, gold or
+  stone when asked with 3, 4, 5 or 6, from the moderate level up,
+  if it has a market and more than 200 of it. For wood (4) its script must not need wood: with
+  less than 100 in the dark age it does until the feudal age. For gold (5) it must have given
+  up the wonder, which it does when an ally says 200. Games from before `PS2_RULES_HEARD` do not have it.
+  Nobody can write in a game of the original on the PS2. `make test-net-heard`.
