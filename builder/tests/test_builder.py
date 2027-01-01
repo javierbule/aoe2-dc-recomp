@@ -5,6 +5,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -39,6 +40,12 @@ class BuilderTest(unittest.TestCase):
                        'Tcl/Tk', 'pl_mpeg', 'newlib', 'pyinstaller'):
             self.assertIn(needed, text)
         self.assertNotIn('ffmpeg', text.lower())
+
+    def test_licence_of_tcl_where_the_system_has_none(self):
+        import collect_licences
+        real, own = os.path.isfile, os.path.join(collect_licences.HERE, 'licences', 'TCL-TK.txt')
+        with mock.patch('collect_licences.os.path.isfile', lambda p: p == own and real(p)):
+            self.assertIn('Scriptics', collect_licences.tcl_licence())
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
