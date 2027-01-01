@@ -47,7 +47,9 @@ def tcl_licence():
     up = [library, os.path.dirname(library), os.path.dirname(os.path.dirname(library))]
     return first('Tcl/Tk', [os.path.join(d, 'license.terms') for d in up]
                  + glob.glob('/usr/share/doc/tcl8.6*/copyright')
-                 + glob.glob('/usr/share/doc/libtcl8.6*/copyright'))
+                 + glob.glob('/usr/share/doc/libtcl8.6*/copyright')
+                 # the Python of Windows and macOS carries Tcl/Tk without its licence
+                 + [os.path.join(HERE, 'licences', 'TCL-TK.txt')])
 
 
 def collect():

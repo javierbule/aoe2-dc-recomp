@@ -83,6 +83,18 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r builder/requirements-build.txt
 
+      # The Python of Windows and macOS carries Tcl/Tk without its licence, and the
+      # source of v1.0 only looks for it beside Tcl.
+      - name: Licence of Tcl/Tk
+        run: |
+          library="$(python -c "import tkinter; print(tkinter.Tcl().eval('info library'))")"
+          if [ "$RUNNER_OS" != Linux ] && [ ! -f "$library/license.terms" ]; then
+            gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$GITHUB_REPOSITORY/contents/builder/licences/TCL-TK.txt" > "$RUNNER_TEMP/license.terms"
+            grep -q 'Scriptics' "$RUNNER_TEMP/license.terms"
+            cp "$RUNNER_TEMP/license.terms" "$library/license.terms"
+          fi
+
       - name: Test
         working-directory: builder
         run: python -m unittest discover -s tests -v
